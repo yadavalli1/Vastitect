@@ -34,6 +34,7 @@
     "@vastitecture/plugin-sdk": "workspace:*",
     "@vastitecture/render": "workspace:*",
     "@vastitecture/samples": "workspace:*",
+    "@vastitecture/spec": "workspace:*",
     "@xyflow/react": "^12.3.5",
     "elkjs": "^0.9.3",
     "lucide-react": "0.468.0",
