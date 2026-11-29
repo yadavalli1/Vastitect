@@ -113,6 +113,31 @@ fn search(app: AppHandle, state: State<AppState>, root: String, query: String) -
     index.search(&query, 50)
 }
 
+/// The AI agent skill, compiled into the app so only these exact files can be installed.
+const SKILL_FILES: [(&str, &str); 7] = [
+    ("SKILL.md", include_str!("../../../../skills/vastitecture-modeling/SKILL.md")),
+    ("examples/archimate-capabilities.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/archimate-capabilities.yaml")),
+    ("examples/c4-system.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/c4-system.yaml")),
+    ("examples/ddd-context-map.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/ddd-context-map.yaml")),
+    ("reference/modeling-guide.md", include_str!("../../../../skills/vastitecture-modeling/reference/modeling-guide.md")),
+    ("reference/notations.md", include_str!("../../../../skills/vastitecture-modeling/reference/notations.md")),
+    ("reference/spec-format.md", include_str!("../../../../skills/vastitecture-modeling/reference/spec-format.md")),
+];
+
+/// Install the agent skill where Claude Code (~/.claude/skills) or Codex ($CODEX_HOME/skills) finds it.
+/// Returns the folder written.
+#[tauri::command]
+fn install_skill(app: AppHandle, target: String) -> Result<String, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let skills = match target.as_str() {
+        "claude" => home.join(".claude").join("skills"),
+        "codex" => std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("skills"),
+        _ => return Err(format!("Unknown agent {target}")),
+    };
+    let files: BTreeMap<String, String> = SKILL_FILES.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+    shell::write_files(&skills.join("vastitecture-modeling"), &files)
+}
+
 const KEYCHAIN_SERVICE: &str = "vastitecture";
 
 #[tauri::command]
@@ -214,6 +239,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            install_skill,
             ws_read_all,
             ws_write,
             ws_remove,

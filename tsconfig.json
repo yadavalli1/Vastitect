@@ -28,6 +28,9 @@
       "@vastitecture/plugin-sdk": [
         "packages/plugin-sdk/src/index.ts"
       ],
+      "@vastitecture/spec": [
+        "packages/spec/src/index.ts"
+      ],
       "@vastitecture/samples": [
         "packages/samples/src/index.ts"
       ],

@@ -21,7 +21,7 @@ import { buildSample } from "./sample";
 export { registry };
 export const model = new ModelStore(emptyWorkspace());
 
-export type Page = "diagram" | "inventory" | "capabilities" | "roadmap" | "impact" | "rules" | "insights" | "reports" | "adrs" | "repository" | "mappings" | "discover" | "plugins" | "assistant" | "settings";
+export type Page = "diagram" | "agents" | "inventory" | "capabilities" | "roadmap" | "impact" | "rules" | "insights" | "reports" | "adrs" | "repository" | "mappings" | "discover" | "plugins" | "assistant" | "settings";
 
 export interface Review {
   title: string;
@@ -29,6 +29,8 @@ export interface Review {
   /** Open this view after applying. */
   openView?: Id;
   layoutViews?: Id[];
+  /** Settings changed with the patch (a model spec can rename the workspace or change its rules). */
+  settings?: { name?: string; rules?: unknown[] };
 }
 
 interface AppState {

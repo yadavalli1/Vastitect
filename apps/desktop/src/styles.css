@@ -74,6 +74,7 @@ h4 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code, pre, .mono { font-family: var(--mono); font-size: 12px; }
+.code-block { background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 8px; color: var(--text); overflow: auto; }
 :focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius); }
 ::selection { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 14px; height: 14px; }
