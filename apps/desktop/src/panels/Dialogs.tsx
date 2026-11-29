@@ -154,7 +154,7 @@ export function ReviewDialog() {
   const review = useApp((s) => s.review)!;
   const diff = useMemo(() => diffPatch(model.state, review.patch), [review]);
   const close = () => set({ review: undefined });
-  const empty = !diff.added.length && !diff.changed.length && !diff.removed.length;
+  const empty = !diff.added.length && !diff.changed.length && !diff.removed.length && !review.settings;
   return (
     <Modal
       title={review.title}
@@ -166,6 +166,7 @@ export function ReviewDialog() {
           <Button onClick={close}>{t("Discard")}</Button>
           <Button variant="primary" icon={Check} disabled={empty} onClick={async () => {
             model.dispatch({ type: "applyPatch", patch: review.patch }, { label: review.title, context: { view: app.getState().activeView } });
+            if (review.settings) model.dispatch({ type: "setSettings", patch: review.settings }, { label: review.title });
             close();
             const open = review.openView ?? review.patch.views?.[0]?.id;
             if (open && model.state.views[open]) set({ activeView: open, page: "diagram" });

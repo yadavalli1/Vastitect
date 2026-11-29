@@ -18,6 +18,15 @@ workspace, lays the views out and runs validation and the workspace's rules. A s
 refused, and the error names the valid choices, so the agent can correct itself. See
 [the spec format](../skills/vastitecture-modeling/reference/spec-format.md).
 
+## In the app
+
+Open **AI agents** in the navigation rail to:
+- **Install the skill** for Claude Code or Codex in one click (desktop app), or download it as a zip.
+- **Copy MCP settings** with your workspace folder already filled in.
+- **Paste a spec** an agent wrote and check it. It arrives in the review dialog like any other AI
+  change, and one undo reverts all of it.
+- **Copy the current model as a spec**, so an agent knows what already exists.
+
 ## 1. Get the CLI
 
 - **From a release:** download `vastitecture.mjs` from the latest GitHub release. It is a single file

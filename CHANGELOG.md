@@ -17,6 +17,9 @@
   other MCP clients. It is confined to one folder.
 - Releases now attach the single-file CLI (`vastitecture.mjs`) and the skill as a zip.
 - Setup for each tool is in `docs/AGENTS.md`.
+- **AI agents page in the app:** paste a spec an agent wrote, check it, and apply it through the review
+  dialog (undo reverts all of it); copy the current model as a spec; install the skill for Claude Code
+  or Codex in one click (desktop app) or download it as a zip; copy ready-made MCP settings.
 
 ### Industry samples
 - Five new sample workspaces beside the online shop:

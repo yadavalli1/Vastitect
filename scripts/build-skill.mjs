@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const root = new URL("../skills/vastitecture-modeling/", import.meta.url).pathname;
-const out = new URL("../packages/cli/src/skill-files.generated.ts", import.meta.url).pathname;
+const out = new URL("../packages/spec/src/skill-files.generated.ts", import.meta.url).pathname;
 const files = {};
 const walk = (d) => {
   for (const n of readdirSync(d).sort()) {
@@ -22,7 +22,7 @@ if (process.argv.includes("--check")) {
     current = readFileSync(out, "utf8");
   } catch {}
   if (current !== text) {
-    console.error("packages/cli/src/skill-files.generated.ts is out of date. Run `pnpm skill` and commit the result.");
+    console.error("packages/spec/src/skill-files.generated.ts is out of date. Run `pnpm skill` and commit the result.");
     process.exit(1);
   }
   console.log(`${Object.keys(files).length} skill files, up to date`);

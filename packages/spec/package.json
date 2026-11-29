@@ -1,0 +1,9 @@
+{
+  "name": "@vastitecture/spec",
+  "version": "0.3.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Model specs: a name-based format for AI agents and scripts to create and change workspaces, plus the agent skill files.",
+  "main": "src/index.ts",
+  "dependencies": { "@vastitecture/core": "workspace:*", "yaml": "^2.6.1" }
+}

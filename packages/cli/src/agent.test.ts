@@ -7,8 +7,7 @@ import { buildBanking } from "@vastitecture/samples";
 import { createRegistry, loadWorkspace, run } from "./cli";
 import { handle, inside } from "./mcp";
 import { skillTarget } from "./skill";
-import { SKILL_FILES } from "./skill-files.generated";
-import { applySpec, describe, parseSpec, specToYaml, vocabularyMarkdown } from "./spec";
+import { SKILL_FILES, applySpec, describe, parseSpec, specPatch, specToYaml, vocabularyMarkdown } from "@vastitecture/spec";
 
 const SKILL = new URL("../../../skills/vastitecture-modeling/", import.meta.url).pathname;
 const blank = (): Workspace => ({ ...emptyWorkspace("Test", ["archimate", "c4", "ddd", "togaf", "generic"]), mappings: DEFAULT_MAPPINGS });
@@ -180,6 +179,22 @@ suite("agent skill", () => {
     };
     walk(SKILL);
     expect(SKILL_FILES, "run `pnpm skill`").toEqual(files);
+  });
+
+  it("the desktop app compiles in the same skill files", () => {
+    const rust = readFileSync(new URL("../../../apps/desktop/src-tauri/src/lib.rs", import.meta.url), "utf8");
+    const listed = [...rust.matchAll(/\("([^"]+)", include_str!\("\.\.\/\.\.\/\.\.\/\.\.\/skills\/vastitecture-modeling\/([^"]+)"\)\)/g)].map((m) => (expect(m[1]).toBe(m[2]), m[1]));
+    expect(listed.sort()).toEqual(Object.keys(SKILL_FILES).sort());
+  });
+
+  it("specPatch turns an applied spec into a patch for the review dialog", async () => {
+    const base = blank();
+    const r = applySpec(base, parseSpec(readFileSync(join(SKILL, "examples", "c4-system.yaml"), "utf8") + "\nrules:\n  - { id: owners, match: { type: c4:SoftwareSystem }, require: [owner] }\n"), await get());
+    const { patch, settings } = specPatch(base, r.workspace);
+    expect(patch.elements).toHaveLength(6);
+    expect(patch.views).toHaveLength(2);
+    expect(settings?.rules).toHaveLength(1);
+    expect(specPatch(r.workspace, r.workspace).patch.elements).toEqual([]);
   });
 
   it("installs for Claude Code, Codex or any folder, and does not overwrite edits without --force", async () => {

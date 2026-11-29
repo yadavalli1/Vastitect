@@ -31,7 +31,7 @@ import cml from "@vastitecture/io-cml";
 import formats, { svgToPdfPage, writeVectorPdf } from "@vastitecture/io-formats";
 import { viewToSvg } from "@vastitecture/render";
 import { SAMPLES, sampleById } from "@vastitecture/samples";
-import { applySpec, describe, parseSpec, specToYaml, vocabulary, vocabularyMarkdown } from "./spec";
+import { applySpec, describe, parseSpec, specToYaml, vocabulary, vocabularyMarkdown } from "@vastitecture/spec";
 import { serveMcp } from "./mcp";
 import { installSkill } from "./skill";
 import { definePlugin } from "@vastitecture/plugin-sdk";

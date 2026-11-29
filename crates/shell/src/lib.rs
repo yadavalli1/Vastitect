@@ -100,6 +100,15 @@ pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<()> {
     fs::rename(&tmp, &path).map_err(err)
 }
 
+/// Write a set of files under `dir` (creating it), refusing paths that leave it. Returns `dir`.
+pub fn write_files(dir: &Path, files: &BTreeMap<String, String>) -> Result<String> {
+    fs::create_dir_all(dir).map_err(err)?;
+    for (rel, text) in files {
+        write_file(dir, rel, text)?;
+    }
+    Ok(dir.to_string_lossy().to_string())
+}
+
 /// Remove a file and any directories it leaves empty (up to the root).
 pub fn remove_file(root: &Path, rel: &str) -> Result<()> {
     let path = resolve(root, rel)?;
@@ -374,6 +383,20 @@ impl SearchIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_files_stays_inside_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("skills").join("s");
+        let mut files = BTreeMap::new();
+        files.insert("SKILL.md".to_string(), "hi".to_string());
+        files.insert("reference/a.md".to_string(), "a".to_string());
+        write_files(&skill, &files).unwrap();
+        assert_eq!(fs::read_to_string(skill.join("reference/a.md")).unwrap(), "a");
+        files.insert("../escape.md".to_string(), "x".to_string());
+        assert!(write_files(&skill, &files).is_err());
+        assert!(!dir.path().join("skills/escape.md").exists());
+    }
 
     #[cfg(unix)]
     #[test]

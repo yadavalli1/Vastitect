@@ -29,7 +29,7 @@ for (const theme of ["light", "dark"] as const) {
     const found = [];
     await openView(page, "Online Shop – containers");
     found.push(...(await scan(page, "diagram")));
-    for (const section of ["Fact sheets", "Capability map", "Lifecycle roadmap", "Architecture rules", "Insights", "Discover", "Assistant", "Settings"]) {
+    for (const section of ["Fact sheets", "Capability map", "Lifecycle roadmap", "Architecture rules", "Insights", "Discover", "Assistant", "AI agents", "Settings"]) {
       await go(page, section);
       found.push(...(await scan(page, section)));
     }

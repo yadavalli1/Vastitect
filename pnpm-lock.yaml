@@ -101,6 +101,9 @@ importers:
       '@vastitecture/samples':
         specifier: workspace:*
         version: link:../../packages/samples
+      '@vastitecture/spec':
+        specifier: workspace:*
+        version: link:../../packages/spec
       '@xyflow/react':
         specifier: ^12.3.5
         version: 12.12.1(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(immer@10.2.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -201,6 +204,9 @@ importers:
       '@vastitecture/samples':
         specifier: workspace:*
         version: link:../samples
+      '@vastitecture/spec':
+        specifier: workspace:*
+        version: link:../spec
       yaml:
         specifier: ^2.6.1
         version: 2.9.1
@@ -369,6 +375,15 @@ importers:
       '@vastitecture/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/spec:
+    dependencies:
+      '@vastitecture/core':
+        specifier: workspace:*
+        version: link:../core
+      yaml:
+        specifier: ^2.6.1
+        version: 2.9.1
 
 packages:
 

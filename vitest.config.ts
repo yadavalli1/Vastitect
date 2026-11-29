@@ -11,6 +11,7 @@ export default defineConfig({
       "@vastitecture/notation-archimate": p("./packages/notations/archimate/src/index.ts"),
       "@vastitecture/render": p("./packages/render/src/index.ts"),
       "@vastitecture/samples": p("./packages/samples/src/index.ts"),
+      "@vastitecture/spec": p("./packages/spec/src/index.ts"),
     },
   },
   test: { include: ["packages/**/*.test.ts"], environment: "node" },

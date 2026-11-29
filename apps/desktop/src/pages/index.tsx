@@ -1,5 +1,5 @@
 import { Suspense, lazy, type ComponentType } from "react";
-import { ArrowLeftRight, ChartPie, GanttChart, LayoutGrid, Library, ListChecks, NotebookPen, Puzzle, Radar, Settings, Sheet, Sparkles, Table2, Zap } from "lucide-react";
+import { ArrowLeftRight, Bot, ChartPie, GanttChart, LayoutGrid, Library, ListChecks, NotebookPen, Puzzle, Radar, Settings, Sheet, Sparkles, Table2, Zap } from "lucide-react";
 import { registry } from "../plugins";
 import { extensions } from "../extensions";
 import { model } from "../state";
@@ -30,6 +30,7 @@ pages.push(
   { id: "mappings", group: "connect", icon: ArrowLeftRight, label: () => t("Cross-notation mapping"), render: page(() => import("./Mappings"), "MappingsPage") },
   { id: "discover", group: "connect", icon: Radar, label: () => t("Discover"), render: page(() => import("./Discover"), "DiscoverPage") },
   { id: "plugins", group: "connect", icon: Puzzle, label: () => t("Plugins"), render: page(() => import("./Plugins"), "PluginsPage") },
+  { id: "agents", group: "app", icon: Bot, label: () => t("AI agents"), render: page(() => import("./Agents"), "AgentsPage") },
   { id: "assistant", group: "app", icon: Sparkles, label: () => t("Assistant"), render: page(() => import("./Assistant"), "AssistantPage") },
   { id: "settings", group: "app", icon: Settings, label: () => t("Settings"), render: page(() => import("./Settings"), "SettingsPage") },
 );

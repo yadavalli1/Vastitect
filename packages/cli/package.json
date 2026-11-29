@@ -26,6 +26,7 @@
     "@vastitecture/io-formats": "workspace:*",
     "@vastitecture/render": "workspace:*",
     "@vastitecture/samples": "workspace:*",
+    "@vastitecture/spec": "workspace:*",
     "yaml": "^2.6.1"
   },
   "devDependencies": {

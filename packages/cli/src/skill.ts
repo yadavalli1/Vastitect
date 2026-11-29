@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Io } from "./cli";
-import { SKILL_FILES, SKILL_NAME } from "./skill-files.generated";
+import { SKILL_FILES, SKILL_NAME } from "@vastitecture/spec";
 
 /**
  * Where agent tools look for skills (folders with a SKILL.md):
