@@ -140,5 +140,5 @@ is plain YAML in Git, so you can review it in a pull request like any other chan
 
 The skill lives in `skills/vastitecture-modeling`. After changing it, or a notation pack, run
 `pnpm skill`. It regenerates `reference/notations.md` from the packs and embeds the skill in the CLI.
-Tests and CI check that both are up to date. The spec engine is `packages/cli/src/spec.ts`; the MCP
+Tests and CI check that both are up to date. The spec engine is `packages/spec/src/spec.ts`; the MCP
 server is `packages/cli/src/mcp.ts`.

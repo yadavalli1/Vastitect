@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### Releases
 - Installers can now be signed: Developer ID and notarisation on macOS (App Store Connect API key or

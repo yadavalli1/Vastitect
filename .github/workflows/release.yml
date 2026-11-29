@@ -209,7 +209,7 @@ jobs:
         with:
           projectPath: apps/desktop
           # Empty on pull requests: build only, no tag or release.
-          tagName: ${{ github.event_name == 'pull_request' && '' || (github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.3.0', github.run_number)) }}
+          tagName: ${{ github.event_name == 'pull_request' && '' || (github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.4.0', github.run_number)) }}
           releaseName: "Vastitecture ${{ github.ref_type == 'tag' && github.ref_name || 'development build' }}"
           releaseBody: |
             What is new: see CHANGELOG.md in the repository. Installers for macOS, Windows and Linux are attached below.
@@ -287,7 +287,7 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.3.0', github.run_number) }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.4.0', github.run_number) }}
         run: gh release upload "$TAG" packages/cli/dist/vastitecture.mjs vastitecture-modeling-skill.zip --clobber
 
   # After all three platforms and the CLI and skill have uploaded: checksums for every file on the draft
