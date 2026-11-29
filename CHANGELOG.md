@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### AI agents
 - **An agent skill** (`skills/vastitecture-modeling`) so Claude Code, Codex and other agents can create
