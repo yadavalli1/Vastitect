@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0
+## Unreleased
 
 ### Releases
 - Installers can now be signed: Developer ID and notarisation on macOS (App Store Connect API key or
@@ -8,6 +8,8 @@
   on when its secrets are added; see docs/RELEASE-SIGNING.md.
 - Every release gets SHA256SUMS.txt and a build provenance attestation for each file.
 - A release run fails if a platform that has signing secrets produces an unsigned installer.
+
+## 0.4.0
 
 ### AI agents
 - **An agent skill** (`skills/vastitecture-modeling`) so Claude Code, Codex and other agents can create
