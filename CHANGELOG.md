@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Strategy: ORBIT
+- **The `orbit` notation pack**: objectives, key results, SWOT signals, risks and opportunities,
+  risk indicators and treatments, mapped to ArchiMate Goal, Outcome, Assessment and Course of Action
+  (on motivation views and in exchange-format exports). See `docs/ORBIT.md`.
+- **Scoring** with signal decay, exposure and an impact floor from criticality, key result pace,
+  objective confidence and indicator bands, tunable under `pluginSettings.orbit`.
+- **The Auditor** in the problems panel and `vastitecture check`, and an ORBIT side panel.
+- **Five agents** (Scout, Analyst, Strategist, Tracker, Auditor) that propose every change as a model
+  spec and a reviewable diff, a loop simulator, and five scenarios on the industry samples.
+- **`vastitecture orbit`** prints a workspace's scorecard; `vastitecture orbit simulate <scenario>`
+  runs a quarter.
+- **New rule kinds** for every workspace: `minIncoming`, `minOutgoing`, `when` (numeric conditions) and
+  `maxAgeDays`.
+
 ## 0.4.0
 
 ### AI agents

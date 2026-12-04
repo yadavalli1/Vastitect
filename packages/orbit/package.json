@@ -1,0 +1,24 @@
+{
+  "name": "@vastitecture/orbit",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "The ORBIT agents (Scout, Analyst, Strategist, Tracker, Auditor), the strategy loop and its simulator.",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@vastitecture/core": "workspace:*",
+    "@vastitecture/notation-orbit": "workspace:*",
+    "@vastitecture/samples": "workspace:*",
+    "@vastitecture/spec": "workspace:*"
+  },
+  "devDependencies": {
+    "@vastitecture/io-archimate": "workspace:*",
+    "@vastitecture/notation-archimate": "workspace:*",
+    "@vastitecture/notation-c4": "workspace:*",
+    "@vastitecture/notation-ddd": "workspace:*",
+    "@vastitecture/notation-generic": "workspace:*",
+    "@vastitecture/notation-inventory": "workspace:*",
+    "@vastitecture/notation-togaf": "workspace:*",
+    "@vastitecture/plugin-sdk": "workspace:*"
+  }
+}

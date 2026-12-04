@@ -119,6 +119,7 @@ const SKILL_FILES: [(&str, &str); 7] = [
     ("examples/archimate-capabilities.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/archimate-capabilities.yaml")),
     ("examples/c4-system.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/c4-system.yaml")),
     ("examples/ddd-context-map.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/ddd-context-map.yaml")),
+    ("examples/orbit-strategy.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/orbit-strategy.yaml")),
     ("reference/modeling-guide.md", include_str!("../../../../skills/vastitecture-modeling/reference/modeling-guide.md")),
     ("reference/notations.md", include_str!("../../../../skills/vastitecture-modeling/reference/notations.md")),
     ("reference/spec-format.md", include_str!("../../../../skills/vastitecture-modeling/reference/spec-format.md")),

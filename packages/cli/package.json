@@ -27,7 +27,9 @@
     "@vastitecture/render": "workspace:*",
     "@vastitecture/samples": "workspace:*",
     "@vastitecture/spec": "workspace:*",
-    "yaml": "^2.6.1"
+    "yaml": "^2.6.1",
+    "@vastitecture/notation-orbit": "workspace:*",
+    "@vastitecture/orbit": "workspace:*"
   },
   "devDependencies": {
     "esbuild": "0.25.12"

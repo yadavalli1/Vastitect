@@ -28,6 +28,20 @@ export type Selector = z.infer<typeof SelectorSchema>;
 export const REQUIREMENTS = ["owner", "description", "lifecycle", "parent", "inView", "connected", "adr"] as const;
 const Requirement = z.union([z.enum(REQUIREMENTS), z.string().regex(/^(property|tag|link):.+$/)]);
 
+/** A numeric test on one property, e.g. `{ property: residual, op: lt, value: -12 }`. Missing or non-numeric values never match. */
+export const ComparisonSchema = z
+  .object({
+    property: z.string(),
+    op: z.enum(["lt", "lte", "gt", "gte", "eq", "ne"]),
+    value: z.number(),
+  })
+  .strict();
+export type Comparison = z.infer<typeof ComparisonSchema>;
+
+/** A minimum number of relationships of some type arriving at (or leaving) a matched element. */
+const IncomingSchema = z.object({ type: OneOrMany.optional(), from: SelectorSchema.optional(), count: z.number().int().positive().default(1) }).strict();
+const OutgoingSchema = z.object({ type: OneOrMany.optional(), to: SelectorSchema.optional(), count: z.number().int().positive().default(1) }).strict();
+
 export const RuleSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lowercase letters, digits and dashes"),
@@ -39,6 +53,14 @@ export const RuleSchema = z
     require: z.array(Requirement).optional(),
     maxDependencies: z.number().int().nonnegative().optional(),
     maxDependents: z.number().int().nonnegative().optional(),
+    /** Numeric conditions that narrow `match`: the rule only checks elements for which all of them hold. */
+    when: z.array(ComparisonSchema).optional(),
+    /** At least `count` incoming relationships (of `type`, from elements matching `from`). */
+    minIncoming: IncomingSchema.optional(),
+    /** At least `count` outgoing relationships (of `type`, to elements matching `to`). */
+    minOutgoing: OutgoingSchema.optional(),
+    /** A date property (YYYY-MM-DD or ISO time) that must be no older than `days`. A missing date is a violation. */
+    maxAgeDays: z.object({ property: z.string(), days: z.number().nonnegative() }).strict().optional(),
     /** A relationship rule: any relationship matching all of these is a violation. */
     forbid: z
       .object({
@@ -52,7 +74,10 @@ export const RuleSchema = z
       .optional(),
   })
   .strict()
-  .refine((r) => r.forbid || r.require || r.maxDependencies !== undefined || r.maxDependents !== undefined, "a rule needs require, forbid, maxDependencies or maxDependents");
+  .refine(
+    (r) => r.forbid || r.require || r.maxDependencies !== undefined || r.maxDependents !== undefined || r.minIncoming || r.minOutgoing || r.maxAgeDays,
+    "a rule needs require, forbid, maxDependencies, maxDependents, minIncoming, minOutgoing or maxAgeDays",
+  );
 export type Rule = z.infer<typeof RuleSchema>;
 
 const list = (v: string | string[] | undefined) => (v === undefined ? undefined : Array.isArray(v) ? v : [v]);
@@ -78,6 +103,26 @@ export function matches(e: Element, s: Selector | undefined): boolean {
   }
   if (s.owner !== undefined && (e.owner ?? "") !== s.owner) return false;
   return true;
+}
+
+/** True when every comparison holds for the element's properties (numbers, or text that reads as a number). */
+export function compares(e: Element, when: Comparison[] | undefined): boolean {
+  for (const c of when ?? []) {
+    const raw = e.properties[c.property];
+    const v = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+    if (!Number.isFinite(v)) return false;
+    const ok = c.op === "lt" ? v < c.value : c.op === "lte" ? v <= c.value : c.op === "gt" ? v > c.value : c.op === "gte" ? v >= c.value : c.op === "eq" ? v === c.value : v !== c.value;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+const DAY = 86_400_000;
+/** Whole days between a date (YYYY-MM-DD or ISO time) and now, or undefined when it is not a date. */
+export function ageInDays(value: unknown, now: Date): number | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value);
+  return Number.isFinite(t) ? Math.floor((now.getTime() - t) / DAY) : undefined;
 }
 
 export interface RuleResult {
@@ -111,7 +156,8 @@ function top(ws: Workspace, id: Id): Id {
 }
 
 /** Evaluate every enabled rule. Problem codes are `rule:<id>` so they can be filtered and counted. */
-export function checkRules(ws: Workspace, raw: unknown = ws.rules): RuleResult[] {
+export function checkRules(ws: Workspace, raw: unknown = ws.rules, opts: { now?: Date } = {}): RuleResult[] {
+  const now = opts.now ?? new Date();
   const { rules } = parseRules(raw);
   const els = Object.values(ws.elements);
   const rels = Object.values(ws.relationships);
@@ -147,9 +193,19 @@ export function checkRules(ws: Workspace, raw: unknown = ws.rules): RuleResult[]
           add({ kind: "relationship", id: r.id }, `"${s.name}" → "${t.name}"${r.label ? ` (${r.label})` : ""}`);
         }
       }
-      if (rule.require || rule.maxDependencies !== undefined || rule.maxDependents !== undefined) {
+      if (rule.require || rule.maxDependencies !== undefined || rule.maxDependents !== undefined || rule.minIncoming || rule.minOutgoing || rule.maxAgeDays) {
+        const linkCount = (e: Element, dir: "in" | "out", spec: { type?: string | string[]; from?: Selector; to?: Selector }) => {
+          const types = list(spec.type);
+          const other = dir === "in" ? spec.from : spec.to;
+          return rels.filter((r) => {
+            if ((dir === "in" ? r.target : r.source) !== e.id) return false;
+            if (types && !types.some((p) => typeMatches(p, r.type))) return false;
+            const o = ws.elements[dir === "in" ? r.source : r.target];
+            return !!o && matches(o, other);
+          }).length;
+        };
         for (const e of els) {
-          if (!matches(e, rule.match)) continue;
+          if (!matches(e, rule.match) || !compares(e, rule.when)) continue;
           checked++;
           const missing: string[] = [];
           for (const req of rule.require ?? []) {
@@ -170,6 +226,17 @@ export function checkRules(ws: Workspace, raw: unknown = ws.rules): RuleResult[]
           }
           if (rule.maxDependencies !== undefined && (out.get(e.id) ?? 0) > rule.maxDependencies) missing.push(`depends on ${out.get(e.id)} elements (limit ${rule.maxDependencies})`);
           if (rule.maxDependents !== undefined && (inn.get(e.id) ?? 0) > rule.maxDependents) missing.push(`is used by ${inn.get(e.id)} elements (limit ${rule.maxDependents})`);
+          for (const [dir, spec] of [["in", rule.minIncoming], ["out", rule.minOutgoing]] as const) {
+            if (!spec) continue;
+            const n = linkCount(e, dir, spec);
+            const what = `${list(spec.type)?.join(" or ") ?? ""} relationship${spec.count === 1 ? "" : "s"}`.trim();
+            if (n < spec.count) missing.push(n === 0 ? `has no ${dir === "in" ? "incoming" : "outgoing"} ${what}` : `has ${n} ${dir === "in" ? "incoming" : "outgoing"} ${what} (needs ${spec.count})`);
+          }
+          if (rule.maxAgeDays) {
+            const age = ageInDays(e.properties[rule.maxAgeDays.property], now);
+            if (age === undefined) missing.push(`has no date in "${rule.maxAgeDays.property}"`);
+            else if (age > rule.maxAgeDays.days) missing.push(`is ${age} days old (${rule.maxAgeDays.property}; limit ${rule.maxAgeDays.days})`);
+          }
           if (missing.length) add({ kind: "element", id: e.id }, `"${e.name}" ${missing.join(", ")}`);
         }
       }

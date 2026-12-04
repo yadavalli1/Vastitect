@@ -216,3 +216,28 @@ none
 
 Properties for elements of any notation: criticality (Mission critical | Business critical | Business operational | Administrative), technicalFit (Excellent | Adequate | Insufficient | Unreasonable), functionalFit (Excellent | Adequate | Insufficient | Unreasonable), annualCost
 
+## ORBIT strategy (`orbit`)
+
+### Element types
+
+| Id | Name | Notes |
+| --- | --- | --- |
+| `orbit:Objective` | Objective | Objectives; properties: period, periodStart, periodEnd, appetite, status (draft \| committed \| closed), confidence, health (on track \| at risk \| off track) |
+| `orbit:KeyResult` | Key result | Objectives; properties: metric, unit, baseline, target, current, weight, source, asOf, progress, pace |
+| `orbit:Signal` | Signal | Signals; properties: quadrant (strength \| weakness \| opportunity \| threat), origin (internal \| external), evidence, source, confidence, halfLifeDays, observedAt, likelihoodHint, impactHint, scenario |
+| `orbit:Uncertainty` | Uncertainty | Risks and opportunities; properties: direction (downside \| upside), likelihood, impact, inherent, mitigation, residual, velocity, rationale, status (open \| treated \| accepted \| closed) |
+| `orbit:RiskIndicator` | Risk indicator | Indicators; properties: metric, unit, current, green, amber, red, source, asOf, band (green \| amber \| red) |
+| `orbit:Treatment` | Treatment | Treatments; properties: strategy (avoid \| reduce \| transfer \| accept \| exploit \| enhance \| share \| SO \| ST \| WO \| WT), mitigation, due, status (proposed \| approved \| rejected \| done) |
+
+### Relationship types
+
+`orbit:Measures` (Measures), `orbit:Affects` (Affects), `orbit:EvidencedBy` (Evidenced by), `orbit:ExposedThrough` (Exposed through), `orbit:Concerns` (Concerns), `orbit:Watches` (Watches), `orbit:Treats` (Treats), `orbit:Combines` (Combines)
+
+### Viewpoints
+
+| Id | Name | Element types allowed |
+| --- | --- | --- |
+| `orbit:swot-board` | SWOT board | `orbit:Signal` |
+| `orbit:exposure-heatmap` | Exposure heat map | `orbit:Uncertainty`, `orbit:Treatment`, `orbit:RiskIndicator` |
+| `orbit:objective-tree` | Objective tree | any of this notation |
+

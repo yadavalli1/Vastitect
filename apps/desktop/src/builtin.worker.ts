@@ -10,12 +10,13 @@ import archimate from "@vastitecture/notation-archimate";
 import ddd from "@vastitecture/notation-ddd";
 import togaf from "@vastitecture/notation-togaf";
 import inventory from "@vastitecture/notation-inventory";
+import orbit from "@vastitecture/notation-orbit";
 import structurizr from "@vastitecture/io-structurizr";
 import archimateIo from "@vastitecture/io-archimate";
 import cml from "@vastitecture/io-cml";
 import { extra } from "./builtin.extra";
 
-const plugins: Plugin[] = [archimate, c4, ddd, togaf, generic, inventory, structurizr, archimateIo, cml, ...extra];
+const plugins: Plugin[] = [archimate, c4, ddd, togaf, generic, inventory, orbit, structurizr, archimateIo, cml, ...extra];
 
 self.onmessage = () => void guestMain(self as unknown as Port, plugins.map((p) => ({ manifest: p.manifest!, plugin: p })));
 self.postMessage({ t: "hello", manifests: plugins.map((p) => p.manifest) });

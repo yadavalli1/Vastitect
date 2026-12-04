@@ -86,7 +86,11 @@ views:
     requirements) and layered views;
   - DDD for domains, subdomains, bounded contexts, team ownership, context-map patterns and event
     storms;
-  - TOGAF for building blocks and ADM phases.
+  - TOGAF for building blocks and ADM phases;
+  - ORBIT for strategy: objectives with key results, SWOT signals, risks and opportunities scored
+    against an objective, risk indicators and treatments, all linked to the architecture they land on
+    ([examples/orbit-strategy.yaml](examples/orbit-strategy.yaml)). Leave computed values (inherent,
+    residual, pace, confidence) out; `vastitecture orbit <folder>` reports them.
 
   See [reference/modeling-guide.md](reference/modeling-guide.md).
 - **Nesting** uses `parent`. A container's parent is its software system; a sub-capability's parent is

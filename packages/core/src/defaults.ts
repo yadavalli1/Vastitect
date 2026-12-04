@@ -37,6 +37,21 @@ export const DEFAULT_MAPPINGS: MappingRule[] = [
     label: "Infrastructure",
     members: { archimate: ["archimate:Node", "archimate:Device"], c4: ["c4:DeploymentNode"] },
   },
+  // ORBIT strategy items (objectives, signals, uncertainties, indicators, treatments) and their relationships, as ArchiMate motivation and strategy elements.
+  { concept: "orbit-objective", label: "ORBIT Objective", members: { orbit: ["orbit:Objective"], archimate: ["archimate:Goal"] } },
+  { concept: "orbit-keyresult", label: "ORBIT KeyResult", members: { orbit: ["orbit:KeyResult"], archimate: ["archimate:Outcome"] } },
+  { concept: "orbit-signal", label: "ORBIT Signal", members: { orbit: ["orbit:Signal"], archimate: ["archimate:Assessment"] } },
+  { concept: "orbit-uncertainty", label: "ORBIT Uncertainty", members: { orbit: ["orbit:Uncertainty"], archimate: ["archimate:Assessment"] } },
+  { concept: "orbit-riskindicator", label: "ORBIT RiskIndicator", members: { orbit: ["orbit:RiskIndicator"], archimate: ["archimate:Assessment"] } },
+  { concept: "orbit-treatment", label: "ORBIT Treatment", members: { orbit: ["orbit:Treatment"], archimate: ["archimate:CourseOfAction"] } },
+  { concept: "orbit-measures", label: "ORBIT Measures relationship", members: { orbit: ["orbit:Measures"], archimate: ["archimate:Realization"] } },
+  { concept: "orbit-affects", label: "ORBIT Affects relationship", members: { orbit: ["orbit:Affects"], archimate: ["archimate:Influence"] } },
+  { concept: "orbit-evidencedby", label: "ORBIT EvidencedBy relationship", members: { orbit: ["orbit:EvidencedBy"], archimate: ["archimate:Association"] } },
+  { concept: "orbit-exposedthrough", label: "ORBIT ExposedThrough relationship", members: { orbit: ["orbit:ExposedThrough"], archimate: ["archimate:Association"] } },
+  { concept: "orbit-concerns", label: "ORBIT Concerns relationship", members: { orbit: ["orbit:Concerns"], archimate: ["archimate:Association"] } },
+  { concept: "orbit-watches", label: "ORBIT Watches relationship", members: { orbit: ["orbit:Watches"], archimate: ["archimate:Association"] } },
+  { concept: "orbit-treats", label: "ORBIT Treats relationship", members: { orbit: ["orbit:Treats"], archimate: ["archimate:Influence"] } },
+  { concept: "orbit-combines", label: "ORBIT Combines relationship", members: { orbit: ["orbit:Combines"], archimate: ["archimate:Association"] } },
 ];
 
 /** A starter set offered by the app when a workspace has no rules yet. */

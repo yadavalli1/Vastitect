@@ -89,6 +89,9 @@ importers:
       '@vastitecture/notation-inventory':
         specifier: workspace:*
         version: link:../../packages/notations/inventory
+      '@vastitecture/notation-orbit':
+        specifier: workspace:*
+        version: link:../../packages/notations/orbit
       '@vastitecture/notation-togaf':
         specifier: workspace:*
         version: link:../../packages/notations/togaf
@@ -192,9 +195,15 @@ importers:
       '@vastitecture/notation-inventory':
         specifier: workspace:*
         version: link:../notations/inventory
+      '@vastitecture/notation-orbit':
+        specifier: workspace:*
+        version: link:../notations/orbit
       '@vastitecture/notation-togaf':
         specifier: workspace:*
         version: link:../notations/togaf
+      '@vastitecture/orbit':
+        specifier: workspace:*
+        version: link:../orbit
       '@vastitecture/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
@@ -352,11 +361,57 @@ importers:
         specifier: workspace:*
         version: link:../../plugin-sdk
 
+  packages/notations/orbit:
+    dependencies:
+      '@vastitecture/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../plugin-sdk
+
   packages/notations/togaf:
     dependencies:
       '@vastitecture/plugin-sdk':
         specifier: workspace:*
         version: link:../../plugin-sdk
+
+  packages/orbit:
+    dependencies:
+      '@vastitecture/core':
+        specifier: workspace:*
+        version: link:../core
+      '@vastitecture/notation-orbit':
+        specifier: workspace:*
+        version: link:../notations/orbit
+      '@vastitecture/samples':
+        specifier: workspace:*
+        version: link:../samples
+      '@vastitecture/spec':
+        specifier: workspace:*
+        version: link:../spec
+    devDependencies:
+      '@vastitecture/io-archimate':
+        specifier: workspace:*
+        version: link:../io/archimate
+      '@vastitecture/notation-archimate':
+        specifier: workspace:*
+        version: link:../notations/archimate
+      '@vastitecture/notation-c4':
+        specifier: workspace:*
+        version: link:../notations/c4
+      '@vastitecture/notation-ddd':
+        specifier: workspace:*
+        version: link:../notations/ddd
+      '@vastitecture/notation-generic':
+        specifier: workspace:*
+        version: link:../notations/generic
+      '@vastitecture/notation-inventory':
+        specifier: workspace:*
+        version: link:../notations/inventory
+      '@vastitecture/notation-togaf':
+        specifier: workspace:*
+        version: link:../notations/togaf
+      '@vastitecture/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
 
   packages/plugin-sdk:
     dependencies:

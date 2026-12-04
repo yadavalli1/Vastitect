@@ -61,7 +61,7 @@ export class SampleBuilder {
   readonly ws: Workspace;
 
   constructor(name: string) {
-    this.ws = { ...emptyWorkspace(name, ["archimate", "c4", "ddd", "togaf", "generic"]), mappings: DEFAULT_MAPPINGS };
+    this.ws = { ...emptyWorkspace(name, ["archimate", "c4", "ddd", "togaf", "generic", "orbit"]), mappings: DEFAULT_MAPPINGS };
   }
 
   el(type: string, name: string, description: string, extra: Partial<Element> = {}): Element {
