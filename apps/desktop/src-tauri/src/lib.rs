@@ -114,7 +114,7 @@ fn search(app: AppHandle, state: State<AppState>, root: String, query: String) -
 }
 
 /// The AI agent skill, compiled into the app so only these exact files can be installed.
-const SKILL_FILES: [(&str, &str); 7] = [
+const SKILL_FILES: [(&str, &str); 8] = [
     ("SKILL.md", include_str!("../../../../skills/vastitecture-modeling/SKILL.md")),
     ("examples/archimate-capabilities.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/archimate-capabilities.yaml")),
     ("examples/c4-system.yaml", include_str!("../../../../skills/vastitecture-modeling/examples/c4-system.yaml")),
