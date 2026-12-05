@@ -16,6 +16,13 @@
 - **New rule kinds** for every workspace: `minIncoming`, `minOutgoing`, `when` (numeric conditions) and
   `maxAgeDays`.
 
+### Industry samples
+- **Government** (Westmark Regional Government): digital public services with one sign-in (WestID),
+  population and business registers shared through a data exchange layer that signs and logs every
+  query, a "having a baby" life-event value stream, eligibility rules written as code, data protection,
+  accessibility and public records requirements, and a benefits mainframe replaced one benefit at a
+  time. `vastitecture new <folder> --sample government`.
+
 ## 0.4.0
 
 ### AI agents

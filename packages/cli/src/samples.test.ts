@@ -13,7 +13,7 @@ describe("industry samples", () => {
   const get = async () => (reg ??= await createRegistry());
 
   it("offers one sample per industry, each with a unique id", () => {
-    expect(SAMPLES.map((s) => s.id)).toEqual(["retail", "banking", "insurance", "healthcare", "manufacturing", "telecom"]);
+    expect(SAMPLES.map((s) => s.id)).toEqual(["retail", "banking", "insurance", "healthcare", "manufacturing", "telecom", "government"]);
   });
 
   for (const sample of SAMPLES)
