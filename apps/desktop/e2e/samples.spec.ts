@@ -7,6 +7,7 @@ const SAMPLES: [id: string, label: string, view: string, element: string][] = [
   ["healthcare", "Healthcare: Riverside Health", "Hospital landscape", "Electronic Health Record"],
   ["manufacturing", "Manufacturing: Atlas Pumps", "MES – containers", "OPC UA Gateway"],
   ["telecom", "Telecommunications: Meridian Telecom", "BSS / OSS landscape", "Convergent Charging"],
+  ["government", "Government: Westmark Regional Government", "Benefits Platform – containers", "Eligibility Rules"],
 ];
 
 test("every industry sample is offered when creating a workspace, with a description", async ({ page }) => {

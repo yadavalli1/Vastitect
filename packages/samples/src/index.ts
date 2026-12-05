@@ -1,5 +1,6 @@
 import type { Workspace } from "@vastitecture/core";
 import { buildBanking } from "./banking";
+import { buildGovernment } from "./government";
 import { buildHealthcare } from "./healthcare";
 import { buildInsurance } from "./insurance";
 import { buildManufacturing } from "./manufacturing";
@@ -7,7 +8,7 @@ import { buildOnlineShop } from "./online-shop";
 import { buildTelecom } from "./telecom";
 
 export { SampleBuilder, group, type Cell, type Group, type Placed, type Portfolio } from "./builder";
-export { buildBanking, buildHealthcare, buildInsurance, buildManufacturing, buildOnlineShop, buildTelecom };
+export { buildBanking, buildGovernment, buildHealthcare, buildInsurance, buildManufacturing, buildOnlineShop, buildTelecom };
 
 export interface Sample {
   /** Stable id, used by `vastitecture new --sample <id>`. */
@@ -32,6 +33,7 @@ export const SAMPLES: Sample[] = [
   { id: "healthcare", industry: "Healthcare", name: "Riverside Health", description: "Hospital group: EHR, labs, imaging, HL7 v2 to FHIR and patient privacy.", build: buildHealthcare },
   { id: "manufacturing", industry: "Manufacturing", name: "Atlas Pumps", description: "Discrete manufacturer: ERP, MES, PLM, ISA-95 plant network and predictive maintenance.", build: buildManufacturing },
   { id: "telecom", industry: "Telecommunications", name: "Meridian Telecom", description: "Mobile and broadband operator: TM Forum BSS/OSS, billing consolidation and network APIs.", build: buildTelecom },
+  { id: "government", industry: "Government", name: "Westmark Regional Government", description: "Digital public services: one sign-in, base registers shared through a data exchange layer, rules as code and a benefits mainframe replacement.", build: buildGovernment },
 ];
 
 export const sampleById = (id: string) => SAMPLES.find((s) => s.id === id);
