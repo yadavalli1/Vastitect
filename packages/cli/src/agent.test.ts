@@ -22,13 +22,13 @@ const get = async () => (reg ??= await createRegistry());
 suite("model specs", () => {
   it("the skill's examples apply in order to a blank workspace with no errors and tidy views", async () => {
     let ws = blank();
-    for (const f of ["c4-system.yaml", "archimate-capabilities.yaml", "ddd-context-map.yaml"]) {
+    for (const f of ["c4-system.yaml", "archimate-capabilities.yaml", "ddd-context-map.yaml", "orbit-strategy.yaml"]) {
       const r = applySpec(ws, parseSpec(readFileSync(join(SKILL, "examples", f), "utf8")), await get());
       expect(r.errors, f).toEqual([]);
       ws = r.workspace;
     }
     expect(validate(ws, await get()).filter((p) => p.severity !== "info").map((p) => p.message)).toEqual([]);
-    expect(Object.keys(ws.views)).toHaveLength(8);
+    expect(Object.keys(ws.views)).toHaveLength(10);
     const shop = Object.values(ws.elements).find((e) => e.name === "Online Shop")!;
     expect(shop.properties.purpose).toBe("Take an order from basket to confirmed payment.");
     expect(Object.values(ws.adrs)[0]).toMatchObject({ id: "0001", status: "accepted" });

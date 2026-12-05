@@ -61,3 +61,64 @@ describe("architecture rules", () => {
     expect(toFiles({ ...ws, rules: [] }).files["vastitecture.yaml"]).not.toContain("rules");
   });
 });
+
+describe("relationship counts, numeric conditions and age checks", () => {
+  function strategy(): Workspace {
+    const ws = emptyWorkspace("Strategy");
+    const add = (type: string, name: string, properties: Record<string, number | string> = {}, owner?: string) => {
+      const e = makeElement(type, name, { properties, ...(owner ? { owner } : {}) });
+      ws.elements[e.id] = e;
+      return e;
+    };
+    const obj = add("orbit:Objective", "Grow", {}, "CEO");
+    const lonely = add("orbit:Objective", "Lonely");
+    const kr = add("orbit:KeyResult", "Revenue");
+    const big = add("orbit:Uncertainty", "Big risk", { residual: -16 });
+    const small = add("orbit:Uncertainty", "Small risk", { residual: "-4" });
+    const treated = add("orbit:Uncertainty", "Treated risk", { residual: -20 }, "CRO");
+    const fix = add("orbit:Treatment", "Fix");
+    add("orbit:Signal", "Fresh", { observedAt: "2027-01-20" });
+    add("orbit:Signal", "Old", { observedAt: "2026-01-01T09:00:00Z" });
+    add("orbit:Signal", "Undated");
+    for (const r of [makeRelationship("orbit:Measures", kr.id, obj.id), makeRelationship("orbit:Treats", fix.id, treated.id), makeRelationship("orbit:Affects", big.id, obj.id)]) ws.relationships[r.id] = r;
+    void lonely, small;
+    return ws;
+  }
+  const now = new Date("2027-02-01T00:00:00Z");
+  const run = (ws: Workspace, rule: Record<string, unknown>) => checkRules(ws, [rule], { now })[0].problems.map((p) => p.message);
+
+  it("requires a minimum number of incoming or outgoing relationships of a type", () => {
+    const ws = strategy();
+    expect(run(ws, { id: "okr", match: { type: "orbit:Objective" }, minIncoming: { type: "orbit:Measures" } })).toEqual(['okr: "Lonely" has no incoming orbit:Measures relationship']);
+    expect(run(ws, { id: "two", match: { type: "orbit:Objective", name: "^Grow$" }, minIncoming: { type: ["orbit:Measures", "orbit:Affects"], count: 3 } })).toEqual(['two: "Grow" has 2 incoming orbit:Measures or orbit:Affects relationships (needs 3)']);
+    expect(run(ws, { id: "lands", match: { type: "orbit:Uncertainty" }, minOutgoing: { type: "orbit:Affects", to: { type: "orbit:Objective" } } })).toEqual([
+      'lands: "Small risk" has no outgoing orbit:Affects relationship',
+      'lands: "Treated risk" has no outgoing orbit:Affects relationship',
+    ]);
+  });
+
+  it("narrows a rule with numeric conditions: residual beyond appetite needs an owner and a treatment", () => {
+    const ws = strategy();
+    const rule = { id: "appetite", match: { type: "orbit:Uncertainty" }, when: [{ property: "residual", op: "lt", value: -12 }], require: ["owner"], minIncoming: { type: "orbit:Treats" } };
+    expect(run(ws, rule)).toEqual(['appetite: "Big risk" has no owner, has no incoming orbit:Treats relationship']);
+    expect(checkRules(ws, [rule], { now })[0].checked).toBe(2);
+    // text that reads as a number is compared as a number; missing values never match
+    expect(run(ws, { ...rule, when: [{ property: "residual", op: "gte", value: -4 }] })).toEqual(['appetite: "Small risk" has no owner, has no incoming orbit:Treats relationship']);
+    expect(run(ws, { ...rule, when: [{ property: "nothing", op: "ne", value: 0 }] })).toEqual([]);
+  });
+
+  it("flags dates older than a limit, and missing dates", () => {
+    const ws = strategy();
+    expect(run(ws, { id: "fresh", severity: "info", match: { type: "orbit:Signal" }, maxAgeDays: { property: "observedAt", days: 180 } })).toEqual([
+      'fresh: "Old" is 395 days old (observedAt; limit 180)',
+      'fresh: "Undated" has no date in "observedAt"',
+    ]);
+  });
+
+  it("rejects rules with unknown keys or no check, and keeps old rules valid", () => {
+    expect(parseRules([{ id: "x", match: { type: "a:B" }, when: [{ property: "p", op: "lt", value: 1 }] }]).problems).toHaveLength(1);
+    expect(parseRules([{ id: "x", minIncoming: { type: "a:B", nope: 1 } }]).problems).toHaveLength(1);
+    expect(parseRules([{ id: "x", minIncoming: { type: "a:B" } }]).rules[0].minIncoming?.count).toBe(1);
+    expect(parseRules(STARTER_RULES).problems).toEqual([]);
+  });
+});

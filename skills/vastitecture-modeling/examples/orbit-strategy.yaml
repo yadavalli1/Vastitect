@@ -1,0 +1,36 @@
+# ORBIT strategy: an objective with key results, SWOT signals, a risk and an opportunity scored against
+# it, a risk indicator and a treatment. Apply after archimate-capabilities.yaml: it reuses "Online Shop",
+# "Payment Provider", "Order Management" and "Payments". Computed values (inherent, residual, pace,
+# confidence) are left out: `vastitecture orbit <folder>` computes them.
+elements:
+  - name: Take peak-season orders without losing any
+    type: orbit:Objective
+    owner: Head of E-commerce
+    properties: { period: 2027-Q4, appetite: 12, status: committed }
+  - { name: Checkout success rate, type: orbit:KeyResult, properties: { unit: "%", baseline: 97, target: 99.5, source: "metrics:checkout" } }
+  - { name: The payment provider had two outages last peak, type: orbit:Signal, properties: { quadrant: threat, origin: external, source: "incidents:payments", confidence: 0.9, observedAt: 2027-09-13 } }
+  - { name: Order Management has functional fit Excellent, type: orbit:Signal, properties: { quadrant: strength, origin: internal, source: "model:functionalFit", confidence: 0.9, observedAt: 2027-09-13 } }
+  - name: A payment outage at peak loses orders
+    type: orbit:Uncertainty
+    owner: Payments lead
+    properties: { direction: downside, likelihood: 3, impact: 5, status: open, rationale: "Two outages last peak; payments are mission critical." }
+  - { name: Payment provider error rate, type: orbit:RiskIndicator, properties: { unit: "%", green: 0.5, amber: 1, red: 2, source: "metrics:psp-errors" } }
+  - { name: Add a second payment provider, type: orbit:Treatment, owner: Payments lead, properties: { strategy: reduce, mitigation: 0.5, status: approved } }
+relationships:
+  - { from: Online Shop, to: Take peak-season orders without losing any, type: archimate:Realization }
+  - { from: Checkout success rate, to: Take peak-season orders without losing any, type: orbit:Measures }
+  - { from: The payment provider had two outages last peak, to: Payment Provider, type: orbit:Concerns }
+  - { from: Order Management has functional fit Excellent, to: Order Management, type: orbit:Concerns }
+  - { from: A payment outage at peak loses orders, to: Take peak-season orders without losing any, type: orbit:Affects }
+  - { from: A payment outage at peak loses orders, to: The payment provider had two outages last peak, type: orbit:EvidencedBy }
+  - { from: A payment outage at peak loses orders, to: Payments, type: orbit:ExposedThrough }
+  - { from: Payment provider error rate, to: A payment outage at peak loses orders, type: orbit:Watches }
+  - { from: Add a second payment provider, to: A payment outage at peak loses orders, type: orbit:Treats }
+views:
+  - name: Peak season – objective tree
+    viewpoint: orbit:objective-tree
+    rows: [[Take peak-season orders without losing any], [Checkout success rate, A payment outage at peak loses orders], [Payment provider error rate, Add a second payment provider, The payment provider had two outages last peak]]
+  - name: Peak season – motivation
+    viewpoint: archimate:motivation
+    alsoShow: [orbit]
+    rows: [[Take peak-season orders without losing any, Checkout success rate], [A payment outage at peak loses orders]]

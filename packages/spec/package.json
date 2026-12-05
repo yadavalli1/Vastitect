@@ -1,6 +1,6 @@
 {
   "name": "@vastitecture/spec",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "license": "MIT",
   "description": "Model specs: a name-based format for AI agents and scripts to create and change workspaces, plus the agent skill files.",

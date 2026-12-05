@@ -97,6 +97,8 @@ export function parseExchange(xml: string): ModelPatch {
 export interface ExchangeOptions {
   /** How an element is presented in ArchiMate (own type, facet or mapping table). */
   typeOf(el: Element): string | undefined;
+  /** How a relationship is presented in ArchiMate. Default: only archimate: relationships are exported. */
+  relationshipTypeOf?(rel: Relationship): string | undefined;
 }
 
 /** Export as ArchiMate Model Exchange File Format 3.x, the version every ArchiMate tool reads. */
@@ -136,13 +138,14 @@ export function writeExchange(ws: Workspace, opts: ExchangeOptions): string {
     }
     out.push("  </elements>");
   });
-  const rels = Object.values(ws.relationships).filter((r) => r.type.startsWith("archimate:") && type.has(r.source) && type.has(r.target)).sort((a, b) => a.id.localeCompare(b.id));
+  const relType = (r: Relationship) => (opts.relationshipTypeOf ? opts.relationshipTypeOf(r) : r.type.startsWith("archimate:") ? r.type : undefined);
+  const rels = Object.values(ws.relationships).filter((r) => relType(r)?.startsWith("archimate:") && type.has(r.source) && type.has(r.target)).sort((a, b) => a.id.localeCompare(b.id));
   const relSet = new Set(rels.map((r) => r.id));
   if (rels.length)
     emit(() => {
       out.push("  <relationships>");
       for (const r of rels) {
-        const attrs = [`identifier="${esc(xid(r.id))}"`, `source="${esc(xid(r.source))}"`, `target="${esc(xid(r.target))}"`, `xsi:type="${esc(r.type.slice(10))}"`];
+        const attrs = [`identifier="${esc(xid(r.id))}"`, `source="${esc(xid(r.source))}"`, `target="${esc(xid(r.target))}"`, `xsi:type="${esc(relType(r)!.slice(10))}"`];
         for (const k of ["accessType", "modifier", "isDirected"]) if (r.properties[k] !== undefined) attrs.push(`${k}="${esc(r.properties[k])}"`);
         const inner = out.length;
         out.push(`    <relationship ${attrs.join(" ")}>`);

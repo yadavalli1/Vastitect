@@ -25,6 +25,8 @@ import archimate from "@vastitecture/notation-archimate";
 import ddd from "@vastitecture/notation-ddd";
 import togaf from "@vastitecture/notation-togaf";
 import inventory from "@vastitecture/notation-inventory";
+import orbit from "@vastitecture/notation-orbit";
+import { orbitCmd } from "./orbit";
 import structurizr from "@vastitecture/io-structurizr";
 import archimateIo from "@vastitecture/io-archimate";
 import cml from "@vastitecture/io-cml";
@@ -54,7 +56,7 @@ const rendered = (reg: Registry) =>
       });
     },
   });
-const PLUGINS: Plugin[] = [archimate, c4, ddd, togaf, generic, inventory, structurizr, archimateIo, cml, formats];
+const PLUGINS: Plugin[] = [archimate, c4, ddd, togaf, generic, inventory, orbit, structurizr, archimateIo, cml, formats];
 
 export async function createRegistry(): Promise<Registry> {
   const reg = new Registry();
@@ -130,6 +132,8 @@ Usage:
   vastitecture types [--notation <id>] [--format text|json|markdown]
   vastitecture show [dir] [--view <name>] [--format yaml|json]
   vastitecture apply [dir] <spec.yaml | -> [--dry-run]
+  vastitecture orbit [dir] [--date YYYY-MM-DD] [--format text|json]
+  vastitecture orbit simulate <scenario> [--weeks n] [--format text|json]
   vastitecture mcp [dir]
   vastitecture skill install [--target claude|codex|<folder>] [--project]
 
@@ -140,6 +144,9 @@ diff    summarises what changed between two copies of a workspace (for example t
 export  writes a workspace or view export (Structurizr DSL, ArchiMate exchange, Mermaid, PlantUML, …).
 rules init adds a starter set of rules to vastitecture.yaml.
 new     creates a workspace in an empty folder: blank, or an industry sample (see \`samples\`).
+orbit   ORBIT strategy (objectives, SWOT signals, risks and opportunities, key results and treatments):
+        prints objective confidence, the risk and opportunity register and the Auditor's problems.
+        \`orbit simulate\` runs a scenario quarter through the five agents (\`orbit scenarios\` lists them).
 
 For AI agents and scripts (see docs/AGENTS.md):
 types   lists element types, relationship types and viewpoints by notation.
@@ -183,6 +190,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
         if (!specPath) throw new UsageError("Try: vastitecture apply [dir] <spec.yaml | ->");
         return await applyCmd(resolve(io.cwd, dir), specPath === "-" ? "-" : resolve(io.cwd, specPath), opt, io);
       }
+      case "orbit":
+        return await orbitCmd(pos, opt, io, { createRegistry, loadWorkspace, resolveDir: (d) => resolve(io.cwd, d ?? ".") });
       case "mcp":
         await serveMcp(dirArg(), { stdin: process.stdin, stdout: process.stdout, log: io.err });
         return 0;
@@ -202,7 +211,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         io.out(HELP);
         return 0;
       case "--version":
-        io.out("0.4.0");
+        io.out("0.5.0");
         return 0;
       default:
         throw new UsageError(`Unknown command "${cmd}"\n\n${HELP}`);
@@ -221,7 +230,9 @@ function failOn(opt: Record<string, string | true>): Sev | "never" {
 const fails = (ps: Problem[], level: Sev | "never") => level !== "never" && ps.some((p) => SEVERITY[p.severity] <= SEVERITY[level]);
 
 async function problemsOf(ws: Workspace, rulesOnly: boolean) {
-  const all = rulesOnly ? checkRules(ws).flatMap((r) => r.problems) : validate(ws, await createRegistry());
+  const reg = rulesOnly ? undefined : await createRegistry();
+  // registered validators (such as the ORBIT Auditor) run here too, as in the app's problems panel
+  const all = !reg ? checkRules(ws).flatMap((r) => r.problems) : [...validate(ws, reg), ...(await Promise.all([...reg.validators.values()].map((v) => v.run(ws)))).flat()];
   return all.sort((a, b) => SEVERITY[a.severity] - SEVERITY[b.severity] || a.message.localeCompare(b.message));
 }
 
@@ -424,7 +435,7 @@ async function newCmd(dir: string, opt: Record<string, string | true>, io: Io) {
   if (id && !sample) throw new UsageError(`Unknown sample "${id}". Available: ${SAMPLES.map((x) => x.id).join(", ")}`);
   const existing = await readdir(dir).catch(() => [] as string[]);
   if (existing.some((f) => !f.startsWith("."))) throw new UsageError(`${dir} is not empty; choose an empty or new folder`);
-  const ws: Workspace = sample ? sample.build() : { ...emptyWorkspace(dir.split(sep).pop() || "workspace", ["archimate", "c4", "ddd", "togaf", "generic"]), mappings: DEFAULT_MAPPINGS };
+  const ws: Workspace = sample ? sample.build() : { ...emptyWorkspace(dir.split(sep).pop() || "workspace", ["archimate", "c4", "ddd", "togaf", "generic", "orbit"]), mappings: DEFAULT_MAPPINGS };
   const { files } = toFiles(ws);
   for (const [name, text] of Object.entries(files)) {
     const p = join(dir, name);

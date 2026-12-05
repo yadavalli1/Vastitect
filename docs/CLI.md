@@ -47,11 +47,36 @@ rules:
   - id: limit-fan-out
     match: { type: c4:Container }
     maxDependencies: 7              # also maxDependents
+  - id: objectives-measured
+    match: { type: orbit:Objective }
+    minIncoming: { type: orbit:Measures, count: 1 }   # also minOutgoing: { type, to, count }
+  - id: big-risks-treated
+    severity: error
+    match: { type: orbit:Uncertainty }
+    when: [{ property: residual, op: lt, value: -12 }] # numeric conditions: lt, lte, gt, gte, eq, ne
+    minIncoming: { type: orbit:Treats }
+  - id: signals-fresh
+    match: { type: orbit:Signal }
+    maxAgeDays: { property: observedAt, days: 180 }    # a missing date is a violation too
 ```
 
 A selector (`match`, `from`, `to`) can use `type` (one or a list; `c4:*` for a whole notation), `tag`,
 `lifecycle`, `property`, `owner` and `name` (a case-insensitive regular expression). `enabled: false`
-switches a rule off. A malformed rule is reported as a problem and the others still run.
+switches a rule off. `when` narrows `match` to elements whose numeric properties pass every
+comparison (missing or non-numeric values never match). A malformed rule is reported as a problem and the others still run.
+
+## ORBIT strategy
+
+```
+vastitecture orbit [dir] [--date YYYY-MM-DD] [--format text|json]
+vastitecture orbit scenarios
+vastitecture orbit simulate <scenario> [--weeks n] [--format text|json]
+```
+
+`orbit` prints each objective's confidence (pace, downside and upside), the risk and opportunity
+register sorted by residual, and the ORBIT Auditor's problems; exit code 1 when one is an error.
+`orbit simulate` runs a scenario quarter through the Scout, Analyst, Strategist, Tracker and Auditor and
+prints every proposal and decision week by week. See [ORBIT.md](ORBIT.md).
 
 ## GitHub Actions
 

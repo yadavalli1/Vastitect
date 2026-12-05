@@ -1,0 +1,9 @@
+{
+  "name": "@vastitecture/notation-orbit",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "ORBIT: objectives, risks and opportunities, baseline signals (SWOT), indicators and treatments as one model.",
+  "main": "src/index.ts",
+  "dependencies": { "@vastitecture/plugin-sdk": "workspace:*" }
+}

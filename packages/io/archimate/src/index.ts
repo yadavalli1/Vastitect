@@ -1,4 +1,4 @@
-import { definePlugin, type Element, type Workspace } from "@vastitecture/plugin-sdk";
+import { definePlugin, type Element, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
 import { pack } from "@vastitecture/notation-archimate";
 import { parseArchi } from "./archi";
 import { parseExchange, writeExchange } from "./exchange";
@@ -19,6 +19,15 @@ export function archimateTypeOf(ws: Workspace) {
       const hit = rule.members.archimate?.find((t) => known.has(t));
       if (hit) return hit;
     }
+    return undefined;
+  };
+}
+
+/** How a relationship appears in ArchiMate: its own type, or the workspace mapping table (e.g. orbit:Affects → Influence). */
+export function archimateRelationshipTypeOf(ws: Workspace) {
+  return (r: Relationship): string | undefined => {
+    if (r.type.startsWith("archimate:")) return r.type;
+    for (const rule of ws.mappings) if (Object.values(rule.members).some((m) => m.includes(r.type))) return rule.members.archimate?.find((t) => t.startsWith("archimate:"));
     return undefined;
   };
 }
@@ -45,7 +54,7 @@ export default definePlugin({
       label: "ArchiMate Model Exchange File Format (3.x)",
       extension: "xml",
       scope: "workspace",
-      export: (ws) => writeExchange(ws, { typeOf: archimateTypeOf(ws) }),
+      export: (ws) => writeExchange(ws, { typeOf: archimateTypeOf(ws), relationshipTypeOf: archimateRelationshipTypeOf(ws) }),
     });
   },
 });
