@@ -198,9 +198,12 @@ export async function run(argv: string[], io: Io): Promise<number> {
       case "skill":
         if (pos[0] !== "install") throw new UsageError("Try: vastitecture skill install [--target claude|codex|<folder>] [--project]");
         return await installSkill(opt, io);
-      case "samples":
-        for (const x of SAMPLES) io.out(`${x.id.padEnd(14)} ${`${x.industry}: ${x.name}`.padEnd(36)} ${x.description}`);
+      case "samples": {
+        const label = (x: (typeof SAMPLES)[number]) => `${x.industry}: ${x.name}`;
+        const width = Math.max(...SAMPLES.map((x) => label(x).length));
+        for (const x of SAMPLES) io.out(`${x.id.padEnd(14)} ${label(x).padEnd(width)}  ${x.description}`);
         return 0;
+      }
       case undefined:
       case "help":
       case "--help":

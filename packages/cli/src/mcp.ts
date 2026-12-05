@@ -40,7 +40,7 @@ export const TOOLS = [
   },
   {
     name: "create_workspace",
-    description: "Create a new workspace in an empty folder: blank, or from an industry sample (retail, banking, insurance, healthcare, manufacturing, telecom).",
+    description: "Create a new workspace in an empty folder: blank, or from an industry sample (retail, banking, insurance, healthcare, manufacturing, telecom, government).",
     inputSchema: { type: "object", properties: { workspace: { type: "string", description: "New folder, relative to the server's folder." }, sample: { type: "string" } }, required: ["workspace"] },
   },
   {
