@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 ### Fixes
 - **The desktop app quits again when its window is closed.** Since save-on-exit, closing the window
