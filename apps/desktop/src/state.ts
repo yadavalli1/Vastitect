@@ -223,8 +223,11 @@ function flushOnExit() {
   document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && app.getState().saveState === "dirty" && void saveNow());
   if (isTauri)
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
+      // Listening for close-requested makes Tauri hold the close until this handler returns; the API
+      // then calls destroy(), which needs core:window:allow-destroy (see capabilities/default.json).
+      // Cap the wait so a stuck save can never keep the window, and the process, alive.
       getCurrentWindow().onCloseRequested(async () => {
-        await saveNow();
+        await Promise.race([saveNow(), new Promise((r) => setTimeout(r, 3000))]);
       }),
     );
 }
