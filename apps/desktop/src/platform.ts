@@ -1,5 +1,6 @@
-import { isWorkspacePath, type FileMap, type ImportInput, type WorkspaceFS } from "@vastitecture/core";
+import { isWorkspacePath, type FileMap, type ImportInput, type WorkspaceChanges, type WorkspaceFS } from "@vastitecture/core";
 import { hostAllowed } from "@vastitecture/plugin-sdk";
+import { recordDiagnostic } from "./diagnostics";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -52,7 +53,7 @@ export class DirectoryFS implements WorkspaceFS {
         if (name.startsWith(".") || name === "node_modules") continue;
         const path = prefix + name;
         if (h.kind === "directory") {
-          if (prefix || ["model", "views", "adrs"].includes(name)) await walk(h as FileSystemDirectoryHandle, path + "/");
+          if (prefix || ["model", "views", "adrs", "comments"].includes(name)) await walk(h as FileSystemDirectoryHandle, path + "/");
         } else if (isWorkspacePath(path)) out[path] = await (await (h as FileSystemFileHandle).getFile()).text();
       }
     };
@@ -101,15 +102,22 @@ export class TauriFS implements WorkspaceFS {
   remove(path: string) {
     return invoke<void>("ws_remove", { root: this.root, path });
   }
+  applyChanges(changes: WorkspaceChanges) {
+    return invoke<void>("ws_apply_changes", { root: this.root, writes: changes.writes, removes: changes.removes });
+  }
   watch(cb: () => void) {
     let un: (() => void) | undefined;
     let stopped = false;
     void (async () => {
-      const { listen } = await import("@tauri-apps/api/event");
-      await invoke("ws_watch", { root: this.root });
-      const u = await listen("ws-changed", () => cb());
-      if (stopped) u();
-      else un = u;
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        await invoke("ws_watch", { root: this.root });
+        const u = await listen("ws-changed", () => cb());
+        if (stopped) u();
+        else un = u;
+      } catch (e) {
+        recordDiagnostic("warn", `File watcher unavailable: ${e instanceof Error ? e.message : String(e)}`);
+      }
     })();
     return () => {
       stopped = true;
@@ -217,7 +225,9 @@ export async function saveFile(name: string, data: string | Uint8Array | Blob, m
     const path = await save({ defaultPath: name });
     if (!path) return;
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
-    await invoke("write_binary", { path, bytes: Array.from(bytes) });
+    const hex = [...new TextEncoder().encode(path)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("write_binary", bytes, { headers: { "x-file-path": hex } });
     return;
   }
   const blob = data instanceof Blob ? data : new Blob([data as BlobPart], { type: mime });
@@ -244,10 +254,28 @@ export const secrets = {
 
 /** Network access for connectors, plugins and the AI assistant. Never called unless the user runs one. */
 /** `allowHosts` (set by the plugin host) limits redirects to the plugin's approved hosts. */
-export async function httpFetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; allowHosts?: string[] }) {
-  const { method, headers, body, allowHosts } = init ?? {};
-  if (isTauri) return invoke<{ status: number; headers: Record<string, string>; text: string }>("http_fetch", { url, method, headers, body, allowHosts });
-  const r = await fetch(url, { method, headers, body });
+export async function httpFetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; allowHosts?: string[]; signal?: AbortSignal }) {
+  const { method, headers, body, allowHosts, signal } = init ?? {};
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  if (isTauri) {
+    const req = invoke<{ status: number; headers: Record<string, string>; text: string }>("http_fetch", { url, method, headers, body, allowHosts });
+    if (!signal) return req;
+    return new Promise<{ status: number; headers: Record<string, string>; text: string }>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      req.then(
+        (v) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(v);
+        },
+        (e) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(e);
+        },
+      );
+    });
+  }
+  const r = await fetch(url, { method, headers, body, signal });
   if (allowHosts && r.url && !hostAllowed(allowHosts, new URL(r.url).hostname)) throw new Error(`Redirected to ${new URL(r.url).hostname}, which this plugin is not allowed to contact`);
   return { status: r.status, headers: Object.fromEntries(r.headers.entries()), text: await r.text() };
 }

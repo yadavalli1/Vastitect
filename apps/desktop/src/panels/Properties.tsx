@@ -1,7 +1,7 @@
 import { safeHref } from "../ui";
 import { useEffect, useState } from "react";
 import { LIFECYCLE_PHASES, presentationType, viewsContaining, type Element, type Id, type PropertyDef, type PropertyValue, type SidePanel } from "@vastitecture/core";
-import { dispatch, model, registry, select, set, useApp, useModel, useRegistryVersion } from "../state";
+import { closeViewTab, dispatch, model, openViewTab, registry, select, set, useApp, useModel, useRegistryVersion } from "../state";
 import { createView, retype } from "../ops";
 import { t } from "../i18n";
 import { Comments } from "./Comments";
@@ -120,7 +120,21 @@ function ElementProps({ el }: { el: Element }) {
       <label className="label" htmlFor="f-parent">{t("Part of")}</label>
       <select id="f-parent" className="input" value={el.parent ?? ""} onChange={(e) => up({ parent: e.target.value || undefined })}>
         <option value="">—</option>
-        {Object.values(ws.elements).filter((e) => e.id !== el.id).sort((a, b) => a.name.localeCompare(b.name)).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+        {(() => {
+          const isDescendant = (candidateId: Id): boolean => {
+            const seen = new Set<Id>();
+            for (let p: Id | undefined = candidateId; p; p = ws.elements[p]?.parent) {
+              if (p === el.id) return true;
+              if (seen.has(p)) return false;
+              seen.add(p);
+            }
+            return false;
+          };
+          return Object.values(ws.elements)
+            .filter((e) => !isDescendant(e.id))
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((e) => <option key={e.id} value={e.id}>{e.name}</option>);
+        })()}
       </select>
       <div className="label">{t("Links")}</div>
       {el.links.map((l, i) => (
@@ -148,14 +162,24 @@ function ElementProps({ el }: { el: Element }) {
           <label className="label" htmlFor="f-fill">{t("Fill colour in this view")}</label>
           <div className="flex gap-1">
             <input id="f-fill" type="color" value={String(node.style?.fill ?? def?.fill ?? "#f8fafc")} onChange={(e) => dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: { ...node.style, fill: e.target.value } }] }, t("Change colour"), { coalesce: true })} />
-            {node.style?.fill && <button className="btn" onClick={() => dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: undefined }] }, t("Change colour"))}>{t("Reset")}</button>}
+            {node.style?.fill && (
+              <button
+                className="btn"
+                onClick={() => {
+                  const { fill: _, ...rest } = node.style ?? {};
+                  dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: Object.keys(rest).length ? rest : undefined }] }, t("Change colour"));
+                }}
+              >
+                {t("Reset")}
+              </button>
+            )}
           </div>
         </>
       )}
       {[...registry.packs.values()].flatMap((p) => p.viewpoints.filter((vp) => vp.kind === "form" && vp.form?.subjectTypes.includes(presentationType(ws, el, p.id, registry) ?? "")).map((vp) => (
         <button key={vp.id} className="btn mt-2" onClick={() => {
           const existing = Object.values(model.state.views).find((v) => v.viewpoint === vp.id && v.subject === el.id);
-          if (existing) set({ activeView: existing.id, page: "diagram" });
+          if (existing) openViewTab(existing.id);
           else createView(p.id, vp.id, `${el.name} – ${vp.name}`, { subject: el.id });
         }}>{t("Open {name}", { name: vp.name })}</button>
       )))}
@@ -178,7 +202,15 @@ function ElementProps({ el }: { el: Element }) {
       })()}
       <div className="label">{t("Shown in views")}</div>
       {others.map((v) => (
-        <div key={v.id} className={`row${v.id === activeView ? " active" : ""}`} style={{ paddingLeft: 4 }} role="button" tabIndex={0} onClick={() => set({ activeView: v.id, page: "diagram" })}>
+        <div
+          key={v.id}
+          className={`row${v.id === activeView ? " active" : ""}`}
+          style={{ paddingLeft: 4 }}
+          role="button"
+          tabIndex={0}
+          onClick={() => openViewTab(v.id)}
+          onKeyDown={(e) => e.key === "Enter" && openViewTab(v.id)}
+        >
           {v.name} <span className="muted" style={{ marginLeft: "auto", fontSize: 11 }}>{registry.packs.get(v.notation)?.name}</span>
         </div>
       ))}
@@ -235,9 +267,14 @@ function RelationshipProps({ id }: { id: Id }) {
       {view && edge && (
         <Field label={t("Step number (dynamic views)")} type="number" value={edge.order === undefined ? "" : String(edge.order)} onCommit={(v) => dispatch({ type: "putEdge", view: view.id, edge: { ...edge, order: v === "" ? undefined : Number(v) } }, t("Edit step"))} />
       )}
-      <div className="flex gap-2 mt-3">
+      <div className="flex gap-2 mt-3" style={{ flexWrap: "wrap" }}>
         <button className="btn" onClick={() => dispatch({ type: "updateRelationship", id, patch: { source: r.target, target: r.source } }, t("Reverse"))}>{t("Reverse direction")}</button>
         {view && edge && <button className="btn" onClick={() => (dispatch({ type: "removeEdge", view: view.id, relationship: id }, t("Hide")), select())}>{t("Hide in this view")}</button>}
+        {view && edge?.waypoints?.length ? (
+          <button className="btn" onClick={() => dispatch({ type: "putEdge", view: view.id, edge: { ...edge, waypoints: undefined } }, t("Clear bend points"))}>
+            {t("Clear bend points")}
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -280,21 +317,21 @@ function ViewProps({ id }: { id: Id }) {
       <div className="mt-3">
         <button className="btn" style={{ color: "var(--danger)" }} onClick={() => {
           dispatch({ type: "removeView", id }, t("Delete view"));
-          set({ activeView: Object.keys(model.state.views)[0] });
+          closeViewTab(id);
         }}>{t("Delete view")}</button>
       </div>
     </div>
   );
 }
 
-export function Properties() {
+export function Properties({ width = 290 }: { width?: number }) {
   useRegistryVersion();
   const selection = useApp((s) => s.selection);
   const activeView = useApp((s) => s.activeView);
   const el = useModel((ws) => (selection.elements.length === 1 ? ws.elements[selection.elements[0]] : undefined));
   const count = selection.elements.length + selection.relationships.length;
   return (
-    <aside className="panel chrome border-l scroll" style={{ width: 290, minWidth: 290 }} aria-label={t("Properties")} data-testid="properties">
+    <aside className="panel chrome border-l scroll" style={{ width, minWidth: 240, flex: "none" }} aria-label={t("Properties")} data-testid="properties">
       <div className="h">{el ? t("Element") : selection.relationships.length === 1 && !selection.elements.length ? t("Relationship") : count > 1 ? t("{count} selected", { count }) : t("View")}</div>
       {el ? (
         <ElementProps el={el} />
@@ -317,20 +354,31 @@ export function Properties() {
 const PANEL_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 function PluginPanel({ panel }: { panel: SidePanel }) {
   const ws = useModel((w) => w);
+  const theme = useApp((s) => s.theme);
+  const [open, setOpen] = useState(true);
   const [html, setHtml] = useState(panel.html ?? "");
   useEffect(() => {
-    if (!panel.render) return;
+    if (!panel.render || !open) return;
     let cancelled = false;
-    const timer = setTimeout(() => void Promise.resolve(panel.render!(ws)).then((h) => !cancelled && setHtml(String(h))).catch((e) => !cancelled && setHtml(`<p>${String(e)}</p>`)), 250);
+    const timer = setTimeout(() => void Promise.resolve(panel.render!(ws)).then((h) => !cancelled && setHtml(String(h))).catch((e) => !cancelled && setHtml(`<p>${String(e)}</p>`)), 400);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [ws, panel]);
+  }, [ws, panel, open]);
+  const bg = theme === "dark" ? "#14161a" : "#ffffff";
+  const fg = theme === "dark" ? "#eceef2" : "#111827";
   return (
-    <details open style={{ borderTop: "1px solid var(--border)" }} data-panel={panel.id}>
+    <details open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)} style={{ borderTop: "1px solid var(--border)" }} data-panel={panel.id}>
       <summary className="h" style={{ cursor: "pointer" }}>{panel.title}</summary>
-      <iframe title={panel.title} sandbox="" srcDoc={`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}"><style>body{font:12px system-ui,sans-serif;margin:8px}</style>${html}`} style={{ width: "100%", height: 180, border: 0, background: "#fff" }} />
+      {open && (
+        <iframe
+          title={panel.title}
+          sandbox=""
+          srcDoc={`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}"><style>body{font:12px system-ui,sans-serif;margin:8px;color:${fg};background:${bg};color-scheme:${theme}}</style>${html}`}
+          style={{ width: "100%", height: 180, border: 0, background: bg }}
+        />
+      )}
     </details>
   );
 }

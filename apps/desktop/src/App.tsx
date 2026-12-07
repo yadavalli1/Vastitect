@@ -1,12 +1,12 @@
 import { Fragment, Suspense, lazy, useEffect, useState } from "react";
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceAround, AlignStartHorizontal, AlignStartVertical,
-  AlignVerticalSpaceAround, ArrowDownRight, ArrowUpRight, Boxes, ChevronDown, ChevronRight, CircleAlert, CircleHelp, ClipboardPaste, CodeXml, Command, Download,
-  FileUp, Focus, ImageDown, Info, Maximize, Moon, Network, Presentation, Redo2, Search, Shapes, Sparkles, Sun, TriangleAlert, Undo2, Upload, X, type LucideIcon,
+  AlignVerticalSpaceAround, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Boxes, ChevronDown, ChevronRight, CircleAlert, CircleHelp, ClipboardPaste, CodeXml, Command, Download,
+  FileUp, Focus, History, ImageDown, Info, Maximize, Moon, Network, Presentation, Redo2, RefreshCw, Search, Shapes, Sparkles, Sun, TriangleAlert, Undo2, Upload, X, type LucideIcon,
 } from "lucide-react";
-import { Button, EmptyState, IconButton, MOD, Menu, PageHeader, Tooltip, TooltipProvider } from "./ui";
+import { Button, EmptyState, IconButton, MOD, Menu, PageHeader, ResizeHandle, Tooltip, TooltipProvider } from "./ui";
 import type { Id } from "@vastitecture/core";
-import { model, redo, registry, select, set, setTheme, undo, useApp, useModel, useRegistryVersion } from "./state";
+import { app, closeViewTab, model, navBack, navForward, openViewTab, redo, registry, saveNow, select, set, setTheme, toast, undo, useApp, useModel, useRegistryVersion } from "./state";
 import { exportPng, exportSvg, registerLayouts, runLayout, alignSelection } from "./ops";
 import { handleShortcut } from "./commands";
 import { Canvas } from "./canvas/Canvas";
@@ -15,22 +15,40 @@ import { Properties } from "./panels/Properties";
 import { Problems, useProblems } from "./panels/Problems";
 import { CommandPalette } from "./panels/CommandPalette";
 import { SearchDialog } from "./panels/Search";
-import { AboutDialog, ConflictDialog, ReviewDialog, WorkspaceDialog } from "./panels/Dialogs";
+import { HistoryPanel } from "./panels/History";
+import { AboutDialog, CloseConfirmDialog, ConflictDialog, Modal, ReviewDialog, WorkspaceDialog } from "./panels/Dialogs";
 import { pages } from "./pages/registry";
 import "./pages";
-import { PluginApproval } from "./pages/Plugins";
+import { PluginApproval } from "./pluginHostUi";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { collectDiagnostics } from "./diagnostics";
+import { isTauri } from "./platform";
 import { extensions } from "./extensions";
 import { t } from "./i18n";
 import { importFiles, importInputs, runExporter } from "./io";
-import { Modal } from "./panels/Dialogs";
 
 const LazyCode = lazy(() => import("./panels/CodePane"));
 const ChatPanel = lazy(async () => ({ default: (await import("./panels/Chat")).ChatPanel }));
-extensions.codePane = ({ viewId }) => (
-  <Suspense fallback={<div className="panel border-l" style={{ width: "40%", padding: 12 }}>{t("Loading editor…")}</div>}>
-    <LazyCode key={viewId} viewId={viewId} />
+extensions.codePane = ({ viewId, width }) => (
+  <Suspense fallback={<div className="panel border-l" style={{ width: width ?? 420, padding: 12 }}>{t("Loading editor…")}</div>}>
+    <LazyCode key={viewId} viewId={viewId} width={width} />
   </Suspense>
 );
+
+interface LayoutPrefs {
+  sidebar: number;
+  right: number;
+  code: number;
+  problems: number;
+}
+const DEFAULT_LAYOUT: LayoutPrefs = { sidebar: 264, right: 290, code: 420, problems: 190 };
+function loadLayout(): LayoutPrefs {
+  try {
+    return { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem("vastitecture/layout") ?? "{}") };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
 
 /** Paste a Mermaid block, DSL or any other supported text to import it. */
 function PasteImport({ onClose }: { onClose(): void }) {
@@ -46,7 +64,6 @@ function PasteImport({ onClose }: { onClose(): void }) {
     </Modal>
   );
 }
-
 
 registerLayouts();
 
@@ -76,7 +93,7 @@ function Breadcrumbs({ viewId }: { viewId: Id }) {
     <nav className="flex items-center gap-1" aria-label={t("Breadcrumbs")} data-testid="breadcrumbs" style={{ minWidth: 0, overflow: "hidden" }}>
       {crumbs.map((c) => (
         <span key={c.id} className="flex items-center gap-1">
-          <button className="btn ghost sm" onClick={() => (set({ activeView: c.id }), select())}>{c.name}</button>
+          <button className="btn ghost sm" onClick={() => (openViewTab(c.id), select())}>{c.name}</button>
           <ChevronRight size={14} className="faint" aria-hidden />
         </span>
       ))}
@@ -86,6 +103,41 @@ function Breadcrumbs({ viewId }: { viewId: Id }) {
   );
 }
 
+/** Open view tabs + Back/Forward navigation strip. */
+function ViewTabs() {
+  const views = useModel((ws) => ws.views);
+  const openTabs = useApp((s) => s.openTabs);
+  const activeView = useApp((s) => s.activeView);
+  const navHistory = useApp((s) => s.navHistory);
+  const navIndex = useApp((s) => s.navIndex);
+  const tabs = openTabs.filter((id) => views[id]);
+  if (!tabs.length) return null;
+  const canBack = navHistory.slice(0, navIndex).some((id) => views[id]);
+  const canForward = navHistory.slice(navIndex + 1).some((id) => views[id]);
+  return (
+    <div className="view-tabs chrome" role="region" aria-label={t("Open tabs")} data-testid="view-tabs">
+      <IconButton size="sm" icon={ArrowLeft} label={t("Back to previous view")} shortcut="Alt+←" disabled={!canBack} onClick={navBack} />
+      <IconButton size="sm" icon={ArrowRight} label={t("Forward to next view")} shortcut="Alt+→" disabled={!canForward} onClick={navForward} />
+      <span className="toolbar-sep" />
+      <div className="view-tabs-list">
+        {tabs.map((id) => {
+          const v = views[id];
+          const active = id === activeView;
+          return (
+            <div key={id} className="view-tab" data-active={active || undefined} data-view-tab={id}>
+              <button type="button" className="view-tab-btn" aria-current={active ? "page" : undefined} onClick={() => (openViewTab(id), select())}>
+                <span className="view-tab-title">{v.name}</span>
+              </button>
+              <button type="button" className="view-tab-close" aria-label={t("Close tab {name}", { name: v.name })} onClick={() => closeViewTab(id)}>
+                <X size={12} aria-hidden />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 const ALIGN: [string, string, LucideIcon][] = [
   ["left", "Align left", AlignStartVertical],
@@ -157,12 +209,18 @@ function TitleBar({ problemCount }: { problemCount: number }) {
       <div className="btn-group">
         <IconButton icon={Undo2} label={t("Undo")} shortcut={`${MOD}Z`} onClick={undo} disabled={!model.canUndo} />
         <IconButton icon={Redo2} label={t("Redo")} shortcut={`${MOD}⇧Z`} onClick={redo} disabled={!model.canRedo} />
+        <IconButton
+          icon={History}
+          label={t("Edit history")}
+          pressed={s.historyOpen && !s.chatOpen}
+          onClick={() => set({ historyOpen: !s.historyOpen, ...(s.historyOpen ? {} : { chatOpen: false, page: "diagram" }) })}
+        />
       </div>
       <span style={{ flex: 1 }} />
       <button type="button" className="searchbar" onClick={() => set({ searchOpen: true })} aria-label={t("Search")}>
         <Search size={14} aria-hidden />
         <span>{t("Search the model…")}</span>
-        <span className="kbd">{MOD}K</span>
+        <span className="kbd">{MOD}P</span>
       </button>
       <span style={{ flex: 1 }} />
       <ImportMenu />
@@ -175,15 +233,20 @@ function TitleBar({ problemCount }: { problemCount: number }) {
         onClick={() => set({ problemsOpen: !s.problemsOpen, page: "diagram" })}
         badge={problemCount ? <span className="count danger" style={{ position: "absolute", top: -3, right: -5, transform: "scale(.85)" }}>{problemCount}</span> : undefined}
       />
-      <IconButton icon={Sparkles} label={t("Assistant chat")} pressed={s.chatOpen} onClick={() => set({ chatOpen: !s.chatOpen })} />
+      <IconButton
+        icon={Sparkles}
+        label={t("Assistant chat")}
+        pressed={s.chatOpen}
+        onClick={() => set({ chatOpen: !s.chatOpen, ...(s.chatOpen ? {} : { historyOpen: false }) })}
+      />
       <IconButton icon={s.theme === "dark" ? Sun : Moon} label={t("Toggle theme")} onClick={() => setTheme(s.theme === "dark" ? "light" : "dark")} />
       <Menu
         label={t("Help")}
         align="end"
         trigger={<IconButton icon={CircleHelp} label={t("Help")} />}
         items={[
-          { label: t("Command palette"), icon: Command, shortcut: `${MOD}⇧P`, onSelect: () => set({ commandOpen: true }) },
-          { label: t("Search"), icon: Search, shortcut: `${MOD}K`, onSelect: () => set({ searchOpen: true }) },
+          { label: t("Command palette"), icon: Command, shortcut: `${MOD}K`, onSelect: () => set({ commandOpen: true }) },
+          { label: t("Search"), icon: Search, shortcut: `${MOD}P`, onSelect: () => set({ searchOpen: true }) },
           "separator",
           { label: t("About Vastitecture"), icon: Info, onSelect: () => window.dispatchEvent(new CustomEvent("vastitecture:about")) },
         ]}
@@ -255,6 +318,16 @@ export function App() {
   const problems = useProblems();
   const [pasting, setPasting] = useState(false);
   const [about, setAbout] = useState(false);
+  const [layout, setLayout] = useState<LayoutPrefs>(loadLayout);
+
+  const updateLayout = (patch: Partial<LayoutPrefs>) => {
+    setLayout((prev) => {
+      const next = { ...prev, ...patch };
+      localStorage.setItem("vastitecture/layout", JSON.stringify(next));
+      return next;
+    });
+  };
+
   useEffect(() => {
     const open = () => setPasting(true);
     const openAbout = () => setAbout(true);
@@ -262,11 +335,57 @@ export function App() {
     window.addEventListener("vastitecture:about", openAbout);
     return () => (window.removeEventListener("vastitecture:paste-import", open), window.removeEventListener("vastitecture:about", openAbout));
   }, []);
+
   useEffect(() => {
     const h = (e: KeyboardEvent) => handleShortcut(e) && e.preventDefault();
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, []);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let un: (() => void) | undefined;
+    let stopped = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("menu-action", (ev) => {
+        const id = ev.payload;
+        const st = app.getState();
+        if (id === "menu:new-workspace") set({ newOpen: true });
+        else if (id === "menu:save") void saveNow();
+        else if (id === "menu:import") void importFiles();
+        else if (id === "menu:paste-import") setPasting(true);
+        else if (id === "menu:page:diagram") set({ page: "diagram" });
+        else if (id === "menu:page:settings") set({ page: "settings" });
+        else if (id === "menu:command-palette") set({ commandOpen: true });
+        else if (id === "menu:search") set({ searchOpen: true });
+        else if (id === "menu:code") set({ codeOpen: !st.codeOpen });
+        else if (id === "menu:problems") set({ problemsOpen: !st.problemsOpen, page: "diagram" });
+        else if (id === "menu:theme") setTheme(st.theme === "dark" ? "light" : "dark");
+        else if (id === "menu:present") set({ presenting: !st.presenting });
+        else if (id === "menu:about") setAbout(true);
+        else if (id === "menu:diagnostics") {
+          void collectDiagnostics({
+            elements: Object.keys(model.state.elements).length,
+            relationships: Object.keys(model.state.relationships).length,
+            views: Object.keys(model.state.views).length,
+          }).then((text) =>
+            navigator.clipboard
+              .writeText(text)
+              .then(() => toast(t("Copied diagnostics")))
+              .catch(() => {}),
+          );
+        }
+      }).then((u) => {
+        if (stopped) u();
+        else un = u;
+      }),
+    );
+    return () => {
+      stopped = true;
+      un?.();
+    };
+  }, []);
+
   if (s.phase === "error")
     return (
       <div className="page" role="alert">
@@ -280,60 +399,171 @@ export function App() {
         <span className="brand-mark" style={{ width: 40, height: 40, borderRadius: 10 }} aria-label={t("Loading…")}><Boxes size={22} strokeWidth={2} /></span>
       </div>
     );
+
   const page = pages.find((p) => p.id === s.page);
   const real = problems.filter((p) => p.severity !== "info").length;
   const CodePane = extensions.codePane;
+
   return (
     <TooltipProvider>
-    <div className={`flex flex-col h-full${s.presenting ? " present" : ""}`}>
-      <TitleBar problemCount={real} />
-      <div className="flex flex-1" style={{ minHeight: 0 }}>
-        <Rail />
-        {page ? (
-          <main className="flex-1 scroll" style={{ minWidth: 0 }} key={page.id}>{page.render()}</main>
-        ) : (
-          <>
-            <Sidebar />
-            <main className="flex flex-col flex-1" style={{ minWidth: 0 }}>
-              {s.activeView && !s.presenting && <DiagramBar viewId={s.activeView} />}
-              <div className="flex flex-1" style={{ minHeight: 0 }}>
-                <div className="flex-1" style={{ minWidth: 0, position: "relative" }}>
-                  {s.activeView ? (
-                    extensions.viewRenderer(s.activeView) ?? <Canvas viewId={s.activeView} />
-                  ) : (
-                    <div className="page"><EmptyState icon={Shapes} title={t("No views yet")}>{t("Create a view from the panel on the left to start drawing.")}</EmptyState></div>
+      <div
+        className={`flex flex-col h-full${s.presenting ? " present" : ""}`}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+        onDrop={async (e) => {
+          if (!e.dataTransfer.files?.length) return;
+          e.preventDefault();
+          const inputs = await Promise.all(
+            Array.from(e.dataTransfer.files).map(async (f) => {
+              const bytes = new Uint8Array(await f.arrayBuffer());
+              return { name: f.name, bytes, text: new TextDecoder().decode(bytes) };
+            }),
+          );
+          void importInputs(inputs);
+        }}
+      >
+        <TitleBar problemCount={real} />
+        <div className="flex flex-1" style={{ minHeight: 0 }}>
+          <Rail />
+          {page ? (
+            <main className="flex-1 scroll" style={{ minWidth: 0 }} key={page.id}>
+              <ErrorBoundary scope={page.label()} resetKey={page.id} onSave={saveNow}>
+                {page.render()}
+              </ErrorBoundary>
+            </main>
+          ) : (
+            <>
+              <Sidebar width={layout.sidebar} />
+              {!s.presenting && (
+                <ResizeHandle
+                  orientation="vertical"
+                  label={t("Resize sidebar")}
+                  value={layout.sidebar}
+                  min={180}
+                  max={460}
+                  onChange={(sidebar) => updateLayout({ sidebar })}
+                />
+              )}
+              <main className="flex flex-col flex-1" style={{ minWidth: 0 }}>
+                {!s.presenting && <ViewTabs />}
+                {s.activeView && !s.presenting && <DiagramBar viewId={s.activeView} />}
+                <div className="flex flex-1" style={{ minHeight: 0 }}>
+                  <div className="flex-1" style={{ minWidth: 0, position: "relative" }}>
+                    {s.activeView ? (
+                      <ErrorBoundary scope={t("Diagram canvas")} resetKey={s.activeView} onSave={saveNow}>
+                        {extensions.viewRenderer(s.activeView) ?? <Canvas viewId={s.activeView} />}
+                      </ErrorBoundary>
+                    ) : (
+                      <div className="page"><EmptyState icon={Shapes} title={t("No views yet")}>{t("Create a view from the panel on the left to start drawing.")}</EmptyState></div>
+                    )}
+                  </div>
+                  {s.codeOpen && s.activeView && CodePane && !s.presenting && (
+                    <>
+                      <ResizeHandle
+                        orientation="vertical"
+                        reverse
+                        label={t("Resize code editor")}
+                        value={layout.code}
+                        min={260}
+                        max={720}
+                        onChange={(code) => updateLayout({ code })}
+                      />
+                      <ErrorBoundary scope={t("Code editor")} resetKey={s.activeView} onSave={saveNow}>
+                        <CodePane viewId={s.activeView} width={layout.code} />
+                      </ErrorBoundary>
+                    </>
                   )}
                 </div>
-                {s.codeOpen && s.activeView && CodePane && !s.presenting && <CodePane viewId={s.activeView} />}
-              </div>
-              {s.problemsOpen && !s.presenting && <Problems problems={problems} />}
-            </main>
-            {!s.presenting && (s.chatOpen ? <Suspense fallback={<aside className="side border-l" style={{ width: 340 }} />}><ChatPanel /></Suspense> : <Properties />)}
-          </>
-        )}
-      </div>
-      {s.presenting && <Button icon={X} style={{ position: "fixed", top: 12, right: 12, zIndex: 30 }} onClick={() => set({ presenting: false })}>{t("Exit presentation")}</Button>}
-      {s.commandOpen && <CommandPalette />}
-      {s.searchOpen && <SearchDialog />}
-      {s.newOpen && <WorkspaceDialog />}
-      {s.review && <ReviewDialog />}
-      {pasting && <PasteImport onClose={() => setPasting(false)} />}
-      {about && <AboutDialog onClose={() => setAbout(false)} />}
-      <ConflictDialog />
-      <PluginApproval />
-      {!!s.loadIssues.length && (
-        <div className="callout danger" role="alert" style={{ position: "fixed", left: 64, bottom: 16, zIndex: 30, maxWidth: 520, boxShadow: "var(--shadow-md)" }}>
-          <TriangleAlert size={16} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
-          <div>
-            <strong>{t("{count} file(s) could not be read", { count: s.loadIssues.length })}</strong>
-            <div className="muted" style={{ margin: "2px 0 8px" }}>{t("They are left untouched on disk until they can be read again.")}</div>
-            {s.loadIssues.slice(0, 4).map((i) => <div key={i.path} className="mono" style={{ fontSize: 11 }}>{i.path}: {i.message.slice(0, 160)}</div>)}
-            <Button size="sm" style={{ marginTop: 8 }} onClick={() => set({ loadIssues: [] })}>{t("Dismiss")}</Button>
-          </div>
+                {s.problemsOpen && !s.presenting && (
+                  <>
+                    <ResizeHandle
+                      orientation="horizontal"
+                      reverse
+                      label={t("Resize problems panel")}
+                      value={layout.problems}
+                      min={100}
+                      max={420}
+                      onChange={(problemsHeight) => updateLayout({ problems: problemsHeight })}
+                    />
+                    <Problems problems={problems} height={layout.problems} />
+                  </>
+                )}
+              </main>
+              {!s.presenting && (
+                <>
+                  <ResizeHandle
+                    orientation="vertical"
+                    reverse
+                    label={t("Resize inspector")}
+                    value={layout.right}
+                    min={240}
+                    max={520}
+                    onChange={(right) => updateLayout({ right })}
+                  />
+                  <ErrorBoundary scope={t("Inspector")} resetKey={`${s.chatOpen}-${s.historyOpen}-${s.activeView}`} onSave={saveNow}>
+                    {s.chatOpen ? (
+                      <Suspense fallback={<aside className="side border-l" style={{ width: layout.right }} />}>
+                        <ChatPanel width={layout.right} />
+                      </Suspense>
+                    ) : s.historyOpen ? (
+                      <HistoryPanel width={layout.right} />
+                    ) : (
+                      <Properties width={layout.right} />
+                    )}
+                  </ErrorBoundary>
+                </>
+              )}
+            </>
+          )}
         </div>
-      )}
-      {s.toast && <div role="status" className="toast">{s.toast}</div>}
-    </div>
+        {s.presenting && <Button icon={X} style={{ position: "fixed", top: 12, right: 12, zIndex: 30 }} onClick={() => set({ presenting: false })}>{t("Exit presentation")}</Button>}
+        {s.commandOpen && <CommandPalette />}
+        {s.searchOpen && <SearchDialog />}
+        {s.newOpen && <WorkspaceDialog />}
+        {s.review && <ReviewDialog />}
+        {pasting && <PasteImport onClose={() => setPasting(false)} />}
+        {about && <AboutDialog onClose={() => setAbout(false)} />}
+        <ConflictDialog />
+        <CloseConfirmDialog />
+        <PluginApproval />
+        {(s.saveState === "error" || (s.conflicts.length > 0 && s.conflictsDeferred) || !!s.loadIssues.length) && (
+          <div className="banner-stack">
+            {s.saveState === "error" && (
+              <div className="callout danger" role="alert" data-testid="save-error-banner">
+                <TriangleAlert size={16} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
+                <div style={{ flex: 1 }}>
+                  <strong>{t("Could not save workspace")}</strong>
+                  {s.saveError && <div className="muted" style={{ margin: "2px 0 8px" }}>{s.saveError}</div>}
+                  <Button size="sm" icon={RefreshCw} onClick={() => void saveNow()}>{t("Retry save")}</Button>
+                </div>
+              </div>
+            )}
+            {s.conflicts.length > 0 && s.conflictsDeferred && (
+              <div className="callout" role="status" data-testid="deferred-conflict-banner">
+                <TriangleAlert size={16} style={{ color: "var(--warn)", flex: "none", marginTop: 1 }} aria-hidden />
+                <div style={{ flex: 1 }}>
+                  <strong>{t("{count} unresolved file conflict(s)", { count: s.conflicts.length })}</strong>
+                  <div className="muted" style={{ margin: "2px 0 8px" }}>{t("Files changed on disk while you had edits.")}</div>
+                  <Button size="sm" variant="primary" onClick={() => set({ conflictsDeferred: false })}>{t("Resolve conflicts")}</Button>
+                </div>
+              </div>
+            )}
+            {!!s.loadIssues.length && (
+              <div className="callout danger" role="alert">
+                <TriangleAlert size={16} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
+                <div>
+                  <strong>{t("{count} file(s) could not be read", { count: s.loadIssues.length })}</strong>
+                  <div className="muted" style={{ margin: "2px 0 8px" }}>{t("They are left untouched on disk until they can be read again.")}</div>
+                  {s.loadIssues.slice(0, 4).map((i) => <div key={i.path} className="mono" style={{ fontSize: 11 }}>{i.path}: {i.message.slice(0, 160)}</div>)}
+                  <Button size="sm" style={{ marginTop: 8 }} onClick={() => set({ loadIssues: [] })}>{t("Dismiss")}</Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {s.toast && <div role="status" className="toast">{s.toast}</div>}
+      </div>
     </TooltipProvider>
   );
 }

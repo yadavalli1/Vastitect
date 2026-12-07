@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
-import { aiSettings, useAiSettings } from "../ai";
-import { isTauri } from "../platform";
-import { setDevMode } from "./Plugins";
-import { setTheme, useApp } from "../state";
+import { useEffect, useRef, useState } from "react";
+import { testConnection } from "@vastitecture/ai";
+import { aiFetch, aiSettings, useAiSettings } from "../ai";
+import { collectDiagnostics } from "../diagnostics";
+import { isTauri, saveFile, secrets } from "../platform";
+import { setDevMode } from "../pluginHostUi";
+import { model, setTheme, toast, useApp } from "../state";
 import { t } from "../i18n";
-import { KeyRound, Moon, Sun } from "lucide-react";
+import { ClipboardCopy, Download, KeyRound, Moon, RefreshCw, Sun, Wifi } from "lucide-react";
 import { PageHeader } from "../ui";
 
 export function SettingsPage() {
@@ -13,7 +15,56 @@ export function SettingsPage() {
   const devMode = useApp((s) => s.devMode);
   const [key, setKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
-  useEffect(() => void aiSettings.hasKey().then(setHasKey), []);
+  const [keyError, setKeyError] = useState<string>();
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string }>();
+  const [diagStatus, setDiagStatus] = useState<string>();
+  const [updateStatus, setUpdateStatus] = useState<string>();
+  const [pendingUpdate, setPendingUpdate] = useState<{ version: string; install(): Promise<void> }>();
+  const testAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    void aiSettings
+      .hasKey()
+      .then(setHasKey)
+      .catch((e) => setKeyError(e instanceof Error ? e.message : String(e)));
+    return () => testAbort.current?.abort();
+  }, []);
+
+  const runTest = async () => {
+    setTesting(true);
+    setTestResult(undefined);
+    const ac = new AbortController();
+    testAbort.current = ac;
+    try {
+      const apiKey = key || (await secrets.get("ai-api-key").catch(() => undefined));
+      const res = await testConnection({ baseUrl: ai.baseUrl, apiKey }, aiFetch, ac.signal);
+      if (res.ok) {
+        setTestResult({
+          ok: true,
+          text: res.modelsCount !== undefined
+            ? t("Connected ({ms} ms, {count} models)", { ms: res.latencyMs, count: res.modelsCount })
+            : t("Connected ({ms} ms)", { ms: res.latencyMs }),
+        });
+      } else {
+        setTestResult({ ok: false, text: res.error ?? t("Connection failed") });
+      }
+    } catch (e) {
+      if (e instanceof Error && e.name === "AbortError") return;
+      setTestResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      testAbort.current = null;
+      setTesting(false);
+    }
+  };
+
+  const diagPayload = () =>
+    collectDiagnostics({
+      elements: Object.keys(model.state.elements).length,
+      relationships: Object.keys(model.state.relationships).length,
+      views: Object.keys(model.state.views).length,
+    });
+
   return (
     <div className="page" style={{ maxWidth: 760 }} data-testid="settings-page">
       <PageHeader title={t("Settings")} description={t("Preferences for this computer. Workspace settings live in vastitecture.yaml.")} />
@@ -49,10 +100,128 @@ export function SettingsPage() {
         <label className="label" htmlFor="ai-key">{t("API key")}</label>
         <div className="flex gap-2">
           <input id="ai-key" className="input" type="password" autoComplete="off" value={key} placeholder={hasKey ? t("A key is stored") : t("Not needed for local models")} onChange={(e) => setKey(e.target.value)} />
-          <button className="btn" disabled={!key} onClick={async () => (await aiSettings.setKey(key), setKey(""), setHasKey(true))}>{t("Save key")}</button>
-          {hasKey && <button className="btn danger" onClick={async () => (await aiSettings.setKey(""), setHasKey(false))}>{t("Remove key")}</button>}
+          <button
+            type="button"
+            className="btn"
+            disabled={!key}
+            onClick={async () => {
+              setKeyError(undefined);
+              try {
+                await aiSettings.setKey(key);
+                setKey("");
+                setHasKey(true);
+              } catch (e) {
+                setKeyError(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          >
+            {t("Save key")}
+          </button>
+          {hasKey && (
+            <button
+              type="button"
+              className="btn danger"
+              onClick={async () => {
+                setKeyError(undefined);
+                try {
+                  await aiSettings.setKey("");
+                  setHasKey(false);
+                } catch (e) {
+                  setKeyError(e instanceof Error ? e.message : String(e));
+                }
+              }}
+            >
+              {t("Remove key")}
+            </button>
+          )}
         </div>
+        {keyError && <p role="alert" className="callout danger" style={{ marginTop: 8 }}>{keyError}</p>}
         <p className="hint flex items-center gap-1"><KeyRound size={12} aria-hidden /> {isTauri ? t("The key is stored in your operating system's keychain.") : t("In the browser build the key is kept in memory for this session only. Use the desktop app to store it in the OS keychain.")}</p>
+        <div className="flex items-center gap-2 mt-3">
+          <button type="button" className="btn" disabled={testing || !ai.baseUrl.trim()} onClick={() => void runTest()}>
+            <Wifi size={14} aria-hidden /> {testing ? t("Testing…") : t("Test connection")}
+          </button>
+          {testing && (
+            <button type="button" className="btn" onClick={() => testAbort.current?.abort()}>
+              {t("Cancel")}
+            </button>
+          )}
+          {testResult && (
+            <span role="status" className={testResult.ok ? "badge ok" : "sev-error"} data-testid="ai-test-result">
+              {testResult.text}
+            </span>
+          )}
+        </div>
+      </section>
+      <section className="card card-pad" style={{ marginTop: 16 }}>
+        <h3 style={{ marginTop: 0 }}>{t("Diagnostics & Updates")}</h3>
+        <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn"
+            onClick={async () => {
+              const text = await diagPayload();
+              try {
+                await navigator.clipboard.writeText(text);
+                setDiagStatus(t("Copied diagnostics"));
+                toast(t("Copied diagnostics"));
+              } catch {
+                setDiagStatus(t("Diagnostics collected ({bytes} bytes)", { bytes: text.length }));
+              }
+            }}
+          >
+            <ClipboardCopy size={14} aria-hidden /> {t("Copy diagnostics")}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={async () => {
+              await saveFile("vastitecture-diagnostics.txt", await diagPayload(), "text/plain");
+              setDiagStatus(t("Exported diagnostics"));
+            }}
+          >
+            <Download size={14} aria-hidden /> {t("Export diagnostics")}
+          </button>
+          {isTauri && (
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                setUpdateStatus(t("Checking for updates…"));
+                setPendingUpdate(undefined);
+                try {
+                  const { check } = await import("@tauri-apps/plugin-updater");
+                  const update = await check();
+                  if (!update) {
+                    setUpdateStatus(t("You are up to date."));
+                    return;
+                  }
+                  setUpdateStatus(t("Update {version} is available.", { version: update.version }));
+                  setPendingUpdate({
+                    version: update.version,
+                    install: async () => {
+                      setUpdateStatus(t("Downloading version {version}…", { version: update.version }));
+                      await update.downloadAndInstall();
+                      setUpdateStatus(t("Version {version} is installed. Restart Vastitecture to use it.", { version: update.version }));
+                      setPendingUpdate(undefined);
+                    },
+                  });
+                } catch (e) {
+                  setUpdateStatus(t("Could not check for updates: {error}", { error: e instanceof Error ? e.message : String(e) }));
+                }
+              }}
+            >
+              <RefreshCw size={14} aria-hidden /> {t("Check for updates")}
+            </button>
+          )}
+          {pendingUpdate && (
+            <button type="button" className="btn primary" onClick={() => void pendingUpdate.install().catch((e) => setUpdateStatus(e instanceof Error ? e.message : String(e)))}>
+              {t("Download & install")}
+            </button>
+          )}
+        </div>
+        {diagStatus && <p role="status" className="muted mt-2" data-testid="diag-status" style={{ marginBottom: 0 }}>{diagStatus}</p>}
+        {updateStatus && <p role="status" className="muted mt-2" style={{ marginBottom: 0 }}>{updateStatus}</p>}
       </section>
     </div>
   );

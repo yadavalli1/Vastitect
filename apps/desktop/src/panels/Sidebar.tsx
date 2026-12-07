@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { searchElements } from "@vastitecture/core";
-import { app, registry, select, set, useApp, useModel, useRegistryVersion } from "../state";
-import { createElementInView, createView, placeElement, sizeOf } from "../ops";
+import { closeViewTab, dispatch, openViewTab, registry, select, useApp, useModel, useRegistryVersion } from "../state";
+import { createElementInView, createView, duplicateView, placeElement, sizeOf } from "../ops";
 import { DND_ELEMENT, DND_TYPE } from "../canvas/Canvas";
 import { focusCanvas } from "../canvas/nodes";
 import { t } from "../i18n";
-import { GripVertical, LayoutTemplate, Plus, Search } from "lucide-react";
+import { Copy, FolderOpen, GripVertical, LayoutTemplate, Plus, Search, Trash2 } from "lucide-react";
 import { IconButton } from "../ui";
+import { ContextMenu } from "./ContextMenu";
 
 function NewView({ onDone }: { onDone(): void }) {
   const packs = [...registry.packs.values()].filter((p) => p.viewpoints.length);
@@ -44,15 +45,17 @@ function NewView({ onDone }: { onDone(): void }) {
   );
 }
 
-export function Sidebar() {
+export function Sidebar({ width = 264 }: { width?: number }) {
   useRegistryVersion();
   const views = useModel((ws) => ws.views);
   const elements = useModel((ws) => ws.elements);
   const activeView = useApp((s) => s.activeView);
   const page = useApp((s) => s.page);
+  const selectedEls = useApp((s) => s.selection.elements);
   const [adding, setAdding] = useState(false);
   const [q, setQ] = useState("");
   const [tab, setTab] = useState<"palette" | "model">("palette");
+  const [viewMenu, setViewMenu] = useState<{ x: number; y: number; viewId: string; name: string } | null>(null);
   const view = activeView ? views[activeView] : undefined;
 
   const grouped = useMemo(() => {
@@ -75,7 +78,7 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="side chrome flex flex-col border-r" style={{ width: 264, minWidth: 264 }} aria-label={t("Views and palette")}>
+    <aside className="side chrome flex flex-col border-r" style={{ width, minWidth: 180, flex: "none" }} aria-label={t("Views and palette")}>
       <div className="flex items-center" style={{ padding: "6px 8px 0 0" }}>
         <div className="h" style={{ flex: 1 }}>{t("Views")}</div>
         <IconButton size="sm" icon={Plus} label={t("New view")} pressed={adding} onClick={() => setAdding(!adding)} />
@@ -91,8 +94,12 @@ export function Sidebar() {
                 role="button"
                 tabIndex={0}
                 className={`row${v.id === activeView && page === "diagram" ? " active" : ""}`}
-                onClick={() => (set({ activeView: v.id, page: "diagram" }), select())}
-                onKeyDown={(e) => e.key === "Enter" && (set({ activeView: v.id, page: "diagram" }), select())}
+                onClick={() => (openViewTab(v.id), select())}
+                onKeyDown={(e) => e.key === "Enter" && (openViewTab(v.id), select())}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setViewMenu({ x: e.clientX, y: e.clientY, viewId: v.id, name: v.name });
+                }}
               >
                 <LayoutTemplate size={14} strokeWidth={1.8} className="faint" style={{ flex: "none" }} aria-hidden />
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.name}</span>
@@ -144,7 +151,7 @@ export function Sidebar() {
             {found.map((e) => (
               <div
                 key={e.id}
-                className={`row${app.getState().selection.elements.includes(e.id) ? " active" : ""}`}
+                className={`row${selectedEls.includes(e.id) ? " active" : ""}`}
                 draggable
                 title={t("Drag into a view to show this element there")}
                 onDragStart={(ev) => ev.dataTransfer.setData(DND_ELEMENT, e.id)}
@@ -158,6 +165,27 @@ export function Sidebar() {
             {!found.length && <div className="row muted">{t("No elements")}</div>}
           </div>
         </div>
+      )}
+      {viewMenu && (
+        <ContextMenu
+          x={viewMenu.x}
+          y={viewMenu.y}
+          label={t("View actions")}
+          onClose={() => setViewMenu(null)}
+          items={[
+            { label: t("Open"), icon: FolderOpen, onSelect: () => (openViewTab(viewMenu.viewId), select()) },
+            { label: t("Duplicate view"), icon: Copy, onSelect: () => void duplicateView(viewMenu.viewId) },
+            "separator",
+            {
+              label: t("Delete view"),
+              icon: Trash2,
+              onSelect: () => {
+                dispatch({ type: "removeView", id: viewMenu.viewId }, t("Delete view"));
+                closeViewTab(viewMenu.viewId);
+              },
+            },
+          ]}
+        />
       )}
     </aside>
   );

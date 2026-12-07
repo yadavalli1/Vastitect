@@ -16,15 +16,47 @@ import {
   type Node,
   type NodeChange,
 } from "@xyflow/react";
-import { childrenOf, impact, impliedRelationships, presentationType, type Command, type Id, type TypeId, type View } from "@vastitecture/core";
-import { absoluteRects, hiddenNodes } from "@vastitecture/render";
-import { app, dispatch, model, registry, select, set, toast, useApp, useModel, useRegistryVersion } from "../state";
-import { connect, createConnected, createElementInView, deleteSelection, drillDown, placeElement, sizeOf } from "../ops";
+import { impact, impliedRelationships, presentationType, type Command, type Id, type TypeId, type View } from "@vastitecture/core";
+import { absoluteRects, hiddenNodes, parallelEdgeGroups } from "@vastitecture/render";
+import { app, dispatch, model, registry, saveViewport, select, set, toast, useApp, useModel, useRegistryVersion } from "../state";
+import {
+  addAnnotation,
+  connect,
+  copySelection,
+  createConnected,
+  createElementInView,
+  cutSelection,
+  deleteSelection,
+  drillDown,
+  duplicateSelection,
+  hasClipboard,
+  pasteSelection,
+  placeElement,
+  runLayout,
+  sizeOf,
+  toggleCollapse,
+} from "../ops";
 import { t } from "../i18n";
 import { AnnotationNode, ShapeNode } from "./nodes";
 import { ModelEdge } from "./edges";
 import { CanvasContext } from "./context";
 import { Chooser, type ChooserItem } from "./Chooser";
+import { ContextMenu } from "../panels/ContextMenu";
+import { MOD, type MenuEntry } from "../ui";
+import {
+  ClipboardCopy,
+  Copy,
+  Edit3,
+  FolderDown,
+  GitBranch,
+  Maximize,
+  Minimize2,
+  Network,
+  Scissors,
+  SquareDashed,
+  StickyNote,
+  Trash2,
+} from "lucide-react";
 
 const nodeTypes = { shape: ShapeNode, annotation: AnnotationNode };
 const edgeTypes = { model: ModelEdge };
@@ -37,6 +69,14 @@ function buildNodes(view: View, selected: Set<Id>): Node[] {
   const hidden = hiddenNodes(view);
   const present = new Set(view.nodes.map((n) => n.element));
   const parents = new Set(view.nodes.map((n) => n.parent).filter(Boolean) as Id[]);
+  const childrenByParent = new Map<Id, Id[]>();
+  for (const e of Object.values(ws.elements)) {
+    if (e.parent) {
+      const list = childrenByParent.get(e.parent);
+      if (list) list.push(e.id);
+      else childrenByParent.set(e.parent, [e.id]);
+    }
+  }
   const depth = new Map<Id, number>();
   const byId = new Map(view.nodes.map((n) => [n.element, n]));
   const d = (id: Id, guard = 0): number => {
@@ -76,7 +116,7 @@ function buildNodes(view: View, selected: Set<Id>): Node[] {
         notation: view.notation,
         hasKids,
         collapsed: !!n.collapsed,
-        canExpand: !hasKids && childrenOf(ws, n.element).some((c) => !present.has(c.id)),
+        canExpand: !hasKids && (childrenByParent.get(n.element)?.some((cid) => !present.has(cid)) ?? false),
         fill: n.style?.fill as string | undefined,
       },
     });
@@ -99,12 +139,32 @@ function buildEdges(view: View, selected: Set<Id>): Edge[] {
     if (!r || e.hidden || !visible.has(r.source) || !visible.has(r.target)) continue;
     // Nesting already shows the relationship between a node and the node it sits inside.
     if (nestedIn(view, r.source, r.target) || nestedIn(view, r.target, r.source)) continue;
-    out.push({ id: r.id, type: "model", source: r.source, target: r.target, selected: selected.has(r.id), data: { relationship: r.id, order: e.order, waypoints: e.waypoints }, zIndex: 1000 });
+    out.push({
+      id: r.id,
+      type: "model",
+      source: r.source,
+      target: r.target,
+      selected: selected.has(r.id),
+      data: { viewId: view.id, relationship: r.id, order: e.order, waypoints: e.waypoints },
+      zIndex: 1000,
+    });
   }
   if (view.properties.showImplied !== false)
     for (const i of impliedRelationships(ws, view, registry, visible))
-      out.push({ id: i.id, type: "model", source: i.source, target: i.target, selectable: false, data: { implied: true, via: i.via.length }, zIndex: 1000 });
-  return out;
+      out.push({
+        id: i.id,
+        type: "model",
+        source: i.source,
+        target: i.target,
+        selectable: false,
+        data: { viewId: view.id, implied: true, via: i.via.length },
+        zIndex: 1000,
+      });
+  const groups = parallelEdgeGroups(out);
+  return out.map((edge, idx) => {
+    const g = groups[idx];
+    return g ? { ...edge, data: { ...edge.data, parallelIndex: g.index, parallelTotal: g.total } } : edge;
+  });
 }
 
 function Inner({ viewId }: { viewId: Id }) {
@@ -123,6 +183,8 @@ function Inner({ viewId }: { viewId: Id }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [chooser, setChooser] = useState<{ x: number; y: number; title: string; items: ChooserItem[]; search?: string } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[]; label: string } | null>(null);
+  const [guides, setGuides] = useState<{ x?: number; y?: number }>({});
 
   // Model -> canvas. Local state only exists so drags stay smooth; the model is authoritative.
   useEffect(() => {
@@ -143,7 +205,9 @@ function Inner({ viewId }: { viewId: Id }) {
 
   useEffect(() => {
     const fit = () => setTimeout(() => rf.fitView({ padding: 0.15, duration: 200, maxZoom: 1.2 }), 60);
-    fit();
+    const savedVp = app.getState().viewports[viewId];
+    if (savedVp) setTimeout(() => void rf.setViewport(savedVp, { duration: 0 }), 30);
+    else fit();
     window.addEventListener("vastitecture:fit", fit);
     return () => window.removeEventListener("vastitecture:fit", fit);
   }, [viewId, rf]);
@@ -159,7 +223,8 @@ function Inner({ viewId }: { viewId: Id }) {
         if (c.type !== "position" || c.dragging || !c.position) continue;
         if (c.id.startsWith("ann:")) {
           const a = v.annotations.find((x) => `ann:${x.id}` === c.id);
-          if (a && (a.x !== c.position.x || a.y !== c.position.y)) cmds.push({ type: "putAnnotation", view: viewId, annotation: { ...a, x: c.position.x, y: c.position.y } });
+          if (a && (a.x !== Math.round(c.position.x) || a.y !== Math.round(c.position.y)))
+            cmds.push({ type: "putAnnotation", view: viewId, annotation: { ...a, x: Math.round(c.position.x), y: Math.round(c.position.y) } });
           continue;
         }
         const n = v.nodes.find((x) => x.element === c.id);
@@ -189,41 +254,108 @@ function Inner({ viewId }: { viewId: Id }) {
     [syncSelection],
   );
 
-  /** After a drag, nest the node into the container it was dropped on (or lift it out). */
-  const onNodeDragStop = useCallback(
+  const onNodeDrag = useCallback(
     (_: unknown, node: Node) => {
+      if (node.id.startsWith("ann:")) {
+        setGuides({});
+        return;
+      }
       const v = model.state.views[viewId];
-      const me = v?.nodes.find((n) => n.element === node.id);
-      if (!v || !me) return;
+      if (!v) return;
       const rects = absoluteRects(v);
-      const r = rects.get(node.id)!;
-      const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-      const isDesc = (id: Id): boolean => {
-        for (let p = v.nodes.find((n) => n.element === id)?.parent; p; p = v.nodes.find((n) => n.element === p)?.parent) if (p === node.id) return true;
-        return false;
-      };
+      const cur = rects.get(node.id);
+      if (!cur) return;
+      const parentRect = node.parentId ? rects.get(node.parentId) : undefined;
+      const ax = node.position.x + (parentRect?.x ?? 0);
+      const ay = node.position.y + (parentRect?.y ?? 0);
+      const aw = node.measured?.width ?? node.width ?? cur.w;
+      const ah = node.measured?.height ?? node.height ?? cur.h;
+      const xs = [ax, ax + aw / 2, ax + aw];
+      const ys = [ay, ay + ah / 2, ay + ah];
       const hidden = hiddenNodes(v);
-      const target = v.nodes
-        .filter((n) => n.element !== node.id && !isDesc(n.element) && !hidden.has(n.element) && !n.collapsed)
-        .filter((n) => {
-          const el = model.state.elements[n.element];
-          const def = el && registry.elementType(presentationType(model.state, el, v.notation, registry) ?? el.type);
-          const mine = model.state.elements[node.id];
-          const myType = mine && (presentationType(model.state, mine, v.notation, registry) ?? mine.type);
-          if (Array.isArray(def?.container)) return def.container.includes(myType);
-          return def?.container || def?.nestable || (v.nodes.some((k) => k.parent === n.element) && mine?.parent === n.element);
-        })
-        .map((n) => ({ n, r: rects.get(n.element)! }))
-        .filter(({ r: c }) => cx > c.x && cx < c.x + c.w && cy > c.y && cy < c.y + c.h)
-        .sort((a, b) => a.r.w * a.r.h - b.r.w * b.r.h)[0];
-      const newParent = target?.n.element;
-      if (newParent === me.parent) return;
-      const base = newParent ? rects.get(newParent)! : { x: 0, y: 0 };
-      const cmds: Command[] = [{ type: "updateNodes", view: viewId, nodes: [{ element: node.id, parent: newParent, x: Math.round(r.x - base.x), y: Math.round(r.y - base.y) }] }];
-      const el = model.state.elements[node.id];
-      // Model containment follows the drawing only when that is unambiguous: no parent yet, or moved between containers in this view.
-      if (newParent && el && el.parent !== newParent && (!el.parent || v.nodes.some((n) => n.element === el.parent))) cmds.push({ type: "updateElement", id: node.id, patch: { parent: newParent } });
-      model.dispatch(cmds, { label: t("Move"), coalesce: true, context: { view: viewId } });
+      let gx: number | undefined;
+      let gy: number | undefined;
+      let bestDx = 6;
+      let bestDy = 6;
+      for (const other of v.nodes) {
+        if (other.element === node.id || hidden.has(other.element)) continue;
+        const r = rects.get(other.element);
+        if (!r) continue;
+        for (const ox of [r.x, r.x + r.w / 2, r.x + r.w]) {
+          for (const cx of xs) {
+            const d = Math.abs(cx - ox);
+            if (d <= bestDx) {
+              bestDx = d;
+              gx = ox;
+            }
+          }
+        }
+        for (const oy of [r.y, r.y + r.h / 2, r.y + r.h]) {
+          for (const cy of ys) {
+            const d = Math.abs(cy - oy);
+            if (d <= bestDy) {
+              bestDy = d;
+              gy = oy;
+            }
+          }
+        }
+      }
+      setGuides((prev) => (prev.x === gx && prev.y === gy ? prev : { x: gx, y: gy }));
+    },
+    [viewId],
+  );
+
+  /** After a drag, nest all dragged nodes into the container they were dropped on (or lift them out). */
+  const onNodeDragStop = useCallback(
+    (_: unknown, node: Node, draggedNodes: Node[] = []) => {
+      setGuides({});
+      const v = model.state.views[viewId];
+      if (!v) return;
+      const targets = (draggedNodes.length ? draggedNodes : [node]).filter((n) => !n.id.startsWith("ann:"));
+      if (!targets.length) return;
+      const targetIds = new Set(targets.map((n) => n.id));
+      const rects = absoluteRects(v);
+      const hidden = hiddenNodes(v);
+      const nodeUpdates: { element: Id; parent?: Id; x: number; y: number }[] = [];
+      const cmds: Command[] = [];
+      for (const dn of targets) {
+        const me = v.nodes.find((n) => n.element === dn.id);
+        if (!me) continue;
+        // A child dragged alongside its container moves with the container rigidly.
+        if (me.parent && targetIds.has(me.parent)) continue;
+        const r = rects.get(dn.id);
+        if (!r) continue;
+        const cx = r.x + r.w / 2;
+        const cy = r.y + r.h / 2;
+        const isDesc = (id: Id): boolean => {
+          for (let p = v.nodes.find((n) => n.element === id)?.parent; p; p = v.nodes.find((n) => n.element === p)?.parent) if (p === dn.id) return true;
+          return false;
+        };
+        const container = v.nodes
+          .filter((n) => n.element !== dn.id && !targetIds.has(n.element) && !isDesc(n.element) && !hidden.has(n.element) && !n.collapsed)
+          .filter((n) => {
+            const el = model.state.elements[n.element];
+            const def = el && registry.elementType(presentationType(model.state, el, v.notation, registry) ?? el.type);
+            const mine = model.state.elements[dn.id];
+            const myType = mine && (presentationType(model.state, mine, v.notation, registry) ?? mine.type);
+            if (Array.isArray(def?.container)) return def.container.includes(myType);
+            return def?.container || def?.nestable || (v.nodes.some((k) => k.parent === n.element) && mine?.parent === n.element);
+          })
+          .map((n) => ({ n, r: rects.get(n.element)! }))
+          .filter(({ r: c }) => cx > c.x && cx < c.x + c.w && cy > c.y && cy < c.y + c.h)
+          .sort((a, b) => a.r.w * a.r.h - b.r.w * b.r.h)[0];
+        const newParent = container?.n.element;
+        if (newParent === me.parent) continue;
+        const base = newParent ? rects.get(newParent)! : { x: 0, y: 0 };
+        nodeUpdates.push({ element: dn.id, parent: newParent, x: Math.round(r.x - base.x), y: Math.round(r.y - base.y) });
+        const el = model.state.elements[dn.id];
+        // Model containment follows the drawing only when that is unambiguous: no parent yet, or moved between containers in this view.
+        if (newParent && el && el.parent !== newParent && (!el.parent || v.nodes.some((n) => n.element === el.parent))) {
+          cmds.push({ type: "updateElement", id: dn.id, patch: { parent: newParent } });
+        }
+      }
+      if (nodeUpdates.length) cmds.unshift({ type: "updateNodes", view: viewId, nodes: nodeUpdates });
+      if (cmds.length) model.dispatch(cmds, { label: t("Move"), coalesce: true, context: { view: viewId } });
     },
     [viewId],
   );
@@ -406,6 +538,120 @@ function Inner({ viewId }: { viewId: Id }) {
   const overlay = useApp((s) => s.overlay);
   const ctx = useMemo(() => ({ highlight, overlay }), [highlight, overlay]);
 
+  const onNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: Node) => {
+      e.preventDefault();
+      if (node.id.startsWith("ann:")) {
+        setMenu({
+          x: e.clientX,
+          y: e.clientY,
+          label: t("Annotation actions"),
+          items: [
+            {
+              label: t("Delete annotation"),
+              icon: Trash2,
+              shortcut: "Del",
+              onSelect: () => dispatch({ type: "removeAnnotation", view: viewId, id: node.id.slice(4) }, t("Delete annotation")),
+            },
+          ],
+        });
+        return;
+      }
+      const v = model.state.views[viewId];
+      if (!v) return;
+      const curSel = app.getState().selection;
+      const activeIds = curSel.elements.includes(node.id) ? curSel.elements : (select([node.id]), [node.id]);
+      const annIds = nodes.filter((n) => n.selected && n.id.startsWith("ann:")).map((n) => n.id.slice(4));
+      const nodeData = node.data as { hasKids?: boolean; collapsed?: boolean; canExpand?: boolean } | undefined;
+      const el = model.state.elements[node.id];
+      const pType = el && (presentationType(model.state, el, v.notation, registry) ?? el.type);
+      const canDrill = !!(pType && registry.packs.get(v.notation)?.drillDown?.some((d) => d.type === pType));
+      const items: MenuEntry[] = [
+        ...(activeIds.length === 1 ? [{ label: t("Rename"), icon: Edit3, shortcut: "F2", onSelect: () => set({ renaming: node.id }) }] : []),
+        { label: t("Copy"), icon: ClipboardCopy, shortcut: `${MOD}C`, onSelect: () => void copySelection(annIds) },
+        { label: t("Cut"), icon: Scissors, shortcut: `${MOD}X`, onSelect: () => cutSelection(annIds) },
+        { label: t("Duplicate"), icon: Copy, shortcut: `${MOD}D`, onSelect: () => duplicateSelection(annIds) },
+      ];
+      if (canDrill || nodeData?.hasKids || nodeData?.canExpand) {
+        items.push("separator");
+        if (canDrill) items.push({ label: t("Drill down"), icon: FolderDown, onSelect: () => void drillDown(viewId, node.id) });
+        if (nodeData?.hasKids || nodeData?.canExpand) {
+          items.push({
+            label: nodeData.collapsed ? t("Expand") : t("Collapse"),
+            icon: nodeData.collapsed ? Maximize : Minimize2,
+            onSelect: () => toggleCollapse(viewId, node.id),
+          });
+        }
+      }
+      items.push(
+        "separator",
+        { label: t("Delete from view"), icon: Trash2, shortcut: "Del", onSelect: () => deleteSelection(false) },
+        { label: t("Delete from model"), icon: Trash2, shortcut: "⇧Del", onSelect: () => deleteSelection(true) },
+      );
+      setMenu({ x: e.clientX, y: e.clientY, label: t("Element actions"), items });
+    },
+    [nodes, viewId],
+  );
+
+  const onEdgeContextMenu = useCallback(
+    (e: React.MouseEvent, edge: Edge) => {
+      e.preventDefault();
+      if ((edge.data as { implied?: boolean } | undefined)?.implied) return;
+      select([], [edge.id]);
+      const v = model.state.views[viewId];
+      const cur = v?.edges.find((x) => x.relationship === edge.id);
+      if (!cur) return;
+      const flowPos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const pt = { x: Math.round(flowPos.x), y: Math.round(flowPos.y) };
+      const items: MenuEntry[] = [
+        {
+          label: t("Add bend point"),
+          icon: GitBranch,
+          onSelect: () => dispatch({ type: "putEdge", view: viewId, edge: { ...cur, waypoints: [...(cur.waypoints ?? []), pt] } }, t("Add bend point")),
+        },
+        ...(cur.waypoints?.length
+          ? [
+              {
+                label: t("Clear bend points"),
+                icon: Maximize,
+                onSelect: () => dispatch({ type: "putEdge", view: viewId, edge: { ...cur, waypoints: undefined } }, t("Clear bend points")),
+              },
+            ]
+          : []),
+        "separator",
+        {
+          label: t("Delete relationship"),
+          icon: Trash2,
+          shortcut: "Del",
+          onSelect: () => {
+            dispatch({ type: "removeRelationship", id: edge.id }, t("Delete"));
+            select();
+          },
+        },
+      ];
+      setMenu({ x: e.clientX, y: e.clientY, label: t("Relationship actions"), items });
+    },
+    [rf, viewId],
+  );
+
+  const onPaneContextMenu = useCallback(
+    (e: MouseEvent | React.MouseEvent) => {
+      e.preventDefault();
+      const flowPos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const pos = { x: Math.round(flowPos.x), y: Math.round(flowPos.y) };
+      const items: MenuEntry[] = [
+        ...(hasClipboard() ? [{ label: t("Paste"), icon: ClipboardCopy, shortcut: `${MOD}V`, onSelect: () => pasteSelection() }] : []),
+        { label: t("Add note"), icon: StickyNote, onSelect: () => addAnnotation(viewId, "note", pos) },
+        { label: t("Add annotation group"), icon: SquareDashed, onSelect: () => addAnnotation(viewId, "group", pos) },
+        "separator",
+        { label: t("Auto-layout"), icon: Network, onSelect: () => void runLayout(viewId) },
+        { label: t("Zoom to fit"), icon: Maximize, shortcut: "1", onSelect: () => void window.dispatchEvent(new CustomEvent("vastitecture:fit")) },
+      ];
+      setMenu({ x: e.clientX, y: e.clientY, label: t("Canvas actions"), items });
+    },
+    [rf, viewId],
+  );
+
   if (!view) return null;
   return (
     <div
@@ -428,14 +674,19 @@ function Inner({ viewId }: { viewId: Id }) {
           edgeTypes={edgeTypes}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onNodeDrag={onNodeDrag}
           onNodeDragStop={onNodeDragStop}
+          onMoveEnd={(_, vp) => saveViewport(viewId, vp)}
           onConnect={onConnect}
           onNodeDoubleClick={(_, n) => {
             if (n.id.startsWith("ann:")) return;
             if (!drillDown(viewId, n.id)) set({ renaming: n.id });
           }}
-          onPaneClick={() => (select(), setChooser(null), wrap.current?.focus())}
-          onNodeClick={() => wrap.current?.focus()}
+          onNodeContextMenu={onNodeContextMenu}
+          onEdgeContextMenu={onEdgeContextMenu}
+          onPaneContextMenu={onPaneContextMenu}
+          onPaneClick={() => (select(), setChooser(null), setMenu(null), wrap.current?.focus())}
+          onNodeClick={() => (setMenu(null), wrap.current?.focus())}
           connectionMode={ConnectionMode.Loose}
           connectionRadius={28}
           deleteKeyCode={null}
@@ -450,6 +701,16 @@ function Inner({ viewId }: { viewId: Id }) {
           aria-label={t("Diagram canvas: {name}", { name: view.name })}
         >
           <Background gap={20} />
+          {(guides.x !== undefined || guides.y !== undefined) && (
+            <ViewportPortal>
+              {guides.x !== undefined && (
+                <div style={{ position: "absolute", left: guides.x, top: -4000, width: 1, height: 8000, background: "var(--accent)", opacity: 0.7, pointerEvents: "none" }} />
+              )}
+              {guides.y !== undefined && (
+                <div style={{ position: "absolute", left: -4000, top: guides.y, width: 8000, height: 1, background: "var(--accent)", opacity: 0.7, pointerEvents: "none" }} />
+              )}
+            </ViewportPortal>
+          )}
           {registry.viewpoint(view.notation, view.viewpoint)?.timeline && (
             <ViewportPortal>
               <div aria-label={t("Timeline")} data-testid="timeline" style={{ position: "absolute", left: -100, top: -46, width: 6000, pointerEvents: "none", color: "var(--muted)", fontSize: 12 }}>
@@ -470,6 +731,7 @@ function Inner({ viewId }: { viewId: Id }) {
         </div>
       )}
       {chooser && <Chooser {...chooser} onClose={() => (setChooser(null), wrap.current?.focus())} />}
+      {menu && <ContextMenu {...menu} onClose={() => (setMenu(null), wrap.current?.focus())} />}
       <div id="canvas-live" aria-live="polite" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }} />
     </div>
   );

@@ -113,12 +113,14 @@ export interface HostedPlugin {
 export class PluginHost {
   plugins = new Map<string, HostedPlugin>();
   private disposers: (() => void)[] = [];
-  private pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
+  private pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private nextCall = 1;
   private waiters = new Map<string, { resolve(): void; reject(e: Error): void }>();
   onChange?: () => void;
+  private callTimeoutMs: number;
 
-  constructor(private port: Port, private registry: Registry, manifests: PluginManifest[], private services: HostServices = {}) {
+  constructor(private port: Port, private registry: Registry, manifests: PluginManifest[], private services: HostServices = {}, opts?: { callTimeoutMs?: number }) {
+    this.callTimeoutMs = opts?.callTimeoutMs ?? 30000;
     for (const m of manifests) {
       checkApiVersion(m);
       this.plugins.set(m.id, { manifest: m, status: "loading", registered: [] });
@@ -141,7 +143,11 @@ export class PluginHost {
   private call(handle: number, method: string, args: unknown[]): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const id = this.nextCall++;
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        reject(new Error(`Plugin RPC call "${method}" timed out after ${this.callTimeoutMs} ms`));
+      }, this.callTimeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
       this.port.postMessage({ t: "call", id, handle, method, args } satisfies HostMessage);
     });
   }
@@ -158,7 +164,10 @@ export class PluginHost {
     if (m.t === "result") {
       const p = this.pending.get(m.id);
       this.pending.delete(m.id);
-      if (p) m.ok ? p.resolve(m.value) : p.reject(new Error(m.error));
+      if (p) {
+        clearTimeout(p.timer);
+        m.ok ? p.resolve(m.value) : p.reject(new Error(m.error));
+      }
       return;
     }
     const plugin = this.plugins.get(m.plugin);
@@ -214,7 +223,10 @@ export class PluginHost {
   /** Remove everything the sandbox registered. The caller terminates the worker. */
   dispose() {
     for (const d of this.disposers.splice(0)) d();
-    for (const p of this.pending.values()) p.reject(new Error("Plugin was unloaded"));
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error("Plugin was unloaded"));
+    }
     this.pending.clear();
   }
 }

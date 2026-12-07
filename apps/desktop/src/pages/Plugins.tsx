@@ -1,75 +1,11 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import type { PluginManifest } from "@vastitecture/plugin-sdk";
-import { installInBrowser, loadInstalledPlugins, loadPlugin, loaded, pluginsVersion, setApprover, subscribePlugins, uninstall } from "../plugins";
-import { app, set, toast, useApp } from "../state";
-import { isTauri, pickFiles } from "../platform";
-import { Modal } from "../panels/Dialogs";
+import { useSyncExternalStore } from "react";
+import { installInBrowser, loadInstalledPlugins, loadPlugin, loaded, pluginsVersion, subscribePlugins, uninstall } from "../plugins";
+import { setDevMode, workspaceRoot } from "../pluginHostUi";
+import { toast, useApp } from "../state";
+import { pickFiles } from "../platform";
 import { t } from "../i18n";
 import { Puzzle } from "lucide-react";
 import { PageHeader } from "../ui";
-
-let pending: { manifest: PluginManifest; origin: string; resolve(ok: boolean): void } | undefined;
-const approvalListeners = new Set<() => void>();
-setApprover(
-  (manifest, origin) =>
-    new Promise((resolve) => {
-      pending = { manifest, origin, resolve };
-      for (const l of approvalListeners) l();
-    }),
-);
-
-/** Shown before a plugin's code is ever run: what it wants to do, in plain words. */
-export function PluginApproval() {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const l = () => tick((n) => n + 1);
-    approvalListeners.add(l);
-    return () => void approvalListeners.delete(l);
-  }, []);
-  if (!pending) return null;
-  const { manifest: m, origin } = pending;
-  const done = (ok: boolean) => {
-    pending!.resolve(ok);
-    pending = undefined;
-    tick((n) => n + 1);
-  };
-  const perms = m.permissions ?? {};
-  return (
-    <Modal title={t("Allow plugin “{name}”?", { name: m.name })} onClose={() => done(false)}>
-      <div data-testid="plugin-approval">
-        <p>
-          <strong>{m.name}</strong> {m.version} <span className="muted">({m.id}, {origin})</span>
-        </p>
-        {m.description && <p>{m.description}</p>}
-        <p>{t("It runs in a sandbox and can only do what is listed here:")}</p>
-        <ul>
-          <li>{t("Adds: {capabilities}", { capabilities: m.capabilities.join(", ") })}</li>
-          <li>{perms.network?.length ? t("Contacts these hosts when you run it: {hosts}", { hosts: perms.network.join(", ") }) : t("No network access")}</li>
-          <li>{perms.fs?.length ? t("Reads files: {scopes}", { scopes: perms.fs.join(", ") }) : t("No file access beyond what you hand it")}</li>
-          <li>{perms.secrets?.length ? t("Reads these secrets from the keychain: {names}", { names: perms.secrets.join(", ") }) : t("No access to stored secrets")}</li>
-        </ul>
-        <div className="flex gap-2 mt-3">
-          <button className="btn primary" onClick={() => done(true)}>{t("Allow")}</button>
-          <button className="btn" onClick={() => done(false)}>{t("Don’t allow")}</button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-const workspaceRoot = () => {
-  const label = app.getState().fsLabel;
-  return isTauri && !label.startsWith("browser:") ? label : undefined;
-};
-
-/** Developer mode: reload plugins whose files changed on disk. */
-let devTimer: ReturnType<typeof setInterval> | undefined;
-export function setDevMode(on: boolean) {
-  localStorage.setItem("vastitecture/dev", on ? "1" : "0");
-  set({ devMode: on });
-  clearInterval(devTimer);
-  if (on && isTauri) devTimer = setInterval(() => void loadInstalledPlugins(workspaceRoot(), true), 2000);
-}
 
 export function PluginsPage() {
   useSyncExternalStore(subscribePlugins, pluginsVersion);
@@ -104,10 +40,12 @@ export function PluginsPage() {
         <button className="btn" onClick={async () => {
           const files = await pickFiles(".json,.js,.mjs", true);
           const manifest = files.find((f) => f.name === "plugin.json");
-          const entryName = manifest ? (JSON.parse(manifest.text).entry ?? "index.js") : "index.js";
-          const code = files.find((f) => f.name === entryName.replace(/^.*\//, ""));
-          if (!manifest || !code) return toast(t("Select the plugin's plugin.json and its entry file together"));
+          if (!manifest?.text) return toast(t("Select the plugin's plugin.json and its entry file together"));
           try {
+            const parsed = JSON.parse(manifest.text) as { entry?: string };
+            const entryName = parsed.entry ?? "index.js";
+            const code = files.find((f) => f.name === entryName.replace(/^.*\//, ""));
+            if (!code?.text) return toast(t("Select the plugin's plugin.json and its entry file together"));
             await installInBrowser(manifest.text, code.text);
           } catch (e) {
             toast(e instanceof Error ? e.message : String(e));

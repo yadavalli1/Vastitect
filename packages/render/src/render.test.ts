@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, makeElement, makeRelationship, makeView } from "@vastitecture/core";
 import { markdownToHtml } from "./markdown";
+import { parallelEdgeGroups, parallelWaypoint } from "./shapes";
 import { viewToSvg } from "./svg";
 
 describe("markdown", () => {
@@ -46,4 +47,24 @@ describe("svg export", () => {
     const ok = makeView("x", "V", { nodes: [{ element: a.id, x: 0, y: 0, w: 100, h: 50, style: { fill: "#a1b2c3" } }] });
     expect(viewToSvg(ws, ok, reg)).toContain('fill="#a1b2c3"');
   });
+
+  it("separates parallel and bidirectional edges in SVG and helper geometry", () => {
+    const groups = parallelEdgeGroups([
+      { source: "a", target: "b" },
+      { source: "b", target: "a" },
+      { source: "a", target: "c" },
+    ]);
+    expect(groups).toEqual([
+      { index: 0, total: 2 },
+      { index: 1, total: 2 },
+      { index: 0, total: 1 },
+    ]);
+    const sr = { x: 0, y: 0, w: 100, h: 50 };
+    const tr = { x: 300, y: 0, w: 100, h: 50 };
+    const wp0 = parallelWaypoint(sr, tr, 0, 2)!;
+    const wp1 = parallelWaypoint(tr, sr, 1, 2)!;
+    expect(wp0.y).not.toBe(wp1.y);
+    expect(parallelWaypoint(sr, tr, 0, 1)).toBeUndefined();
+  });
 });
+

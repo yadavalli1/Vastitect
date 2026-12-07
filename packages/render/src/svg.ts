@@ -1,5 +1,5 @@
 import { impliedRelationships, presentationType, resolveLook, type Registry, type View, type ViewNode, type Workspace } from "@vastitecture/core";
-import { dashArray, edgePoints, markerGeom, midPoint, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
+import { dashArray, edgePoints, markerGeom, midPoint, parallelEdgeGroups, parallelWaypoint, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -127,19 +127,31 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
       body.push(`<text x="${m.x}" y="${m.y + 3}" text-anchor="middle" font-size="11" fill="${theme.text}">${esc(label)}</text>`);
     }
   };
+  const inside = (c: string, a: string) => {
+    for (let p = view.nodes.find((n) => n.element === c)?.parent, i = 0; p && i < 50; p = view.nodes.find((n) => n.element === p)?.parent, i++) if (p === a) return true;
+    return false;
+  };
+  const drawnEdges: { source: string; target: string; label?: string; typeId?: string; waypoints?: { x: number; y: number }[]; implied: boolean }[] = [];
   for (const e of view.edges) {
     const r = ws.relationships[e.relationship];
-    if (!r || e.hidden) continue;
-    const inside = (c: string, a: string) => {
-      for (let p = view.nodes.find((n) => n.element === c)?.parent, i = 0; p && i < 50; p = view.nodes.find((n) => n.element === p)?.parent, i++) if (p === a) return true;
-      return false;
-    };
+    if (!r || e.hidden || !visible.has(r.source) || !visible.has(r.target)) continue;
     if (inside(r.source, r.target) || inside(r.target, r.source)) continue;
     const text = [e.order !== undefined ? `${e.order}.` : "", r.label ?? "", r.technology ? `[${r.technology}]` : ""].filter(Boolean).join(" ");
-    drawEdge(r.source, r.target, text || undefined, r.type, e.waypoints);
+    drawnEdges.push({ source: r.source, target: r.target, label: text || undefined, typeId: r.type, waypoints: e.waypoints, implied: false });
   }
   if (view.properties.showImplied !== false)
-    for (const i of impliedRelationships(ws, view, reg, visible)) drawEdge(i.source, i.target, undefined, undefined, undefined, true);
+    for (const i of impliedRelationships(ws, view, reg, visible)) drawnEdges.push({ source: i.source, target: i.target, implied: true });
+  const groups = parallelEdgeGroups(drawnEdges);
+  drawnEdges.forEach((ed, idx) => {
+    let wps = ed.waypoints;
+    if (!wps?.length && groups[idx].total > 1) {
+      const sr = rects.get(ed.source);
+      const tr = rects.get(ed.target);
+      const p = sr && tr ? parallelWaypoint(sr, tr, groups[idx].index, groups[idx].total) : undefined;
+      if (p) wps = [p];
+    }
+    drawEdge(ed.source, ed.target, ed.label, ed.typeId, wps, ed.implied);
+  });
 
   if (minX === Infinity) [minX, minY, maxX, maxY] = [0, 0, 200, 100];
   const pad = 24;

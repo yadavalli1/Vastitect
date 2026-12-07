@@ -17,7 +17,7 @@ import {
   type PatchDiff,
   type Workspace,
 } from "@vastitecture/core";
-import { app, model, registry, select, set, useApp, useModel, openReview, today } from "../state";
+import { app, model, openViewTab, registry, select, set, useApp, useModel, openReview, today } from "../state";
 import { canPickFolder, isTauri, pickWorkspaceFolder } from "../platform";
 import type { Overlay } from "../canvas/context";
 import { t } from "../i18n";
@@ -35,7 +35,8 @@ function showOnCanvas(overlay: Overlay) {
   const current = app.getState().activeView;
   const best = Object.keys(ws.views).sort((a, b) => score(b) - score(a))[0];
   const target = current && score(current) ? current : best && score(best) ? best : viewsContaining(ws, ids[0] ?? "")[0]?.id;
-  set({ overlay, page: "diagram", ...(target ? { activeView: target } : {}) });
+  set({ overlay, page: "diagram" });
+  if (target) openViewTab(target);
 }
 
 function Name({ id }: { id: Id }) {

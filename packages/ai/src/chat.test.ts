@@ -9,7 +9,7 @@ const cfg = { baseUrl: "http://llm.test/v1", model: "m" };
 function endpoint(...answers: unknown[]) {
   const calls: { messages: { role: string; content: string }[] }[] = [];
   const f: Fetcher = async (_url, init) => {
-    calls.push(JSON.parse(init.body));
+    calls.push(JSON.parse(init.body ?? "{}"));
     const a = answers[Math.min(calls.length - 1, answers.length - 1)];
     return { status: 200, text: JSON.stringify({ choices: [{ message: { content: typeof a === "string" ? a : JSON.stringify(a) } }] }) };
   };

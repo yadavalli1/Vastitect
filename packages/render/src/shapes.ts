@@ -155,6 +155,43 @@ export function edgePoints(source: Rect, target: Rect, waypoints: Point[] = []):
   return [borderPoint(source, first), ...waypoints, borderPoint(target, last)];
 }
 
+/** Group edges sharing the same unordered endpoint pair so parallel or bidirectional edges separate cleanly. */
+export function parallelEdgeGroups(edges: { source: string; target: string }[]): { index: number; total: number }[] {
+  const buckets = new Map<string, number[]>();
+  edges.forEach((e, i) => {
+    const key = e.source < e.target ? `${e.source}\0${e.target}` : `${e.target}\0${e.source}`;
+    const list = buckets.get(key) ?? [];
+    list.push(i);
+    buckets.set(key, list);
+  });
+  const out = edges.map(() => ({ index: 0, total: 1 }));
+  for (const list of buckets.values()) {
+    list.forEach((edgeIdx, index) => {
+      out[edgeIdx] = { index, total: list.length };
+    });
+  }
+  return out;
+}
+
+/** Virtual midpoint for an edge without manual waypoints when multiple edges connect the same two nodes. */
+export function parallelWaypoint(source: Rect, target: Rect, index: number, total: number, gap = 28): Point | undefined {
+  if (total <= 1) return undefined;
+  const cs = centre(source);
+  const ct = centre(target);
+  const swap = !(cs.x < ct.x || (cs.x === ct.x && cs.y <= ct.y));
+  const p0 = swap ? ct : cs;
+  const p1 = swap ? cs : ct;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return undefined;
+  const offset = (index - (total - 1) / 2) * gap;
+  if (Math.abs(offset) < 0.01) return undefined;
+  const nx = -dy / len;
+  const ny = dx / len;
+  return { x: Math.round((p0.x + p1.x) / 2 + nx * offset), y: Math.round((p0.y + p1.y) / 2 + ny * offset) };
+}
+
 export const pointsToPath = (pts: Point[]) => "M" + pts.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join("L");
 
 export function midPoint(pts: Point[]): Point {

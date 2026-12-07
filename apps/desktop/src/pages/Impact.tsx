@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { GAP_QUERIES, gapQuery, whatBreaks, whoUses, type QueryResult } from "@vastitecture/core";
-import { app, model, registry, select, set, useModel } from "../state";
+import { app, model, openViewTab, registry, select, set, useModel } from "../state";
 import { t } from "../i18n";
 import { Zap } from "lucide-react";
 import { PageHeader } from "../ui";
@@ -76,7 +76,8 @@ export function ImpactPage() {
             <button className="btn mt-2" onClick={() => {
               const v = Object.values(model.state.views).find((x) => x.nodes.some((n) => n.element === target));
               select([target]);
-              set({ impact: "usedBy", page: "diagram", ...(v ? { activeView: v.id } : {}) });
+              set({ impact: "usedBy", page: "diagram" });
+              if (v) openViewTab(v.id);
             }}>{t("Highlight on a diagram")}</button>
           )}
         </section>

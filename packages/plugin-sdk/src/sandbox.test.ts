@@ -127,4 +127,32 @@ describe("plugin sandbox", () => {
     const { name: _n, ...noName } = manifest();
     expect(() => parseManifest(JSON.stringify(noName))).toThrow(/missing "name"/);
   });
+
+  it("times out hung plugin RPC calls instead of hanging callers forever", async () => {
+    const { port1, port2 } = new MessageChannel();
+    const wrap = (p: typeof port1): Port => {
+      const port: Port = { postMessage: (m) => p.postMessage(m), onmessage: null };
+      p.on("message", (data) => port.onmessage?.({ data }));
+      return port;
+    };
+    const registry = new Registry();
+    const host = new PluginHost(wrap(port1), registry, [manifest({ capabilities: ["validator"] })], {}, { callTimeoutMs: 40 });
+    const fromSource = new Function(`return (${guestMain.toString()})`)() as typeof guestMain;
+    void fromSource(wrap(port2), [
+      {
+        manifest: manifest({ capabilities: ["validator"] }),
+        plugin: {
+          activate(ctx: any) {
+            ctx.validators.register({ id: "hung", run: () => new Promise(() => {}) });
+          },
+        },
+      },
+    ]);
+    await host.ready("test.plugin");
+    await expect(registry.validators.get("hung")!.run(emptyWorkspace())).rejects.toThrow(/timed out/);
+    host.dispose();
+    port1.close();
+    port2.close();
+  });
 });
+

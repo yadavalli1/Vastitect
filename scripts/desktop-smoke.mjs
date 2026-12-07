@@ -2,7 +2,7 @@
 // End-to-end smoke test of the packaged desktop app through tauri-driver (WebDriver).
 // Usage: node scripts/desktop-smoke.mjs <path to app binary> <empty folder>
 // Needs tauri-driver running on 127.0.0.1:4444 (and a display, e.g. Xvfb, on Linux).
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [app, dir] = process.argv.slice(2);
@@ -19,13 +19,14 @@ async function launch() {
   if (!s?.sessionId) throw new Error("Could not start the app: " + JSON.stringify(s));
   const id = s.sessionId;
   const js = (script, ...args) => call("POST", `/session/${id}/execute/sync`, { script, args });
+  const jsAsync = (script, ...args) => call("POST", `/session/${id}/execute/async`, { script, args });
   for (let i = 0; i < 60; i++) {
     const phase = await js("return window.__vastitecture && window.__vastitecture.app.getState().phase");
     if (phase === "ready") break;
     if (phase === "error") throw new Error("App failed to start: " + (await js("return window.__vastitecture.app.getState().bootError")));
     await sleep(500);
   }
-  return { id, js, quit: () => call("DELETE", `/session/${id}`) };
+  return { id, js, jsAsync, quit: () => call("DELETE", `/session/${id}`) };
 }
 
 const walk = (d, p = "") => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name), p + e.name + "/") : [p + e.name]));
@@ -50,12 +51,39 @@ if (!existsSync(shopFile) || !readFileSync(shopFile, "utf8").includes("name: Web
 else console.log("rename saved to disk");
 const label = await a.js("return window.__vastitecture.app.getState().fsLabel");
 if (label !== dir) fail(`the app reports its workspace as ${label}, expected ${dir}`);
+
+// 2b. An external edit on disk reloads into the running app via ws_watch.
+if (existsSync(shopFile)) {
+  const prev = readFileSync(shopFile, "utf8");
+  let next = prev.replace("name: Web Store", "name: External Store");
+  if (/^description:/m.test(next)) next = next.replace(/^description:.*$/m, "description: SmokeFtsToken42");
+  else next = next.trimEnd() + "\ndescription: SmokeFtsToken42\n";
+  writeFileSync(shopFile, next, "utf8");
+  let reloaded = false;
+  for (let i = 0; i < 20; i++) {
+    await sleep(300);
+    reloaded = await a.js("return Object.values(window.__vastitecture.model.state.elements).some((e) => e.name === 'External Store')");
+    if (reloaded) break;
+  }
+  if (!reloaded) fail("external edit on disk did not reload into the running app");
+  else console.log("external edit reloaded into app");
+
+  // 2c. SQLite FTS5 incremental search returns hits for the externally edited token.
+  let ftsHits = [];
+  for (let i = 0; i < 12; i++) {
+    ftsHits = await a.jsAsync("const cb = arguments[1]; window.__vastitecture.fullTextSearch(arguments[0]).then(cb, () => cb([]))", "SmokeFtsToken42");
+    if (Array.isArray(ftsHits) && ftsHits.some((h) => h.kind === "element")) break;
+    await sleep(250);
+  }
+  if (!Array.isArray(ftsHits) || !ftsHits.some((h) => h.kind === "element")) fail("FTS5 search did not find externally edited element SmokeFtsToken42");
+  else console.log("FTS5 search found externally edited element");
+}
 await a.quit();
 
-// 3. Restarting the app reopens the same folder.
+// 3. Restarting the app reopens the same folder with persisted changes.
 a = await launch();
-const reopened = await a.js("return [window.__vastitecture.app.getState().fsLabel, Object.values(window.__vastitecture.model.state.elements).some((e) => e.name === 'Web Store')]");
-if (reopened[0] !== dir || !reopened[1]) fail(`after a restart the app opened ${reopened[0]} (renamed element present: ${reopened[1]})`);
+const reopened = await a.js("return [window.__vastitecture.app.getState().fsLabel, Object.values(window.__vastitecture.model.state.elements).some((e) => e.name === 'External Store')]");
+if (reopened[0] !== dir || !reopened[1]) fail(`after a restart the app opened ${reopened[0]} (external rename present: ${reopened[1]})`);
 else console.log("restart reopened the folder workspace");
 await a.quit();
 if (!process.exitCode) console.log("desktop smoke test passed");

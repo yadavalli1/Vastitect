@@ -79,7 +79,7 @@ function formatsFor(notation: string): Format[] {
 }
 
 /** Split view: text on one side, canvas on the other, synced both ways. */
-export default function CodePane({ viewId }: { viewId: Id }) {
+export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: number }) {
   useRegistryVersion();
   const view = useModel((ws) => ws.views[viewId]);
   const elements = useModel((ws) => ws.elements);
@@ -88,6 +88,9 @@ export default function CodePane({ viewId }: { viewId: Id }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>();
   const programmatic = useRef(false);
+  const disposedRef = useRef(false);
+  const applySeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
   const [formatId, setFormatId] = useState("yaml");
   const [error, setError] = useState<string>();
   const formats = useMemo(() => formatsFor(view?.notation ?? ""), [view?.notation]);
@@ -96,43 +99,57 @@ export default function CodePane({ viewId }: { viewId: Id }) {
   formatRef.current = format;
 
   useEffect(() => {
+    disposedRef.current = false;
     registerLanguages();
     const ed = monaco.editor.create(host.current!, { value: "", language: "yaml", automaticLayout: true, minimap: { enabled: false }, fontSize: 12, scrollBeyondLastLine: false, tabSize: 2, ariaLabel: t("Diagram source"), wordWrap: "on" });
     editor.current = ed;
     // Test hook: read and replace the editor text the same way a user edit would.
-    (window as unknown as { __vastitecture: Record<string, unknown> }).__vastitecture.code = { get: () => ed.getValue(), set: (text: string) => (ed.focus(), ed.setValue(text)) };
+    const hook = (window as unknown as { __vastitecture?: Record<string, unknown> }).__vastitecture;
+    if (hook) hook.code = { get: () => ed.getValue(), set: (text: string) => (ed.focus(), ed.setValue(text)) };
     let timer: ReturnType<typeof setTimeout>;
     const apply = async () => {
+      const seq = ++applySeqRef.current;
       try {
         const cmds = await formatRef.current.toCommands(viewId, ed.getValue());
+        if (disposedRef.current || seq !== applySeqRef.current) return;
         setError(undefined);
         if (cmds.length) dispatch(cmds, t("Edit as code"));
       } catch (e) {
+        if (disposedRef.current || seq !== applySeqRef.current) return;
         setError(e instanceof Error ? e.message : String(e));
       }
     };
     ed.onDidChangeModelContent(() => {
-      if (programmatic.current) return;
+      if (programmatic.current || disposedRef.current) return;
       clearTimeout(timer);
-      timer = setTimeout(apply, 450);
+      timer = setTimeout(() => void apply(), 450);
     });
     // Leaving the editor normalises the text back to the canonical form of the model.
     ed.onDidBlurEditorText(() => void refresh(true));
     return () => {
+      disposedRef.current = true;
       clearTimeout(timer);
+      editor.current = undefined;
+      if (hook) delete hook.code;
       ed.dispose();
     };
   }, [viewId]);
 
   const refresh = async (force = false) => {
     const ed = editor.current;
-    if (!ed || (!force && ed.hasTextFocus())) return;
-    const text = await formatRef.current.toText(viewId);
-    if (text === ed.getValue()) return;
-    programmatic.current = true;
-    ed.setValue(text);
-    programmatic.current = false;
-    setError(undefined);
+    if (!ed || disposedRef.current || (!force && ed.hasTextFocus())) return;
+    const seq = ++refreshSeqRef.current;
+    try {
+      const text = await formatRef.current.toText(viewId);
+      if (disposedRef.current || seq !== refreshSeqRef.current || editor.current !== ed) return;
+      if (text === ed.getValue()) return;
+      programmatic.current = true;
+      ed.setValue(text);
+      programmatic.current = false;
+      setError(undefined);
+    } catch {
+      programmatic.current = false;
+    }
   };
 
   useEffect(() => {
@@ -146,7 +163,7 @@ export default function CodePane({ viewId }: { viewId: Id }) {
   useEffect(() => monaco.editor.setTheme(theme === "dark" ? "vs-dark" : "vs"), [theme]);
 
   return (
-    <section className="panel chrome flex flex-col border-l" style={{ width: "40%", minWidth: 320 }} aria-label={t("Diagram as code")} data-testid="code-pane">
+    <section className="panel chrome flex flex-col border-l" style={{ width, minWidth: 260, flex: "none" }} aria-label={t("Diagram as code")} data-testid="code-pane">
       <div className="flex items-center gap-2" style={{ padding: "4px 8px", borderBottom: "1px solid var(--border)" }}>
         <strong>{t("Code")}</strong>
         <select className="btn" aria-label={t("Language")} value={format.id} onChange={(e) => setFormatId(e.target.value)}>

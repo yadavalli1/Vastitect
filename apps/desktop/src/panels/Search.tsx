@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { viewsContaining } from "@vastitecture/core";
-import { fullTextSearch, model, registry, select, set } from "../state";
+import { fullTextSearch, model, openViewTab, registry, select, set } from "../state";
 import { t } from "../i18n";
 
 interface Hit {
@@ -17,7 +18,6 @@ export function SearchDialog() {
   const [index, setIndex] = useState(0);
   const [fts, setFts] = useState<Hit[]>([]);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus(), []);
   const local = useMemo<Hit[]>(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return [];
@@ -52,33 +52,53 @@ export function SearchDialog() {
   const open = (h?: Hit) => {
     if (!h) return;
     close();
-    if (h.kind === "view") return set({ activeView: h.id, page: "diagram" });
+    if (h.kind === "view") return openViewTab(h.id);
     if (h.kind === "adr") return set({ page: "adrs", openAdr: h.id });
     const v = viewsContaining(model.state, h.id)[0];
     select([h.id]);
-    set(v ? { page: "diagram", activeView: v.id } : { page: "inventory" });
+    if (v) openViewTab(v.id);
+    else set({ page: "inventory" });
   };
   return (
-    <>
-      <div className="overlay" onClick={close} />
-      <div className="dialog" role="dialog" aria-label={t("Search")}>
-        <input ref={input} className="input" style={{ border: 0, borderBottom: "1px solid var(--border)", borderRadius: 0, padding: 12, fontSize: 15 }} placeholder={t("Search elements, views and decisions…")} aria-label={t("Search")} value={q} onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") (setIndex((i) => Math.min(i + 1, hits.length - 1)), e.preventDefault());
-            else if (e.key === "ArrowUp") (setIndex((i) => Math.max(i - 1, 0)), e.preventDefault());
-            else if (e.key === "Enter") open(hits[index]);
-            else if (e.key === "Escape") close();
-          }} />
-        <div className="scroll" role="listbox" data-testid="search-results">
-          {hits.map((h, i) => (
-            <div key={h.key} role="option" aria-selected={i === index} className={`row${i === index ? " active" : ""}`} style={{ padding: "6px 12px" }} onClick={() => open(h)} onMouseEnter={() => setIndex(i)}>
-              <span>{h.label}</span>
-              <span className="muted" style={{ marginLeft: "auto", fontSize: 11, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.detail}</span>
-            </div>
-          ))}
-          {q && !hits.length && <div className="row muted" style={{ padding: 12 }}>{t("Nothing found")}</div>}
-        </div>
-      </div>
-    </>
+    <Dialog.Root open onOpenChange={(o) => !o && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="overlay" />
+        <Dialog.Content
+          className="dialog"
+          aria-describedby={undefined}
+          aria-label={t("Search")}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            input.current?.focus();
+          }}
+        >
+          <Dialog.Title className="sr-only">{t("Search")}</Dialog.Title>
+          <input
+            ref={input}
+            className="input"
+            style={{ border: 0, borderBottom: "1px solid var(--border)", borderRadius: 0, padding: 12, fontSize: 15 }}
+            placeholder={t("Search elements, views and decisions…")}
+            aria-label={t("Search")}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") (setIndex((i) => Math.min(i + 1, hits.length - 1)), e.preventDefault());
+              else if (e.key === "ArrowUp") (setIndex((i) => Math.max(i - 1, 0)), e.preventDefault());
+              else if (e.key === "Enter") open(hits[index]);
+              else if (e.key === "Escape") close();
+            }}
+          />
+          <div className="scroll" role="listbox" aria-label={t("Results")} data-testid="search-results">
+            {hits.map((h, i) => (
+              <div key={h.key} role="option" aria-selected={i === index} className={`row${i === index ? " active" : ""}`} style={{ padding: "6px 12px" }} onClick={() => open(h)} onMouseEnter={() => setIndex(i)}>
+                <span>{h.label}</span>
+                <span className="muted" style={{ marginLeft: "auto", fontSize: 11, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.detail}</span>
+              </div>
+            ))}
+            {q && !hits.length && <div className="row muted" style={{ padding: 12 }}>{t("Nothing found")}</div>}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

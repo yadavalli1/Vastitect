@@ -125,6 +125,102 @@ pub fn remove_file(root: &Path, rel: &str) -> Result<()> {
     Ok(())
 }
 
+/// Apply a batch of workspace writes and removals atomically per file, validating every path first.
+pub fn apply_changes(root: &Path, writes: &BTreeMap<String, String>, removes: &[String]) -> Result<Vec<String>> {
+    for rel in writes.keys().chain(removes.iter()) {
+        if !is_workspace_path(rel) {
+            return Err(format!("Refusing non-workspace path: {rel}"));
+        }
+        resolve(root, rel)?;
+    }
+    let mut changed = Vec::with_capacity(writes.len() + removes.len());
+    for (rel, content) in writes {
+        write_file(root, rel, content)?;
+        changed.push(rel.clone());
+    }
+    for rel in removes {
+        remove_file(root, rel)?;
+        changed.push(rel.clone());
+    }
+    Ok(changed)
+}
+
+/// Write arbitrary bytes atomically via a sibling temporary file and rename.
+pub fn write_binary_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().ok_or("No parent directory")?;
+    let name = path.file_name().ok_or("No file name")?.to_string_lossy();
+    fs::create_dir_all(dir).map_err(err)?;
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    Ok(())
+}
+
+/// Validate that an outgoing HTTP bridge URL uses http:// or https:// and contains no control characters.
+pub fn validate_http_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("Refusing unsupported URL scheme: only http:// and https:// are allowed".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Refusing malformed URL containing whitespace or control characters".into());
+    }
+    Ok(())
+}
+
+/// Append a log line to `vastitecture.log`, rotating to `vastitecture.log.1` when exceeding `max_bytes`.
+pub fn append_log_with_limit(log_dir: &Path, level: &str, message: &str, max_bytes: u64) -> Result<()> {
+    fs::create_dir_all(log_dir).map_err(err)?;
+    let path = log_dir.join("vastitecture.log");
+    if fs::metadata(&path).map(|m| m.len() >= max_bytes).unwrap_or(false) {
+        let backup = log_dir.join("vastitecture.log.1");
+        let _ = fs::remove_file(&backup);
+        let _ = fs::rename(&path, &backup);
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let clean: String = message.replace(['\r', '\n'], " ").chars().take(4000).collect();
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(&path).map_err(err)?;
+    writeln!(f, "[{ts}] [{level}] {clean}").map_err(err)
+}
+
+pub fn append_log(log_dir: &Path, level: &str, message: &str) -> Result<()> {
+    append_log_with_limit(log_dir, level, message, 2_000_000)
+}
+
+/// Read the tail of the rotating desktop log (up to `max_bytes`).
+pub fn read_recent_logs(log_dir: &Path, max_bytes: usize) -> String {
+    let mut combined = String::new();
+    for name in ["vastitecture.log.1", "vastitecture.log"] {
+        if let Ok(text) = fs::read_to_string(log_dir.join(name)) {
+            combined.push_str(&text);
+        }
+    }
+    if combined.len() <= max_bytes {
+        return combined;
+    }
+    let mut start = combined.len() - max_bytes;
+    while !combined.is_char_boundary(start) && start < combined.len() {
+        start += 1;
+    }
+    combined[start..].to_string()
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct GitFile {
     pub status: String,
@@ -815,4 +911,45 @@ mod cloud_tests {
         assert!(cloud_cli("az", &a(&["vm", "list"]), &[("--resource-group".into(), "x".into())]).is_err());
         assert!(cloud_cli("gcloud", &a(&["compute", "instances", "list"]), &[("--project".into(), "a;b".into())]).is_err());
     }
+
+    #[test]
+    fn batch_apply_atomic_binary_url_check_and_log_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(&root).unwrap();
+
+        let mut writes = BTreeMap::new();
+        writes.insert("vastitecture.yaml".into(), "format: 1\nname: Batch\n".into());
+        writes.insert("model/elements/c4/container/api.yaml".into(), "id: api\nname: API\n".into());
+        let changed = apply_changes(&root, &writes, &[]).unwrap();
+        assert_eq!(changed.len(), 2);
+
+        // Fails fast before touching anything if any path escapes or is non-workspace
+        let mut bad_writes = BTreeMap::new();
+        bad_writes.insert("views/c4/ctx.yaml".into(), "id: v\n".into());
+        bad_writes.insert("../escape.yaml".into(), "x".into());
+        assert!(apply_changes(&root, &bad_writes, &[]).is_err());
+        assert!(!root.join("views/c4/ctx.yaml").exists());
+
+        let removes = vec!["model/elements/c4/container/api.yaml".into()];
+        apply_changes(&root, &BTreeMap::new(), &removes).unwrap();
+        assert!(!root.join("model/elements/c4/container/api.yaml").exists());
+
+        let bin = dir.path().join("out/test.png");
+        write_binary_atomic(&bin, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(fs::read(&bin).unwrap(), b"\x89PNG\r\n\x1a\n");
+
+        assert!(validate_http_url("https://api.example.com/v1").is_ok());
+        assert!(validate_http_url("http://localhost:11434/v1").is_ok());
+        assert!(validate_http_url("file:///etc/passwd").is_err());
+        assert!(validate_http_url("ftp://example.com").is_err());
+
+        let logs = dir.path().join("logs");
+        append_log_with_limit(&logs, "info", &"x".repeat(50), 40).unwrap();
+        append_log_with_limit(&logs, "error", "boom\nline2", 40).unwrap();
+        assert!(logs.join("vastitecture.log.1").exists());
+        let tail = read_recent_logs(&logs, 200);
+        assert!(tail.contains("[error] boom line2"));
+    }
 }
+

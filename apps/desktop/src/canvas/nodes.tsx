@@ -73,7 +73,14 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
         lineStyle={{ borderColor: "transparent" }}
         handleStyle={{ width: 7, height: 7, borderRadius: 1 }}
         onResizeEnd={(_, p) =>
-          dispatch({ type: "updateNodes", view: data.viewId, nodes: [{ element: id, x: p.x, y: p.y, w: p.width, h: p.height }] }, t("Resize"))
+          dispatch(
+            {
+              type: "updateNodes",
+              view: data.viewId,
+              nodes: [{ element: id, x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) }],
+            },
+            t("Resize"),
+          )
         }
       />
       <svg width={w} height={h} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden>
@@ -133,8 +140,9 @@ export type NoteNodeType = Node<{ viewId: Id; kind: string; text: string }, "ann
 
 export const AnnotationNode = memo(function AnnotationNode({ id, data, selected, width, height }: NodeProps<NoteNodeType>) {
   const [editing, setEditing] = useState(false);
+  const annId = id.startsWith("ann:") ? id.slice(4) : id;
   const update = (patch: object) => {
-    const cur = model.state.views[data.viewId]?.annotations.find((a) => a.id === id);
+    const cur = model.state.views[data.viewId]?.annotations.find((a) => a.id === annId);
     if (cur) dispatch({ type: "putAnnotation", view: data.viewId, annotation: { ...cur, ...patch } }, t("Edit annotation"));
   };
   const style: React.CSSProperties =
@@ -145,7 +153,12 @@ export const AnnotationNode = memo(function AnnotationNode({ id, data, selected,
         : {};
   return (
     <div style={{ width: width ?? 160, height: height ?? 60, padding: 6, fontSize: 12, whiteSpace: "pre-wrap", ...style }} onDoubleClick={() => setEditing(true)} aria-label={t("Annotation")}>
-      <NodeResizer isVisible={!!selected} minWidth={40} minHeight={20} onResizeEnd={(_, p) => update({ x: p.x, y: p.y, w: p.width, h: p.height })} />
+      <NodeResizer
+        isVisible={!!selected}
+        minWidth={40}
+        minHeight={20}
+        onResizeEnd={(_, p) => update({ x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}
+      />
       {editing ? (
         <textarea
           autoFocus

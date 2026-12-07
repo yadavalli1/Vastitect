@@ -269,4 +269,86 @@ describe("Persister keeps files it cannot read", () => {
     expect(ext?.issues).toEqual([]);
     expect(Object.values(ext!.workspace.elements).map((e) => e.name).sort()).toEqual(["A2", "B"]);
   });
+
+  it("records partial writes on save failure so already-written files do not trigger false conflicts", async () => {
+    const fs = new MemoryFS();
+    let failOn = 2;
+    let writes = 0;
+    const flakyFs = {
+      label: "flaky",
+      readAll: () => fs.readAll(),
+      write: async (path: string, content: string) => {
+        writes++;
+        if (writes === failOn) throw new Error("disk full");
+        await fs.write(path, content);
+      },
+      remove: (path: string) => fs.remove(path),
+    };
+    const p = new Persister(flakyFs);
+    await p.load();
+    const s = new ModelStore(emptyWorkspace("W"));
+    const a = makeElement("c4:Container", "A");
+    const b = makeElement("c4:Container", "B");
+    s.dispatch([{ type: "addElement", element: a }, { type: "addElement", element: b }]);
+    await expect(p.save(s.state)).rejects.toThrow("disk full");
+    // The first file succeeded and was recorded in `disk`, so checkExternal reports no false conflict.
+    expect(await p.checkExternal(s.state)).toBeUndefined();
+    failOn = 999;
+    await p.save(s.state);
+    expect(await p.checkExternal(s.state)).toBeUndefined();
+  });
+
+  it("uses applyChanges when provided and supports tidyPaths", async () => {
+    const fs = new MemoryFS();
+    const batches: { writes: string[]; removes: string[] }[] = [];
+    const batchFs = {
+      label: "batch",
+      readAll: () => fs.readAll(),
+      write: (path: string, content: string) => fs.write(path, content),
+      remove: (path: string) => fs.remove(path),
+      applyChanges: async ({ writes, removes }: { writes: Record<string, string>; removes: string[] }) => {
+        batches.push({ writes: Object.keys(writes).sort(), removes: [...removes].sort() });
+        for (const [k, v] of Object.entries(writes)) await fs.write(k, v);
+        for (const k of removes) await fs.remove(k);
+      },
+    };
+    const p = new Persister(batchFs);
+    await p.load();
+    const s = new ModelStore(emptyWorkspace("W"));
+    const a = makeElement("c4:Container", "Old Name");
+    s.dispatch({ type: "addElement", element: a });
+    await p.save(s.state);
+    expect(batches).toHaveLength(1);
+    expect(fs.files["model/elements/c4/container/old-name.yaml"]).toContain("Old Name");
+
+    s.dispatch({ type: "updateElement", id: a.id, patch: { name: "New Name" } });
+    await p.save(s.state);
+    expect(fs.files["model/elements/c4/container/old-name.yaml"]).toContain("New Name");
+
+    const res = await p.tidyPaths(s.state);
+    expect(res.moved).toEqual([{ from: "model/elements/c4/container/old-name.yaml", to: "model/elements/c4/container/new-name.yaml" }]);
+    expect(fs.files["model/elements/c4/container/old-name.yaml"]).toBeUndefined();
+    expect(fs.files["model/elements/c4/container/new-name.yaml"]).toContain("New Name");
+  });
 });
+
+describe("store history, appendToLastUndo and cycle guards", () => {
+  it("prevents Element.parent cycles, merges follow-up dispatches with appendToLastUndo, and exposes history", () => {
+    const { store, sysA, web } = sample();
+    // Self-parent and ancestor cycle are ignored
+    store.dispatch({ type: "updateElement", id: sysA.id, patch: { parent: sysA.id } });
+    expect(store.state.elements[sysA.id].parent).toBeUndefined();
+    store.dispatch({ type: "updateElement", id: sysA.id, patch: { parent: web.id } });
+    expect(store.state.elements[sysA.id].parent).toBeUndefined();
+
+    // appendToLastUndo folds follow-up layout into the preceding import entry
+    const before = store.state;
+    store.dispatch({ type: "updateElement", id: web.id, patch: { name: "Imported" } }, { label: "Import" });
+    store.dispatch({ type: "updateElement", id: sysA.id, patch: { name: "Laid out" } }, { label: "Auto-layout", appendToLastUndo: true });
+    expect(store.history.undo[0].label).toBe("Import");
+    store.undo();
+    expect(store.state).toEqual(before);
+    expect(store.history.redo[0].label).toBe("Import");
+  });
+});
+

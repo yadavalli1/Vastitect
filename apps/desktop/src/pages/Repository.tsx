@@ -1,4 +1,4 @@
-import { dispatch, registry, select, set, useModel, useRegistryVersion } from "../state";
+import { dispatch, openViewTab, registry, select, useModel, useRegistryVersion } from "../state";
 import { t } from "../i18n";
 import { Library } from "lucide-react";
 import { PageHeader } from "../ui";
@@ -19,7 +19,7 @@ export function RepositoryPage() {
     else delete properties[key];
     dispatch({ type: "updateView", id, patch: { properties } }, t("Tag view"));
   };
-  const open = (id: string) => (set({ activeView: id, page: "diagram" }), select());
+  const open = (id: string) => (openViewTab(id), select());
   const tagged = (phase: string) => Object.values(elements).filter((e) => e.properties.admPhase === phase).length;
   return (
     <div className="page" data-testid="repository-page">

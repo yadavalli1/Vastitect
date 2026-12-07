@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { diffPatch } from "@vastitecture/core";
-import { app, blankWorkspace, model, openWorkspace, resolveConflict, set, toast, useApp } from "../state";
+import { diffPatch, type Command } from "@vastitecture/core";
+import { app, blankWorkspace, model, openViewTab, openWorkspace, resolveConflict, saveNow, set, toast, useApp } from "../state";
 import { LocalStorageFS, TauriFS, canPickFolder, explainFsError, isTauri, lastWorkspace, pickFolder, revealFolder } from "../platform";
 import type { WorkspaceFS } from "@vastitecture/core";
 import { SAMPLES } from "../sample";
@@ -47,6 +47,8 @@ export function WorkspaceDialog() {
   const [name, setName] = useState("my-architecture");
   const [template, setTemplate] = useState("blank");
   const [error, setError] = useState<string>();
+  const [failedRecent, setFailedRecent] = useState<string>();
+  const [forgotten, setForgotten] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const fsLabel = useApp((s) => s.fsLabel);
   const close = () => set({ newOpen: false });
@@ -60,17 +62,25 @@ export function WorkspaceDialog() {
     }
     return [...names];
   }, []);
-  const recentFolders = isTauri ? lastWorkspace.recent().filter((r) => r.startsWith("folder:")).map((r) => r.slice(7)) : [];
+  const recentFolders = isTauri
+    ? lastWorkspace
+        .recent()
+        .filter((r) => r.startsWith("folder:"))
+        .map((r) => r.slice(7))
+        .filter((p) => !forgotten.includes(p))
+    : [];
   const inFolder = isTauri && !fsLabel.startsWith("browser:");
   // Every action reports its failure here instead of failing silently.
-  const run = (fn: () => Promise<void>) => async () => {
+  const run = (fn: () => Promise<void>, recentPath?: string) => async () => {
     setError(undefined);
+    setFailedRecent(undefined);
     setBusy(true);
     try {
       await fn();
     } catch (e) {
       console.error(e);
       setError(explainFsError(e));
+      if (recentPath) setFailedRecent(recentPath);
     } finally {
       setBusy(false);
     }
@@ -129,10 +139,21 @@ export function WorkspaceDialog() {
           {!!(recentFolders.length + existing.length) && <div className="label">{t("Recent")}</div>}
           <div style={{ margin: "0 -6px" }}>
             {recentFolders.map((p) => (
-              <button key={p} type="button" className="row" style={{ width: "100%", border: 0, background: "transparent" }} title={p} disabled={busy} onClick={run(async () => openOrCreate(new TauriFS(p), false))}>
-                <Folder size={14} className="faint" aria-hidden /> <span>{p.split(/[\\/]/).pop()}</span>
-                <span className="faint" style={{ marginLeft: "auto", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 180 }}>{p}</span>
-              </button>
+              <div key={p} className="flex items-center">
+                <button type="button" className="row" style={{ flex: 1, minWidth: 0, border: 0, background: "transparent" }} title={p} disabled={busy} onClick={run(async () => openOrCreate(new TauriFS(p), false), p)}>
+                  <Folder size={14} className="faint" aria-hidden /> <span>{p.split(/[\\/]/).pop()}</span>
+                  <span className="faint" style={{ marginLeft: "auto", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 160 }}>{p}</span>
+                </button>
+                <IconButton
+                  size="sm"
+                  icon={X}
+                  label={t("Remove from recent")}
+                  onClick={() => {
+                    lastWorkspace.forget(p);
+                    setForgotten((f) => [...f, p]);
+                  }}
+                />
+              </div>
             ))}
             {existing.map((n) => (
               <button key={n} type="button" className="row" style={{ width: "100%", border: 0, background: "transparent" }} disabled={busy} onClick={run(async () => openOrCreate(new LocalStorageFS(n), false))}>
@@ -142,7 +163,24 @@ export function WorkspaceDialog() {
           </div>
         </section>
       </div>
-      {error && <p role="alert" className="callout danger" data-testid="workspace-error" style={{ whiteSpace: "pre-wrap", marginTop: 12 }}>{error}</p>}
+      {error && (
+        <div role="alert" className="callout danger" data-testid="workspace-error" style={{ whiteSpace: "pre-wrap", marginTop: 12 }}>
+          <div style={{ flex: 1 }}>{error}</div>
+          {failedRecent && (
+            <Button
+              size="sm"
+              onClick={() => {
+                lastWorkspace.forget(failedRecent);
+                setForgotten((f) => [...f, failedRecent]);
+                setFailedRecent(undefined);
+                setError(undefined);
+              }}
+            >
+              {t("Remove from recent")}
+            </Button>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }
@@ -165,12 +203,13 @@ export function ReviewDialog() {
           <span className="faint" style={{ marginRight: "auto", fontSize: 12 }}>{t("Nothing changes until you apply. Undo reverts the whole change.")}</span>
           <Button onClick={close}>{t("Discard")}</Button>
           <Button variant="primary" icon={Check} disabled={empty} onClick={async () => {
-            model.dispatch({ type: "applyPatch", patch: review.patch }, { label: review.title, context: { view: app.getState().activeView } });
-            if (review.settings) model.dispatch({ type: "setSettings", patch: review.settings }, { label: review.title });
+            const cmds: Command[] = [{ type: "applyPatch", patch: review.patch }];
+            if (review.settings) cmds.push({ type: "setSettings", patch: review.settings });
+            model.dispatch(cmds, { label: review.title, context: { view: app.getState().activeView } });
             close();
             const open = review.openView ?? review.patch.views?.[0]?.id;
-            if (open && model.state.views[open]) set({ activeView: open, page: "diagram" });
-            for (const v of review.layoutViews ?? []) await runLayout(v, undefined, true);
+            if (open && model.state.views[open]) openViewTab(open);
+            for (const v of review.layoutViews ?? []) await runLayout(v, undefined, { silent: true, appendToLastUndo: true });
             set({ layoutDone: (app.getState().layoutDone ?? 0) + 1 });
             toast(t("Applied. Undo reverts the whole change."));
           }}>{t("Apply")}</Button>
@@ -211,30 +250,94 @@ export function ReviewDialog() {
   );
 }
 
-/** Merge view for files edited both here and on disk. */
+function lineDiffs(baseText: string | undefined, targetText: string | undefined) {
+  if (targetText === undefined) return [{ kind: "remove" as const, text: t("(deleted)") }];
+  const baseLines = new Set((baseText ?? "").split(/\r?\n/));
+  return targetText.split(/\r?\n/).map((line) => ({ kind: baseText !== undefined && !baseLines.has(line) ? ("add" as const) : ("same" as const), text: line }));
+}
+
+/** Merge view for files edited both here and on disk. Closing defers instead of overwriting. */
 export function ConflictDialog() {
   const conflicts = useApp((s) => s.conflicts);
+  const deferred = useApp((s) => s.conflictsDeferred);
   const c = conflicts[0];
-  if (!c) return null;
-  const pane = (title: string, text: string | undefined) => (
+  if (!c || deferred) return null;
+  const oursLines = lineDiffs(c.base, c.ours);
+  const theirsLines = lineDiffs(c.base, c.theirs);
+  const pane = (title: string, text: string | undefined, rows?: { kind: "same" | "add" | "remove"; text: string }[]) => (
     <div style={{ flex: 1, minWidth: 0 }}>
       <div className="label">{title}</div>
-      <pre className="scroll card" style={{ margin: 0, padding: 10, maxHeight: 300, fontSize: 11 }}>{text ?? t("(deleted)")}</pre>
+      {rows ? (
+        <pre className="scroll card" style={{ margin: 0, padding: 8, maxHeight: 300, fontSize: 11 }}>
+          {rows.map((r, i) => (
+            <div key={i} className={r.kind === "add" ? "diff-row add" : r.kind === "remove" ? "diff-row remove" : ""} style={{ padding: "0 4px" }}>
+              {r.kind === "add" ? "+ " : r.kind === "remove" ? "− " : "  "}
+              {r.text}
+            </div>
+          ))}
+        </pre>
+      ) : (
+        <pre className="scroll card" style={{ margin: 0, padding: 10, maxHeight: 300, fontSize: 11 }}>{text ?? t("(deleted)")}</pre>
+      )}
     </div>
   );
   return (
-    <Modal title={t("Conflicting edit: {path}", { path: c.path })} onClose={() => void resolveConflict(c.path, "ours")} wide>
-      <p>{t("This file changed on disk while you had unsaved edits to it. Choose which version to keep.")}</p>
+    <Modal title={t("Conflicting edit: {path}", { path: c.path })} onClose={() => set({ conflictsDeferred: true })} wide>
+      <p>{t("This file changed on disk while you had unsaved edits to it. Choose which version to keep, or defer for now.")}</p>
       <div className="flex gap-2">
         {pane(t("Base (last loaded)"), c.base)}
-        {pane(t("Yours (in the app)"), c.ours)}
-        {pane(t("Theirs (on disk)"), c.theirs)}
+        {pane(t("Yours (in the app)"), c.ours, oursLines)}
+        {pane(t("Theirs (on disk)"), c.theirs, theirsLines)}
       </div>
       <div className="flex gap-2 mt-4">
         <span className="muted" style={{ marginRight: "auto" }}>{t("{count} conflict(s) left", { count: conflicts.length })}</span>
+        <Button onClick={() => set({ conflictsDeferred: true })}>{t("Defer")}</Button>
         <Button onClick={() => void resolveConflict(c.path, "theirs")}>{t("Take theirs")}</Button>
         <Button variant="primary" onClick={() => void resolveConflict(c.path, "ours")}>{t("Keep mine")}</Button>
       </div>
+    </Modal>
+  );
+}
+
+/** Confirmation shown on desktop window close if the final flush failed or timed out. */
+export function CloseConfirmDialog() {
+  const open = useApp((s) => s.closeConfirmOpen);
+  const saveError = useApp((s) => s.saveError);
+  const [busy, setBusy] = useState(false);
+  if (!open) return null;
+  const destroyWindow = async () => {
+    if (isTauri) {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().destroy();
+    } else {
+      set({ closeConfirmOpen: false });
+    }
+  };
+  return (
+    <Modal
+      title={t("Unsaved changes could not be saved")}
+      onClose={() => set({ closeConfirmOpen: false })}
+      footer={
+        <>
+          <Button onClick={() => set({ closeConfirmOpen: false })} disabled={busy}>{t("Cancel")}</Button>
+          <Button onClick={() => void destroyWindow()} disabled={busy}>{t("Discard & close")}</Button>
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              const ok = await saveNow();
+              setBusy(false);
+              if (ok) await destroyWindow();
+            }}
+          >
+            {t("Retry & close")}
+          </Button>
+        </>
+      }
+    >
+      <p>{t("Saving your latest edits to disk failed or timed out before closing.")}</p>
+      {saveError && <pre className="callout danger" style={{ whiteSpace: "pre-wrap" }}>{saveError}</pre>}
     </Modal>
   );
 }

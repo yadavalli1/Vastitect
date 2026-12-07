@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { draftModel, explainView, reviewModel, suggestRelationships, translateView } from "@vastitecture/ai";
 import { markdownToHtml } from "@vastitecture/render";
 import { aiConfig, aiFetch, useAiSettings } from "../ai";
@@ -19,16 +19,22 @@ export function AssistantPage() {
   const [answer, setAnswer] = useState<string>();
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
   const notations = [...registry.packs.values()].filter((p) => p.elementTypes.length && p.viewpoints.length);
   const view = views[viewId];
-  const run = async (label: string, fn: () => Promise<void>) => {
+  const run = async (label: string, fn: (signal: AbortSignal) => Promise<void>) => {
     setBusy(label);
     setError(undefined);
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
-      await fn();
+      await fn(ac.signal);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof Error && e.name === "AbortError") setError(t("Cancelled."));
+      else setError(e instanceof Error ? e.message : String(e));
     } finally {
+      abortRef.current = null;
       setBusy(undefined);
     }
   };
@@ -55,7 +61,7 @@ export function AssistantPage() {
         <textarea className="input" aria-label={t("Description or document")} style={{ minHeight: 120 }} placeholder={t("Describe a system, or paste a design document…")} value={text} onChange={(e) => setText(e.target.value)} />
         <div className="flex gap-2 mt-2 items-center">
           <label>{t("as")} <select className="btn" aria-label={t("Draft notation")} value={notation} onChange={(e) => setNotation(e.target.value)}>{notations.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-          <button className="btn primary" disabled={!ai.enabled || !text.trim() || !!busy} onClick={() => run("draft", async () => review(t("Assistant: drafted model"), await draftModel(await aiConfig(), aiFetch, model.state, registry, { text, notation })))}>
+          <button className="btn primary" disabled={!ai.enabled || !text.trim() || !!busy} onClick={() => run("draft", async (signal) => review(t("Assistant: drafted model"), await draftModel(await aiConfig(), aiFetch, model.state, registry, { text, notation }, signal)))}>
             {busy === "draft" ? t("Thinking…") : t("Draft")}
           </button>
         </div>
@@ -67,8 +73,8 @@ export function AssistantPage() {
           {Object.values(views).sort((a, b) => a.name.localeCompare(b.name)).map((v) => <option key={v.id} value={v.id}>{v.name} ({registry.packs.get(v.notation)?.name ?? v.notation})</option>)}
         </select>
         <div className="flex gap-2 mt-2" style={{ flexWrap: "wrap" }}>
-          <button className="btn" disabled={!ai.enabled || !view || !!busy} onClick={() => run("suggest", async () => review(t("Assistant: suggested relationships"), await suggestRelationships(await aiConfig(), aiFetch, model.state, registry, viewId)))}>{busy === "suggest" ? t("Thinking…") : t("Suggest missing relationships")}</button>
-          <button className="btn" disabled={!ai.enabled || !view || !!busy} onClick={() => run("explain", async () => setAnswer(await explainView(await aiConfig(), aiFetch, model.state, registry, viewId)))}>{busy === "explain" ? t("Thinking…") : t("Explain this view")}</button>
+          <button className="btn" disabled={!ai.enabled || !view || !!busy} onClick={() => run("suggest", async (signal) => review(t("Assistant: suggested relationships"), await suggestRelationships(await aiConfig(), aiFetch, model.state, registry, viewId, signal)))}>{busy === "suggest" ? t("Thinking…") : t("Suggest missing relationships")}</button>
+          <button className="btn" disabled={!ai.enabled || !view || !!busy} onClick={() => run("explain", async (signal) => setAnswer(await explainView(await aiConfig(), aiFetch, model.state, registry, viewId, signal)))}>{busy === "explain" ? t("Thinking…") : t("Explain this view")}</button>
           {view?.notation === "c4" && (
             <button className="btn" disabled={!!busy} onClick={() => run("translate", async () => review(t("Translate to ArchiMate"), translateView(model.state, registry, viewId, "archimate", "archimate:application")))}>{t("Translate into an ArchiMate view")}</button>
           )}
@@ -79,7 +85,10 @@ export function AssistantPage() {
       </section>
       <section>
         <h3>{t("Review the model")}</h3>
-        <button className="btn" disabled={!ai.enabled || !!busy} onClick={() => run("review", async () => setAnswer(await reviewModel(await aiConfig(), aiFetch, model.state, registry)))}>{busy === "review" ? t("Thinking…") : t("Review against the validation rules")}</button>
+        <div className="flex gap-2 items-center">
+          <button className="btn" disabled={!ai.enabled || !!busy} onClick={() => run("review", async (signal) => setAnswer(await reviewModel(await aiConfig(), aiFetch, model.state, registry, signal)))}>{busy === "review" ? t("Thinking…") : t("Review against the validation rules")}</button>
+          {busy && <button type="button" className="btn" onClick={() => abortRef.current?.abort()}>{t("Cancel")}</button>}
+        </div>
       </section>
       {error && <p role="alert" className="sev-error">{error}</p>}
       {answer && <article className="panel adr-body" data-testid="assistant-answer" style={{ border: "1px solid var(--border)", borderRadius: 6, padding: 12, marginTop: 12 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(answer) }} />}

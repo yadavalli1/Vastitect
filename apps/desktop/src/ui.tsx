@@ -182,3 +182,65 @@ export function SeverityIcon({ level, size = 15 }: { level: "error" | "warning" 
 
 /** A link target from workspace or imported data, limited to web and mail links: anything else (javascript:, file:, data:) becomes inert. */
 export const safeHref = (href: string) => (/^(https?:|mailto:)/i.test(href.trim()) ? href.trim() : undefined);
+
+/** Accessible drag-and-keyboard split-pane resize handle. */
+export function ResizeHandle({
+  orientation = "vertical",
+  label,
+  value,
+  min,
+  max,
+  reverse = false,
+  onChange,
+}: {
+  orientation?: "vertical" | "horizontal";
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  reverse?: boolean;
+  onChange(next: number): void;
+}) {
+  const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-orientation={orientation}
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      className={`resize-handle ${orientation}`}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const start = orientation === "vertical" ? e.clientX : e.clientY;
+        const orig = value;
+        const onMove = (ev: PointerEvent) => {
+          const cur = orientation === "vertical" ? ev.clientX : ev.clientY;
+          const delta = reverse ? start - cur : cur - start;
+          onChange(clamp(orig + delta));
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      }}
+      onKeyDown={(e) => {
+        const step = e.shiftKey ? 32 : 12;
+        if (orientation === "vertical" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          const dir = (e.key === "ArrowRight" ? 1 : -1) * (reverse ? -1 : 1);
+          onChange(clamp(value + dir * step));
+        } else if (orientation === "horizontal" && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault();
+          const dir = (e.key === "ArrowDown" ? 1 : -1) * (reverse ? -1 : 1);
+          onChange(clamp(value + dir * step));
+        }
+      }}
+    />
+  );
+}
+
