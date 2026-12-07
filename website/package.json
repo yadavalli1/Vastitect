@@ -1,0 +1,22 @@
+{
+  "name": "vastitecture-website",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Marketing site and documentation for Vastitecture, deployed to Cloudflare Workers static assets.",
+  "scripts": {
+    "sync-docs": "node scripts/sync-docs.mjs",
+    "dev": "node scripts/sync-docs.mjs && astro dev",
+    "build": "node scripts/sync-docs.mjs && astro build",
+    "preview": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.2",
+    "astro": "^7.4.14",
+    "sharp": "^0.34.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}
