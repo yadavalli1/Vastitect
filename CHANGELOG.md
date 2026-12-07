@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- **The desktop app quits again when its window is closed.** Since save-on-exit, closing the window
+  waited for a permission the app did not have, so the window and process stayed alive (reported on Linux).
+
 ## 0.5.0
 
 ### Strategy: ORBIT
