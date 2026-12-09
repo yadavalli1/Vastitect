@@ -52,12 +52,17 @@ export interface ElementTypeDef {
   nestable?: boolean;
   properties?: PropertyDef[];
   /** Alternative looks chosen by a property value, e.g. a database-kind container drawn as a cylinder. */
-  variants?: { property: string; values: Record<string, { shape?: ShapeKind; fill?: string; badge?: string }> }[];
+  variants?: { property: string; values: Record<string, { shape?: ShapeKind; fill?: string; badge?: string; icon?: string }> }[];
 }
 
 /** Apply property-driven variants to a type definition. */
-export function resolveLook(def: ElementTypeDef | undefined, properties: Record<string, unknown>): { shape: ShapeKind; fill?: string; badge?: string } {
-  let look = { shape: def?.shape ?? ("rect" as ShapeKind), fill: def?.fill, badge: def?.badge };
+export function resolveLook(def: ElementTypeDef | undefined, properties: Record<string, unknown>): { shape: ShapeKind; fill?: string; badge?: string; icon?: string } {
+  let look: { shape: ShapeKind; fill?: string; badge?: string; icon?: string } = {
+    shape: def?.shape ?? ("rect" as ShapeKind),
+    fill: def?.fill,
+    badge: def?.badge,
+    icon: def?.icon,
+  };
   for (const v of def?.variants ?? []) {
     const hit = v.values[String(properties[v.property] ?? "")];
     if (hit) look = { ...look, ...hit };

@@ -1,12 +1,12 @@
 import { Fragment, Suspense, lazy, useEffect, useState } from "react";
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceAround, AlignStartHorizontal, AlignStartVertical,
-  AlignVerticalSpaceAround, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Boxes, ChevronDown, ChevronRight, CircleAlert, CircleHelp, ClipboardPaste, CodeXml, Command, Download,
-  FileUp, Focus, History, ImageDown, Info, Maximize, Moon, Network, Presentation, Redo2, RefreshCw, Search, Shapes, Sparkles, Sun, TriangleAlert, Undo2, Upload, X, type LucideIcon,
+  AlignVerticalSpaceAround, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, CircleHelp, ClipboardPaste, CodeXml, Command, Download,
+  FileCode2, FileJson, FileSpreadsheet, FileText, FileUp, Focus, History, ImageDown, Info, Keyboard, Magnet, Map as MapIcon, Maximize, MessageSquare, Moon, Network, OctagonAlert, PanelLeft, PanelRight, Presentation, Redo2, RefreshCw, Search, Shapes, Sun, TriangleAlert, Undo2, Upload, X, type LucideIcon,
 } from "lucide-react";
 import { Button, EmptyState, IconButton, MOD, Menu, PageHeader, ResizeHandle, Tooltip, TooltipProvider } from "./ui";
 import type { Id } from "@vastitecture/core";
-import { app, closeViewTab, model, navBack, navForward, openViewTab, redo, registry, saveNow, select, set, setTheme, toast, undo, useApp, useModel, useRegistryVersion } from "./state";
+import { app, closeViewTab, model, navBack, navForward, openViewTab, redo, registry, saveNow, select, set, setTheme, toast, toggleInspector, toggleMinimap, toggleSidebar, toggleSnapGrid, undo, useApp, useModel, useRegistryVersion } from "./state";
 import { exportPng, exportSvg, registerLayouts, runLayout, alignSelection } from "./ops";
 import { handleShortcut } from "./commands";
 import { Canvas } from "./canvas/Canvas";
@@ -17,6 +17,8 @@ import { CommandPalette } from "./panels/CommandPalette";
 import { SearchDialog } from "./panels/Search";
 import { HistoryPanel } from "./panels/History";
 import { AboutDialog, CloseConfirmDialog, ConflictDialog, Modal, ReviewDialog, WorkspaceDialog } from "./panels/Dialogs";
+import { ShortcutsDialog } from "./panels/ShortcutsDialog";
+import { BrandMark } from "./BrandMark";
 import { pages } from "./pages/registry";
 import "./pages";
 import { PluginApproval } from "./pluginHostUi";
@@ -54,13 +56,20 @@ function loadLayout(): LayoutPrefs {
 function PasteImport({ onClose }: { onClose(): void }) {
   const [text, setText] = useState("");
   return (
-    <Modal title={t("Import from pasted text")} onClose={onClose}>
-      <p className="muted">{t("Paste Structurizr DSL, Mermaid, PlantUML, CML, YAML or JSON. The format is detected automatically.")}</p>
-      <textarea className="input" aria-label={t("Text to import")} style={{ minHeight: 260, fontFamily: "monospace" }} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
-      <div className="flex gap-2 mt-3">
-        <button className="btn primary" disabled={!text.trim()} onClick={() => (onClose(), void importInputs([{ name: "pasted.txt", text }]))}>{t("Import")}</button>
-        <button className="btn" onClick={onClose}>{t("Cancel")}</button>
-      </div>
+    <Modal
+      title={t("Import from pasted text")}
+      onClose={onClose}
+      description={t("Paste Structurizr DSL, Mermaid, PlantUML, CML, YAML or JSON. The format is detected automatically.")}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="primary" disabled={!text.trim()} onClick={() => (onClose(), void importInputs([{ name: "pasted.txt", text }]))}>
+            {t("Import")}
+          </Button>
+        </>
+      }
+    >
+      <textarea className="input" aria-label={t("Text to import")} style={{ minHeight: 260, fontFamily: "var(--mono)" }} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
     </Modal>
   );
 }
@@ -94,7 +103,7 @@ function Breadcrumbs({ viewId }: { viewId: Id }) {
       {crumbs.map((c) => (
         <span key={c.id} className="flex items-center gap-1">
           <button className="btn ghost sm" onClick={() => (openViewTab(c.id), select())}>{c.name}</button>
-          <ChevronRight size={14} className="faint" aria-hidden />
+          <ChevronRight size={14} strokeWidth={1.8} className="faint" aria-hidden />
         </span>
       ))}
       <strong style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingLeft: crumbs.length ? 2 : 0 }}>{view.name}</strong>
@@ -129,7 +138,7 @@ function ViewTabs() {
                 <span className="view-tab-title">{v.name}</span>
               </button>
               <button type="button" className="view-tab-close" aria-label={t("Close tab {name}", { name: v.name })} onClick={() => closeViewTab(id)}>
-                <X size={12} aria-hidden />
+                <X size={12} strokeWidth={1.8} aria-hidden />
               </button>
             </div>
           );
@@ -163,12 +172,26 @@ function ImportMenu() {
   );
 }
 
+function exporterIcon(id: string, label: string): LucideIcon {
+  const key = `${id} ${label}`.toLowerCase();
+  if (key.includes("pdf") || key.includes("markdown") || key.includes("html") || key.includes("report")) return FileText;
+  if (key.includes("csv") || key.includes("excel") || key.includes("xlsx") || key.includes("catalog")) return FileSpreadsheet;
+  if (key.includes("json")) return FileJson;
+  if (key.includes("dsl") || key.includes("mermaid") || key.includes("plantuml") || key.includes("structurizr")) return FileCode2;
+  return Download;
+}
+
 function ExportMenu() {
   useRegistryVersion();
   const v = useApp((s) => s.activeView);
   const onDiagram = useApp((s) => s.page === "diagram");
   const exporters = [...registry.exporters.values()];
-  const item = (x: (typeof exporters)[number]) => ({ label: x.label, disabled: x.scope === "view" && !(onDiagram && v), onSelect: () => void runExporter(x) });
+  const item = (x: (typeof exporters)[number]) => ({
+    label: x.label,
+    icon: exporterIcon(x.id, x.label),
+    disabled: x.scope === "view" && !(onDiagram && v),
+    onSelect: () => void runExporter(x),
+  });
   return (
     <Menu
       label={t("Export")}
@@ -176,7 +199,7 @@ function ExportMenu() {
       trigger={<Button variant="ghost" icon={Download} aria-label={t("Export")}>{t("Export")}</Button>}
       items={[
         { heading: t("This view") },
-        { label: t("SVG image"), icon: ImageDown, disabled: !(onDiagram && v), onSelect: () => v && void exportSvg(v) },
+        { label: t("SVG image"), icon: FileCode2, disabled: !(onDiagram && v), onSelect: () => v && void exportSvg(v) },
         { label: t("PNG image"), icon: ImageDown, disabled: !(onDiagram && v), onSelect: () => v && void exportPng(v) },
         ...exporters.filter((x) => x.scope === "view").map(item),
         "separator",
@@ -195,14 +218,14 @@ function TitleBar({ problemCount }: { problemCount: number }) {
   const where = s.fsLabel.startsWith("browser:") ? t("Kept inside the app") : s.fsLabel;
   return (
     <header className="titlebar chrome" role="toolbar" aria-label={t("Main toolbar")}>
-      <span className="brand" aria-hidden><span className="brand-mark"><Boxes size={14} strokeWidth={2.2} /></span></span>
+      <span className="brand" aria-hidden><BrandMark size={22} /></span>
       <Tooltip label={where}>
         <button type="button" className="btn ghost ws-switch" onClick={() => set({ newOpen: true })} aria-label={t("Workspace: {name}", { name })}>
           <span className="name"><strong>{name}</strong></span>
-          <ChevronDown size={14} className="faint" aria-hidden />
+          <ChevronDown size={14} strokeWidth={1.8} className="faint" aria-hidden />
         </button>
       </Tooltip>
-      <span className="flex items-center gap-1 faint" style={{ fontSize: 12, minWidth: 92 }}>
+      <span className="save-status">
         <span className={`save-dot ${s.saveState}`} aria-hidden />
         <span data-testid="save-state">{saveLabel}</span>
       </span>
@@ -212,13 +235,16 @@ function TitleBar({ problemCount }: { problemCount: number }) {
         <IconButton
           icon={History}
           label={t("Edit history")}
-          pressed={s.historyOpen && !s.chatOpen}
-          onClick={() => set({ historyOpen: !s.historyOpen, ...(s.historyOpen ? {} : { chatOpen: false, page: "diagram" }) })}
+          pressed={s.historyOpen && !s.chatOpen && s.inspectorOpen}
+          onClick={() => {
+            const next = !(s.historyOpen && s.inspectorOpen);
+            set({ historyOpen: next, ...(next ? { chatOpen: false, inspectorOpen: true, page: "diagram" } : {}) });
+          }}
         />
       </div>
       <span style={{ flex: 1 }} />
       <button type="button" className="searchbar" onClick={() => set({ searchOpen: true })} aria-label={t("Search")}>
-        <Search size={14} aria-hidden />
+        <Search size={14} strokeWidth={1.8} aria-hidden />
         <span>{t("Search the model…")}</span>
         <span className="kbd">{MOD}P</span>
       </button>
@@ -234,10 +260,13 @@ function TitleBar({ problemCount }: { problemCount: number }) {
         badge={problemCount ? <span className="count danger" style={{ position: "absolute", top: -3, right: -5, transform: "scale(.85)" }}>{problemCount}</span> : undefined}
       />
       <IconButton
-        icon={Sparkles}
+        icon={MessageSquare}
         label={t("Assistant chat")}
-        pressed={s.chatOpen}
-        onClick={() => set({ chatOpen: !s.chatOpen, ...(s.chatOpen ? {} : { historyOpen: false }) })}
+        pressed={s.chatOpen && s.inspectorOpen}
+        onClick={() => {
+          const next = !(s.chatOpen && s.inspectorOpen);
+          set({ chatOpen: next, ...(next ? { historyOpen: false, inspectorOpen: true } : {}) });
+        }}
       />
       <IconButton icon={s.theme === "dark" ? Sun : Moon} label={t("Toggle theme")} onClick={() => setTheme(s.theme === "dark" ? "light" : "dark")} />
       <Menu
@@ -247,6 +276,7 @@ function TitleBar({ problemCount }: { problemCount: number }) {
         items={[
           { label: t("Command palette"), icon: Command, shortcut: `${MOD}K`, onSelect: () => set({ commandOpen: true }) },
           { label: t("Search"), icon: Search, shortcut: `${MOD}P`, onSelect: () => set({ searchOpen: true }) },
+          { label: t("Keyboard shortcuts"), icon: Keyboard, shortcut: "?", onSelect: () => set({ shortcutsOpen: true }) },
           "separator",
           { label: t("About Vastitecture"), icon: Info, onSelect: () => window.dispatchEvent(new CustomEvent("vastitecture:about")) },
         ]}
@@ -274,7 +304,7 @@ function DiagramBar({ viewId }: { viewId: Id }) {
         trigger={<Button variant="ghost" size="sm" icon={AlignStartVertical} aria-label={t("Align")}>{t("Align")}</Button>}
         items={ALIGN.flatMap(([id, label, icon], i) => [...(i === 6 ? ["separator" as const] : []), { label: t(label), icon, onSelect: () => alignSelection(id as never) }])}
       />
-      <IconButton size="sm" icon={Maximize} label={t("Fit")} shortcut="1" onClick={() => window.dispatchEvent(new CustomEvent("vastitecture:fit"))} />
+      <IconButton size="sm" icon={Maximize} label={t("Fit")} shortcut={`${MOD}0`} onClick={() => window.dispatchEvent(new CustomEvent("vastitecture:fit"))} />
       <span className="toolbar-sep" />
       <IconButton size="sm" icon={ArrowUpRight} label={t("Used by")} pressed={s.impact === "usedBy"} onClick={() => set({ impact: s.impact === "usedBy" ? null : "usedBy" })} />
       <IconButton size="sm" icon={ArrowDownRight} label={t("Depends on")} pressed={s.impact === "dependsOn"} onClick={() => set({ impact: s.impact === "dependsOn" ? null : "dependsOn" })} />
@@ -284,6 +314,87 @@ function DiagramBar({ viewId }: { viewId: Id }) {
       <IconButton size="sm" icon={Presentation} label={t("Present")} onClick={() => set({ presenting: true })} />
       {extensions.toolbar.map((T, i) => <T key={i} />)}
     </div>
+  );
+}
+
+function StatusBar() {
+  const s = useApp();
+  const ws = useModel((w) => w);
+  const elemCount = Object.keys(ws.elements).length;
+  const relCount = Object.keys(ws.relationships).length;
+  const view = s.activeView ? ws.views[s.activeView] : undefined;
+  const selectedCount = s.selection.elements.length + s.selection.relationships.length;
+
+  return (
+    <footer className="status-bar chrome" data-testid="status-bar">
+      <IconButton
+        size="sm"
+        className="status-btn"
+        icon={PanelLeft}
+        label={t("Toggle sidebar")}
+        shortcut={`${MOD}\\`}
+        pressed={s.sidebarOpen}
+        tooltipSide="top"
+        onClick={() => toggleSidebar()}
+      />
+      <span className="status-sep" />
+      {view && (
+        <span className="faint" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {registry.packs.get(view.notation)?.name ?? view.notation}
+        </span>
+      )}
+      {view && <span className="status-sep" />}
+      <span>{t("{elements} elements · {relationships} relationships", { elements: elemCount, relationships: relCount })}</span>
+      {selectedCount > 0 && <span className="badge accent">{t("{count} selected", { count: selectedCount })}</span>}
+      <span style={{ flex: 1 }} />
+      <IconButton
+        size="sm"
+        className="status-btn"
+        icon={Magnet}
+        label={t("Toggle snap grid")}
+        pressed={s.snapGrid}
+        tooltipSide="top"
+        onClick={() => toggleSnapGrid()}
+      />
+      <IconButton
+        size="sm"
+        className="status-btn"
+        icon={MapIcon}
+        label={t("Toggle minimap")}
+        pressed={s.showMinimap}
+        tooltipSide="top"
+        onClick={() => toggleMinimap()}
+      />
+      <span className="status-sep" />
+      <Menu
+        label={t("Zoom")}
+        align="end"
+        trigger={
+          <button type="button" className="btn ghost sm status-btn" data-testid="zoom-menu" aria-label={t("Zoom level")}>
+            <span>{`${Math.round(s.zoom * 100)}%`}</span>
+            <ChevronDown size={12} strokeWidth={1.8} aria-hidden />
+          </button>
+        }
+        items={[
+          ...[0.5, 0.75, 1, 1.5].map((z) => ({
+            label: `${Math.round(z * 100)}%`,
+            onSelect: () => window.dispatchEvent(new CustomEvent("vastitecture:zoom", { detail: z })),
+          })),
+          "separator",
+          { label: t("Zoom to fit"), icon: Maximize, shortcut: `${MOD}0`, onSelect: () => window.dispatchEvent(new CustomEvent("vastitecture:fit")) },
+        ]}
+      />
+      <IconButton
+        size="sm"
+        className="status-btn"
+        icon={PanelRight}
+        label={t("Toggle inspector")}
+        shortcut={`${MOD}⇧\\`}
+        pressed={s.inspectorOpen}
+        tooltipSide="top"
+        onClick={() => toggleInspector()}
+      />
+    </footer>
   );
 }
 
@@ -371,7 +482,7 @@ export function App() {
           }).then((text) =>
             navigator.clipboard
               .writeText(text)
-              .then(() => toast(t("Copied diagnostics")))
+              .then(() => toast(t("Copied diagnostics"), "ok"))
               .catch(() => {}),
           );
         }
@@ -395,8 +506,11 @@ export function App() {
     );
   if (s.phase === "loading")
     return (
-      <div className="h-full" style={{ display: "grid", placeItems: "center" }}>
-        <span className="brand-mark" style={{ width: 40, height: 40, borderRadius: 10 }} aria-label={t("Loading…")}><Boxes size={22} strokeWidth={2} /></span>
+      <div className="splash" role="status" aria-label={t("Loading…")}>
+        <div className="splash-inner">
+          <BrandMark size={44} />
+          <span>{t("Loading workspace…")}</span>
+        </div>
       </div>
     );
 
@@ -434,16 +548,20 @@ export function App() {
             </main>
           ) : (
             <>
-              <Sidebar width={layout.sidebar} />
-              {!s.presenting && (
-                <ResizeHandle
-                  orientation="vertical"
-                  label={t("Resize sidebar")}
-                  value={layout.sidebar}
-                  min={180}
-                  max={460}
-                  onChange={(sidebar) => updateLayout({ sidebar })}
-                />
+              {s.sidebarOpen && (
+                <>
+                  <Sidebar width={layout.sidebar} />
+                  {!s.presenting && (
+                    <ResizeHandle
+                      orientation="vertical"
+                      label={t("Resize sidebar")}
+                      value={layout.sidebar}
+                      min={180}
+                      max={460}
+                      onChange={(sidebar) => updateLayout({ sidebar })}
+                    />
+                  )}
+                </>
               )}
               <main className="flex flex-col flex-1" style={{ minWidth: 0 }}>
                 {!s.presenting && <ViewTabs />}
@@ -490,7 +608,7 @@ export function App() {
                   </>
                 )}
               </main>
-              {!s.presenting && (
+              {s.inspectorOpen && !s.presenting && (
                 <>
                   <ResizeHandle
                     orientation="vertical"
@@ -517,9 +635,11 @@ export function App() {
             </>
           )}
         </div>
+        {!page && !s.presenting && <StatusBar />}
         {s.presenting && <Button icon={X} style={{ position: "fixed", top: 12, right: 12, zIndex: 30 }} onClick={() => set({ presenting: false })}>{t("Exit presentation")}</Button>}
         {s.commandOpen && <CommandPalette />}
         {s.searchOpen && <SearchDialog />}
+        {s.shortcutsOpen && <ShortcutsDialog onClose={() => set({ shortcutsOpen: false })} />}
         {s.newOpen && <WorkspaceDialog />}
         {s.review && <ReviewDialog />}
         {pasting && <PasteImport onClose={() => setPasting(false)} />}
@@ -531,7 +651,7 @@ export function App() {
           <div className="banner-stack">
             {s.saveState === "error" && (
               <div className="callout danger" role="alert" data-testid="save-error-banner">
-                <TriangleAlert size={16} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
+                <TriangleAlert size={16} strokeWidth={1.8} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
                 <div style={{ flex: 1 }}>
                   <strong>{t("Could not save workspace")}</strong>
                   {s.saveError && <div className="muted" style={{ margin: "2px 0 8px" }}>{s.saveError}</div>}
@@ -541,7 +661,7 @@ export function App() {
             )}
             {s.conflicts.length > 0 && s.conflictsDeferred && (
               <div className="callout" role="status" data-testid="deferred-conflict-banner">
-                <TriangleAlert size={16} style={{ color: "var(--warn)", flex: "none", marginTop: 1 }} aria-hidden />
+                <TriangleAlert size={16} strokeWidth={1.8} className="sev-warning" style={{ flex: "none", marginTop: 1 }} aria-hidden />
                 <div style={{ flex: 1 }}>
                   <strong>{t("{count} unresolved file conflict(s)", { count: s.conflicts.length })}</strong>
                   <div className="muted" style={{ margin: "2px 0 8px" }}>{t("Files changed on disk while you had edits.")}</div>
@@ -551,7 +671,7 @@ export function App() {
             )}
             {!!s.loadIssues.length && (
               <div className="callout danger" role="alert">
-                <TriangleAlert size={16} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
+                <TriangleAlert size={16} strokeWidth={1.8} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
                 <div>
                   <strong>{t("{count} file(s) could not be read", { count: s.loadIssues.length })}</strong>
                   <div className="muted" style={{ margin: "2px 0 8px" }}>{t("They are left untouched on disk until they can be read again.")}</div>
@@ -562,7 +682,18 @@ export function App() {
             )}
           </div>
         )}
-        {s.toast && <div role="status" className="toast">{s.toast}</div>}
+        {s.toast && (
+          <div role="status" className={`toast${s.toast.tone ? ` ${s.toast.tone}` : ""}`}>
+            {s.toast.tone === "ok" && <CheckCircle2 size={15} strokeWidth={2} className="sev-ok" style={{ flex: "none" }} aria-hidden />}
+            {s.toast.tone === "warn" && <TriangleAlert size={15} strokeWidth={2} className="sev-warning" style={{ flex: "none" }} aria-hidden />}
+            {s.toast.tone === "danger" && <OctagonAlert size={15} strokeWidth={2} className="sev-error" style={{ flex: "none" }} aria-hidden />}
+            {(!s.toast.tone || s.toast.tone === "info") && <Info size={15} strokeWidth={2} style={{ opacity: 0.85, flex: "none" }} aria-hidden />}
+            <span>{s.toast.message}</span>
+            <button type="button" className="toast-close" aria-label={t("Dismiss")} onClick={() => set({ toast: undefined })}>
+              <X size={13} strokeWidth={1.8} aria-hidden />
+            </button>
+          </div>
+        )}
       </div>
     </TooltipProvider>
   );

@@ -68,6 +68,7 @@ export interface MenuItem {
   icon?: LucideIcon;
   shortcut?: string;
   disabled?: boolean;
+  danger?: boolean;
   onSelect?: () => void;
   /** Nested items open as a submenu. */
   items?: MenuEntry[];
@@ -97,7 +98,7 @@ function Entries({ items }: { items: MenuEntry[] }) {
             </Dropdown.Sub>
           );
         return (
-          <Dropdown.Item key={i} className="menu-item" disabled={it.disabled} onSelect={it.onSelect}>
+          <Dropdown.Item key={i} className={it.danger ? "menu-item danger" : "menu-item"} disabled={it.disabled} onSelect={it.onSelect}>
             {Icon && <Icon size={15} strokeWidth={1.8} aria-hidden />}
             {it.label}
             {it.shortcut && <span className="shortcut">{it.shortcut}</span>}
@@ -127,7 +128,7 @@ export function PageHeader({ title, description, actions, icon: Icon }: { title:
   return (
     <header className="page-header">
       {Icon && (
-        <span className="brand-mark" style={{ width: 32, height: 32, borderRadius: 8, background: "var(--accent-soft)", color: "var(--accent-soft-text)" }} aria-hidden>
+        <span className="page-icon" aria-hidden>
           <Icon size={17} strokeWidth={1.8} />
         </span>
       )}

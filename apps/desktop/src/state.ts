@@ -41,6 +41,21 @@ export interface Viewport {
   zoom: number;
 }
 
+export type ThemePref = "light" | "dark" | "system";
+export type ToastTone = "info" | "ok" | "warn" | "danger";
+export interface ToastNotice {
+  message: string;
+  tone?: ToastTone;
+}
+
+const darkMedia = typeof matchMedia !== "undefined" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
+const resolveTheme = (pref: ThemePref): "light" | "dark" => (pref === "system" ? (darkMedia?.matches ? "dark" : "light") : pref);
+function readThemePref(): ThemePref {
+  const raw = localStorage.getItem("vastitecture/theme");
+  return raw === "light" || raw === "dark" || raw === "system" ? raw : "system";
+}
+const initialThemePref = readThemePref();
+
 interface AppState {
   phase: "loading" | "ready" | "error";
   bootError?: string;
@@ -53,6 +68,13 @@ interface AppState {
   viewports: Record<Id, Viewport>;
   selection: { elements: Id[]; relationships: Id[] };
   theme: "light" | "dark";
+  themePref: ThemePref;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  showMinimap: boolean;
+  snapGrid: boolean;
+  zoom: number;
+  shortcutsOpen: boolean;
   codeOpen: boolean;
   problemsOpen: boolean;
   chatOpen: boolean;
@@ -72,7 +94,7 @@ interface AppState {
   conflicts: ExternalChange["conflicts"];
   conflictsDeferred?: boolean;
   loadIssues: { path: string; message: string }[];
-  toast?: string;
+  toast?: ToastNotice;
   devMode: boolean;
   /** Which view each drilled-into view was opened from, for breadcrumbs. */
   cameFrom: Record<Id, Id>;
@@ -92,7 +114,14 @@ export const useApp = create<AppState>(() => ({
   navIndex: -1,
   viewports: {},
   selection: { elements: [], relationships: [] },
-  theme: (localStorage.getItem("vastitecture/theme") as "light" | "dark") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
+  theme: resolveTheme(initialThemePref),
+  themePref: initialThemePref,
+  sidebarOpen: localStorage.getItem("vastitecture/sidebar") !== "0",
+  inspectorOpen: localStorage.getItem("vastitecture/inspector") !== "0",
+  showMinimap: localStorage.getItem("vastitecture/minimap") !== "0",
+  snapGrid: localStorage.getItem("vastitecture/snap") !== "0",
+  zoom: 1,
+  shortcutsOpen: false,
   codeOpen: false,
   problemsOpen: false,
   chatOpen: false,
@@ -133,10 +162,34 @@ export function useRegistryVersion() {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-export function toast(message: string) {
-  set({ toast: message });
+export function toast(message: string, tone: ToastTone = "info") {
+  set({ toast: { message, tone } });
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => set({ toast: undefined }), 4000);
+}
+
+export function toggleSidebar(open?: boolean) {
+  const next = open ?? !app.getState().sidebarOpen;
+  localStorage.setItem("vastitecture/sidebar", next ? "1" : "0");
+  set({ sidebarOpen: next });
+}
+
+export function toggleInspector(open?: boolean) {
+  const next = open ?? !app.getState().inspectorOpen;
+  localStorage.setItem("vastitecture/inspector", next ? "1" : "0");
+  set({ inspectorOpen: next });
+}
+
+export function toggleMinimap(show?: boolean) {
+  const next = show ?? !app.getState().showMinimap;
+  localStorage.setItem("vastitecture/minimap", next ? "1" : "0");
+  set({ showMinimap: next });
+}
+
+export function toggleSnapGrid(snap?: boolean) {
+  const next = snap ?? !app.getState().snapGrid;
+  localStorage.setItem("vastitecture/snap", next ? "1" : "0");
+  set({ snapGrid: next });
 }
 
 /** Open a view in the diagram page, tracking tabs and Back/Forward history. */
@@ -153,7 +206,8 @@ export function openViewTab(id: Id, opts?: { from?: Id; replaceHistory?: boolean
     navIndex = navHistory.length - 1;
   }
   const cameFrom = opts?.from ? { ...s.cameFrom, [id]: opts.from } : s.cameFrom;
-  set({ activeView: id, page: "diagram", openTabs, navHistory, navIndex, cameFrom });
+  const zoom = s.viewports[id]?.zoom ?? 1;
+  set({ activeView: id, page: "diagram", openTabs, navHistory, navIndex, cameFrom, zoom });
 }
 
 export function closeViewTab(id: Id) {
@@ -166,7 +220,7 @@ export function closeViewTab(id: Id) {
     activeView = openTabs[idx] ?? openTabs[idx - 1] ?? Object.keys(model.state.views).find((v) => v !== id);
     if (activeView && !openTabs.includes(activeView)) openTabs.push(activeView);
   }
-  set({ openTabs, activeView });
+  set({ openTabs, activeView, ...(activeView ? { zoom: s.viewports[activeView]?.zoom ?? 1 } : {}) });
 }
 
 export function navBack() {
@@ -175,7 +229,7 @@ export function navBack() {
     const id = s.navHistory[i];
     if (model.state.views[id]) {
       const openTabs = s.openTabs.includes(id) ? s.openTabs : [...s.openTabs, id];
-      set({ activeView: id, page: "diagram", navIndex: i, openTabs });
+      set({ activeView: id, page: "diagram", navIndex: i, openTabs, zoom: s.viewports[id]?.zoom ?? 1 });
       select();
       return;
     }
@@ -188,7 +242,7 @@ export function navForward() {
     const id = s.navHistory[i];
     if (model.state.views[id]) {
       const openTabs = s.openTabs.includes(id) ? s.openTabs : [...s.openTabs, id];
-      set({ activeView: id, page: "diagram", navIndex: i, openTabs });
+      set({ activeView: id, page: "diagram", navIndex: i, openTabs, zoom: s.viewports[id]?.zoom ?? 1 });
       select();
       return;
     }
@@ -196,10 +250,15 @@ export function navForward() {
 }
 
 export function saveViewport(viewId: Id, viewport: Viewport) {
-  const cur = app.getState().viewports;
+  const s = app.getState();
+  const cur = s.viewports;
   const prev = cur[viewId];
-  if (prev && Math.abs(prev.x - viewport.x) < 1 && Math.abs(prev.y - viewport.y) < 1 && Math.abs(prev.zoom - viewport.zoom) < 0.001) return;
-  set({ viewports: { ...cur, [viewId]: viewport } });
+  const sameVp = prev && Math.abs(prev.x - viewport.x) < 1 && Math.abs(prev.y - viewport.y) < 1 && Math.abs(prev.zoom - viewport.zoom) < 0.001;
+  if (sameVp && (s.activeView !== viewId || Math.abs(s.zoom - viewport.zoom) < 0.001)) return;
+  set({
+    viewports: { ...cur, [viewId]: viewport },
+    ...(s.activeView === viewId ? { zoom: viewport.zoom } : {}),
+  });
 }
 
 /** All model edits go through here so undo can restore which view was showing. */
@@ -269,7 +328,7 @@ export function saveNow(): Promise<boolean> {
         recordDiagnostic("error", `Save failed: ${msg}`);
         if (session === workspaceSession && p === persister) {
           set({ saveState: "error", saveError: msg });
-          toast(t("Could not save: {error}", { error: msg }));
+          toast(t("Could not save: {error}", { error: msg }), "danger");
         }
         return false;
       }
@@ -297,7 +356,7 @@ async function onExternalChange() {
     if (!change || session !== workspaceSession || p !== persister) return;
     model.dispatch({ type: "replace", workspace: change.workspace }, { silent: true });
     set({ conflicts: change.conflicts, conflictsDeferred: false, loadIssues: change.issues });
-    if (!change.conflicts.length) toast(t("Reloaded changes from disk"));
+    if (!change.conflicts.length) toast(t("Reloaded changes from disk"), "info");
     const s = app.getState();
     const validTabs = s.openTabs.filter((id) => model.state.views[id]);
     const v = s.activeView;
@@ -326,7 +385,7 @@ export async function tidyWorkspaceFiles() {
   if (!persister) return;
   await saving;
   const { moved } = await persister.tidyPaths(model.state);
-  toast(moved.length ? t("Tidied {count} file name(s)", { count: moved.length }) : t("All file names are already tidy"));
+  toast(moved.length ? t("Tidied {count} file name(s)", { count: moved.length }) : t("All file names are already tidy"), "ok");
 }
 
 export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
@@ -374,6 +433,7 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
     navHistory: firstView ? [firstView] : [],
     navIndex: firstView ? 0 : -1,
     viewports: {},
+    zoom: 1,
     selection: { elements: [], relationships: [] },
     page: "diagram",
     saveState: "saved",
@@ -415,8 +475,19 @@ function flushOnExit() {
   }
 }
 
+let themeMediaBound = false;
+
 export async function boot() {
   flushOnExit();
+  if (!themeMediaBound) {
+    themeMediaBound = true;
+    darkMedia?.addEventListener?.("change", () => {
+      if (app.getState().themePref !== "system") return;
+      const effective = resolveTheme("system");
+      document.documentElement.dataset.theme = effective;
+      set({ theme: effective });
+    });
+  }
   await activateBuiltins();
   await (await import("./hostExporters")).activateHostExporters();
   document.documentElement.dataset.theme = app.getState().theme;
@@ -440,7 +511,7 @@ export async function boot() {
       return;
     } catch (e) {
       console.error(e);
-      setTimeout(() => toast(t("Could not reopen {path}: {error}", { path: initialFolder, error: explainFsError(e) })), 500);
+      setTimeout(() => toast(t("Could not reopen {path}: {error}", { path: initialFolder, error: explainFsError(e) }), "warn"), 500);
     }
   }
   const name = last && !last.startsWith("folder:") ? last : "sample";
@@ -452,10 +523,11 @@ export async function boot() {
   initDevMode();
 }
 
-export function setTheme(theme: "light" | "dark") {
-  localStorage.setItem("vastitecture/theme", theme);
+export function setTheme(pref: ThemePref) {
+  localStorage.setItem("vastitecture/theme", pref);
+  const theme = resolveTheme(pref);
   document.documentElement.dataset.theme = theme;
-  set({ theme });
+  set({ themePref: pref, theme });
 }
 
 export function select(elements: Id[] = [], relationships: Id[] = []) {

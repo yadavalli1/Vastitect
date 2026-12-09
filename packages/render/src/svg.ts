@@ -1,5 +1,5 @@
 import { impliedRelationships, presentationType, resolveLook, type Registry, type View, type ViewNode, type Workspace } from "@vastitecture/core";
-import { dashArray, edgePoints, markerGeom, midPoint, parallelEdgeGroups, parallelWaypoint, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
+import { contrastInk, dashArray, edgePoints, markerGeom, midPoint, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -84,7 +84,7 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     const g = shapeGeom(look.shape, r.w, r.h);
     // The fill comes from workspace or imported view styles: only a plain colour reaches the attribute.
     const fill = safeColor(n.style?.fill ?? look.fill ?? theme.fill, theme.fill);
-    const dark = look.fill || n.style?.fill ? "#0f172a" : theme.text;
+    const dark = look.fill || n.style?.fill ? contrastInk(fill, theme.text) : theme.text;
     body.push(`<g transform="translate(${r.x} ${r.y})" role="img" aria-label="${esc(`${def?.name ?? el.type}: ${el.name}`)}">`);
     for (const p of g.parts) {
       if (p.role === "body") body.push(`<path d="${p.d}" fill="${g.dashed ? "none" : fill}" stroke="${theme.stroke}" stroke-width="1.5"${g.dashed ? ' stroke-dasharray="6 4"' : ""}/>`);
@@ -101,6 +101,12 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     const textFill = g.dashed ? theme.text : dark;
     lines.forEach((line, i) => body.push(`<text x="${x}" y="${y0 + i * 16}" text-anchor="${anchor}" font-size="13" font-weight="600" fill="${textFill}">${esc(line)}</text>`));
     if (badge) body.push(`<text x="${x}" y="${y0 + lines.length * 16}" text-anchor="${anchor}" font-size="10" fill="${textFill}" fill-opacity="0.75">${esc(badge)}</text>`);
+    const iconD = parseIconPath(look.icon);
+    if (iconD && r.w >= 44 && r.h >= 28) {
+      const ix = look.shape === "node3d" ? Math.max(6, Math.round(r.w - 28)) : look.shape === "diamond" || look.shape === "ellipse" ? Math.round(r.w / 2 - 7) : Math.max(6, Math.round(r.w - 20));
+      const iy = look.shape === "note" || look.shape === "cylinder" ? 16 : look.shape === "folder" ? Math.round(Math.min(14, r.h / 4)) + 4 : 6;
+      body.push(`<g transform="translate(${ix} ${iy})"><path d="${iconD}" fill="none" stroke="${textFill}" stroke-opacity="0.72" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></g>`);
+    }
     body.push("</g>");
   }
 

@@ -45,11 +45,11 @@ export function AssistantPage() {
         icon={Sparkles}
         title={t("Assistant")}
         description={t("Draft models from text, explain and review views, and translate between notations. Every change is shown for review first.")}
-        actions={<button className="btn" title={t("Ask questions about the model, ask for changes in plain words, or draft a decision record about the selection.")} onClick={() => set({ page: "diagram", chatOpen: true })}><MessageSquare size={14} aria-hidden /> {t("Open the chat beside the canvas")}</button>}
+        actions={<button className="btn" title={t("Ask questions about the model, ask for changes in plain words, or draft a decision record about the selection.")} onClick={() => set({ page: "diagram", chatOpen: true, inspectorOpen: true })}><MessageSquare size={14} strokeWidth={1.8} aria-hidden /> {t("Open the chat beside the canvas")}</button>}
       />
       {!ai.enabled && (
         <div className="callout" style={{ alignItems: "center" }}>
-          <Info size={16} className="muted" style={{ flex: "none" }} aria-hidden />
+          <Info size={16} strokeWidth={1.8} className="muted" style={{ flex: "none" }} aria-hidden />
           <div style={{ flex: 1 }}>
             <strong>{t("The AI assistant is off.")}</strong> <span className="muted">{t("Translating a view into another notation below works without it.")}</span>
           </div>
@@ -91,7 +91,7 @@ export function AssistantPage() {
         </div>
       </section>
       {error && <p role="alert" className="sev-error">{error}</p>}
-      {answer && <article className="panel adr-body" data-testid="assistant-answer" style={{ border: "1px solid var(--border)", borderRadius: 6, padding: 12, marginTop: 12 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(answer) }} />}
+      {answer && <article className="card card-pad adr-body" data-testid="assistant-answer" style={{ marginTop: 12 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(answer) }} />}
       <p className="muted" style={{ fontSize: 12, marginTop: 16 }}>{t("Endpoint: {url} · model {model}", { url: ai.baseUrl, model: ai.model })}</p>
     </div>
   );

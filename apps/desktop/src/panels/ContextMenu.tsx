@@ -70,8 +70,8 @@ export function ContextMenu({ x, y, items, label, onClose }: { x: number; y: num
             role="menuitem"
             disabled={it.disabled}
             data-highlighted={myAction === focusIdx ? "" : undefined}
-            className="menu-item"
-            style={{ width: "100%", border: 0, background: "transparent", textAlign: "left" }}
+            className={it.danger ? "menu-item danger" : "menu-item"}
+            style={{ width: "100%", border: 0, textAlign: "left" }}
             onMouseEnter={() => myAction >= 0 && setFocusIdx(myAction)}
             onClick={() => {
               onClose();

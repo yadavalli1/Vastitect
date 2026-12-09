@@ -18,7 +18,7 @@ export const pack: NotationPack = {
     g("Rounded Box", "rounded"),
     g("Group", "group", { container: true, size: [320, 220] }),
     g("Note", "note", { fill: "#fde68a" }),
-    g("Image", "rect", { icon: "🖼", properties: [{ key: "href", label: "Image URL", type: "string" }] }),
+    g("Image", "rect", { icon: "path:M2 2.5H12V11.5H2ZM2.5 9.5L5.5 6.5L8 9L9.5 7.5L11.5 9.5M4.4 5.2A0.7 0.7 0 1 0 5.8 5.2A0.7 0.7 0 1 0 4.4 5.2", properties: [{ key: "href", label: "Image URL", type: "string" }] }),
     g("Start End", "pill", { category: "Flowchart", name: "Start / End" }),
     g("Process", "rect", { category: "Flowchart" }),
     g("Decision", "diamond", { category: "Flowchart", size: [130, 90] }),

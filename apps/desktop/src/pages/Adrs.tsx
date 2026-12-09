@@ -61,7 +61,7 @@ export function AdrsPage() {
             {cur.elements.filter((id) => elements[id]).map((id) => (
               <span key={id} className="badge accent" style={{ paddingRight: 2 }}>
                 <button className="btn ghost sm" style={{ padding: "0 2px", height: 18, color: "inherit" }} onClick={() => (select([id]), set({ page: "diagram" }))}>{elements[id].name}</button>
-                <button className="btn ghost icon sm" style={{ width: 18, height: 18, color: "inherit" }} aria-label={t("Unlink {name}", { name: elements[id].name })} onClick={() => put({ ...cur, elements: cur.elements.filter((x) => x !== id) })}><X size={12} aria-hidden /></button>
+                <button className="btn ghost icon sm" style={{ width: 18, height: 18, color: "inherit" }} aria-label={t("Unlink {name}", { name: elements[id].name })} onClick={() => put({ ...cur, elements: cur.elements.filter((x) => x !== id) })}><X size={12} strokeWidth={1.8} aria-hidden /></button>
               </span>
             ))}
             <select className="input" style={{ width: "auto", minHeight: 22, height: 22, fontSize: 12, padding: "0 24px 0 8px" }} aria-label={t("Link an element")} value="" onChange={(e) => e.target.value && put({ ...cur, elements: [...cur.elements, e.target.value] })}>
@@ -82,7 +82,7 @@ export function AdrsPage() {
           ) : (
             <Field id="adr-body" label={t("Markdown")} multiline value={cur.body} onCommit={(body) => put({ ...cur, body })} />
           )}
-          <button className="btn mt-3" style={{ color: "var(--danger)" }} onClick={() => (dispatch({ type: "removeAdr", id: cur.id }, t("Delete decision")), set({ openAdr: undefined }))}>{t("Delete decision")}</button>
+          <button className="btn danger mt-3" onClick={() => (dispatch({ type: "removeAdr", id: cur.id }, t("Delete decision")), set({ openAdr: undefined }))}>{t("Delete decision")}</button>
         </div>
       )}
     </div>

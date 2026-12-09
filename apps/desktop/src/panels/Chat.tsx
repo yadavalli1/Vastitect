@@ -87,8 +87,8 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
   return (
     <aside className="panel border-l flex flex-col" style={{ width, minWidth: 240, flex: "none" }} aria-label={t("Assistant chat")} data-testid="chat">
       <div className="h flex items-center">
-        <span className="flex items-center gap-2" style={{ flex: 1 }}><Sparkles size={13} aria-hidden /> {t("Assistant chat")}</span>
-        {!!log.length && <button className="btn ghost" onClick={() => setLog([])}>{t("Clear")}</button>}
+        <span className="flex items-center gap-2" style={{ flex: 1 }}><Sparkles size={13} strokeWidth={1.8} aria-hidden /> {t("Assistant chat")}</span>
+        {!!log.length && <button className="btn ghost sm" onClick={() => setLog([])}>{t("Clear")}</button>}
         <IconButton size="sm" icon={X} label={t("Close")} onClick={() => set({ chatOpen: false })} />
       </div>
       {!ai.enabled ? (
@@ -104,14 +104,14 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
               <div className="muted" style={{ fontSize: 12 }}>
                 <p>{t("Ask about the model or ask for a change. Every change is shown for review before anything is applied.")}</p>
                 {[t("Which systems depend on something being retired?"), t("Who owns the containers in this view?"), t("Add a cache in front of the database"), t("What looks risky in this view?")].map((q) => (
-                  <button key={q} className="btn ghost" style={{ display: "block", textAlign: "left", marginBottom: 4 }} onClick={() => void send(q)}>{q}</button>
+                  <button key={q} className="btn ghost chat-prompt" style={{ display: "flex", width: "100%", marginBottom: 4 }} onClick={() => void send(q)}>{q}</button>
                 ))}
               </div>
             )}
             {log.map((e, i) => (
-              <div key={i} data-testid={`chat-${e.role}`} style={{ margin: "6px 0", padding: "6px 8px", borderRadius: 6, background: e.role === "user" ? "var(--node-fill)" : "transparent", border: e.role === "assistant" ? "1px solid var(--border)" : undefined }}>
+              <div key={i} data-testid={`chat-${e.role}`} style={{ margin: "6px 0", padding: "8px 10px", borderRadius: "var(--radius)", background: e.role === "user" ? "var(--panel-2)" : "var(--panel)", border: "1px solid var(--border)" }}>
                 {e.role === "assistant" ? <div className={e.error ? "sev-error" : "adr-body"} style={{ fontSize: 13 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(e.content) }} /> : <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{e.content}</div>}
-                {e.patch && <button className="btn" style={{ marginTop: 4 }} onClick={() => review(t("Assistant: proposed changes"), e.patch!)}>{t("Review changes")}</button>}
+                {e.patch && <button className="btn sm" style={{ marginTop: 6 }} onClick={() => review(t("Assistant: proposed changes"), e.patch!)}>{t("Review changes")}</button>}
               </div>
             ))}
             {busy && (

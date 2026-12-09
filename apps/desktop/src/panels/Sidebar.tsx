@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { searchElements } from "@vastitecture/core";
+import { shapeGeom } from "@vastitecture/render";
 import { closeViewTab, dispatch, openViewTab, registry, select, useApp, useModel, useRegistryVersion } from "../state";
 import { createElementInView, createView, duplicateView, placeElement, sizeOf } from "../ops";
 import { DND_ELEMENT, DND_TYPE } from "../canvas/Canvas";
 import { focusCanvas } from "../canvas/nodes";
 import { t } from "../i18n";
-import { Copy, FolderOpen, GripVertical, LayoutTemplate, Plus, Search, Trash2 } from "lucide-react";
+import { Copy, FolderOpen, GripVertical, LayoutTemplate, Plus, Search, Trash2, X } from "lucide-react";
 import { IconButton } from "../ui";
 import { ContextMenu } from "./ContextMenu";
 
@@ -54,6 +55,7 @@ export function Sidebar({ width = 264 }: { width?: number }) {
   const selectedEls = useApp((s) => s.selection.elements);
   const [adding, setAdding] = useState(false);
   const [q, setQ] = useState("");
+  const [pq, setPq] = useState("");
   const [tab, setTab] = useState<"palette" | "model">("palette");
   const [viewMenu, setViewMenu] = useState<{ x: number; y: number; viewId: string; name: string } | null>(null);
   const view = activeView ? views[activeView] : undefined;
@@ -65,7 +67,11 @@ export function Sidebar({ width = 264 }: { width?: number }) {
   }, [views]);
 
   const palette = view ? registry.paletteFor(view.notation, view.viewpoint) : [];
-  const categories = [...new Set(palette.map((p) => p.category ?? ""))];
+  const filteredPalette = useMemo(() => {
+    const needle = pq.trim().toLowerCase();
+    return needle ? palette.filter((p) => p.name.toLowerCase().includes(needle) || (p.category ?? "").toLowerCase().includes(needle)) : palette;
+  }, [palette, pq]);
+  const categories = [...new Set(filteredPalette.map((p) => p.category ?? ""))];
   const found = useMemo(() => searchElements({ elements } as never, q).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300), [elements, q]);
   const inView = new Set(view?.nodes.map((n) => n.element));
 
@@ -95,7 +101,13 @@ export function Sidebar({ width = 264 }: { width?: number }) {
                 tabIndex={0}
                 className={`row${v.id === activeView && page === "diagram" ? " active" : ""}`}
                 onClick={() => (openViewTab(v.id), select())}
-                onKeyDown={(e) => e.key === "Enter" && (openViewTab(v.id), select())}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openViewTab(v.id);
+                    select();
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setViewMenu({ x: e.clientX, y: e.clientY, viewId: v.id, name: v.name });
@@ -117,35 +129,91 @@ export function Sidebar({ width = 264 }: { width?: number }) {
         </div>
       </div>
       {tab === "palette" ? (
-        <div className="scroll flex-1" data-testid="palette" style={{ paddingBottom: 8 }}>
-          {!view && <div className="row muted">{t("Open a view to see its palette")}</div>}
-          {categories.map((c) => (
-            <div key={c}>
-              {c && <div className="h" style={{ paddingTop: 10 }}>{c}</div>}
-              {palette.filter((p) => (p.category ?? "") === c).map((p) => (
+        <div className="flex flex-col flex-1" style={{ minHeight: 0 }} data-testid="palette">
+          {palette.length > 6 && (
+            <div style={{ padding: "0 10px 6px", position: "relative" }}>
+              <Search size={13} strokeWidth={1.8} className="faint" style={{ position: "absolute", left: 19, top: 8 }} aria-hidden />
+              <input
+                className="input"
+                style={{ paddingLeft: 28, paddingRight: pq ? 26 : 9 }}
+                aria-label={t("Filter palette")}
+                placeholder={t("Filter shapes…")}
+                value={pq}
+                onChange={(e) => setPq(e.target.value)}
+              />
+              {pq && (
                 <button
-                  key={p.id}
                   type="button"
-                  className="row palette-item"
-                  draggable
-                  title={t("Drag onto the canvas, or click to add")}
-                  data-palette={p.id}
-                  onDragStart={(e) => e.dataTransfer.setData(DND_TYPE, p.id)}
-                  onClick={() => addAtCentre(p.id)}
+                  aria-label={t("Clear")}
+                  className="btn ghost icon sm"
+                  style={{ position: "absolute", right: 13, top: 2 }}
+                  onClick={() => setPq("")}
                 >
-                  <span className="swatch" style={{ background: p.fill ?? "var(--panel-3)" }} aria-hidden />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
-                  <GripVertical size={13} className="faint grip" aria-hidden />
+                  <X size={12} strokeWidth={1.8} aria-hidden />
                 </button>
-              ))}
+              )}
             </div>
-          ))}
+          )}
+          <div className="scroll flex-1" style={{ paddingBottom: 8 }}>
+            {!view && <div className="row muted">{t("Open a view to see its palette")}</div>}
+            {categories.map((c) => (
+              <div key={c}>
+                {c && <div className="h" style={{ paddingTop: 10 }}>{c}</div>}
+                {filteredPalette.filter((p) => (p.category ?? "") === c).map((p) => {
+                  const g = shapeGeom(p.shape, 20, 14);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="row palette-item"
+                      draggable
+                      title={t("Drag onto the canvas, or click to add")}
+                      data-palette={p.id}
+                      onDragStart={(e) => e.dataTransfer.setData(DND_TYPE, p.id)}
+                      onClick={() => addAtCentre(p.id)}
+                    >
+                      <svg width="20" height="14" viewBox="-1 -1 22 16" style={{ flex: "none" }} aria-hidden>
+                        {g.parts.map((part, i) =>
+                          part.role === "shade" ? (
+                            <path key={i} d={part.d} fill="#000" fillOpacity={0.18} />
+                          ) : (
+                            <path
+                              key={i}
+                              d={part.d}
+                              fill={part.role === "detail" || g.dashed ? "transparent" : p.fill ?? "var(--node-fill)"}
+                              stroke="var(--node-stroke)"
+                              strokeWidth={1.2}
+                              strokeDasharray={g.dashed ? "3 2" : undefined}
+                            />
+                          ),
+                        )}
+                      </svg>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                      <GripVertical size={13} strokeWidth={1.8} className="faint grip" aria-hidden />
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+            {view && pq && !filteredPalette.length && <div className="row muted">{t("No matching shapes")}</div>}
+          </div>
         </div>
       ) : (
         <div className="flex flex-col flex-1" style={{ minHeight: 0 }}>
           <div style={{ padding: "2px 10px 8px", position: "relative" }}>
-            <Search size={14} className="faint" style={{ position: "absolute", left: 20, top: 9 }} aria-hidden />
-            <input className="input" style={{ paddingLeft: 30 }} aria-label={t("Search the model")} placeholder={t("Search… (type:, tag:, owner:)")} value={q} onChange={(e) => setQ(e.target.value)} />
+            <Search size={14} strokeWidth={1.8} className="faint" style={{ position: "absolute", left: 20, top: 8 }} aria-hidden />
+            <input className="input" style={{ paddingLeft: 30, paddingRight: q ? 26 : 9 }} aria-label={t("Search the model")} placeholder={t("Search… (type:, tag:, owner:)")} value={q} onChange={(e) => setQ(e.target.value)} />
+            {q && (
+              <button
+                type="button"
+                aria-label={t("Clear")}
+                className="btn ghost icon sm"
+                style={{ position: "absolute", right: 13, top: 4 }}
+                onClick={() => setQ("")}
+              >
+                <X size={12} strokeWidth={1.8} aria-hidden />
+              </button>
+            )}
           </div>
           <div className="scroll flex-1">
             {found.map((e) => (
@@ -179,6 +247,7 @@ export function Sidebar({ width = 264 }: { width?: number }) {
             {
               label: t("Delete view"),
               icon: Trash2,
+              danger: true,
               onSelect: () => {
                 dispatch({ type: "removeView", id: viewMenu.viewId }, t("Delete view"));
                 closeViewTab(viewMenu.viewId);

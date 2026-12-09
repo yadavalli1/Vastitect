@@ -47,11 +47,14 @@ import {
   ClipboardCopy,
   Copy,
   Edit3,
+  EyeOff,
   FolderDown,
   GitBranch,
   Maximize,
+  Maximize2,
   Minimize2,
   Network,
+  RotateCcw,
   Scissors,
   SquareDashed,
   StickyNote,
@@ -177,6 +180,8 @@ function Inner({ viewId }: { viewId: Id }) {
   const impactMode = useApp((s) => s.impact);
   const focus = useApp((s) => s.focus);
   const presenting = useApp((s) => s.presenting);
+  const showMinimap = useApp((s) => s.showMinimap);
+  const snapGrid = useApp((s) => s.snapGrid);
   const rf = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
   const pointer = useRef({ x: 0, y: 0 });
@@ -204,12 +209,42 @@ function Inner({ viewId }: { viewId: Id }) {
   }, [selection]);
 
   useEffect(() => {
-    const fit = () => setTimeout(() => rf.fitView({ padding: 0.15, duration: 200, maxZoom: 1.2 }), 60);
+    let fitTimer: ReturnType<typeof setTimeout> | undefined;
+    let vpTimer: ReturnType<typeof setTimeout> | undefined;
+    const syncZoom = () => set({ zoom: rf.getZoom() });
+    const fit = () => {
+      clearTimeout(fitTimer);
+      fitTimer = setTimeout(() => {
+        void rf.fitView({ padding: 0.15, duration: 200, maxZoom: 1.2 }).then(() => {
+          const vp = rf.getViewport();
+          saveViewport(viewId, vp);
+        });
+      }, 60);
+    };
+    const onZoom = (e: Event) => {
+      const targetZoom = (e as CustomEvent<number>).detail;
+      if (typeof targetZoom !== "number" || !Number.isFinite(targetZoom)) return;
+      void rf.zoomTo(targetZoom, { duration: 150 }).then(() => {
+        saveViewport(viewId, rf.getViewport());
+      });
+      set({ zoom: targetZoom });
+    };
     const savedVp = app.getState().viewports[viewId];
-    if (savedVp) setTimeout(() => void rf.setViewport(savedVp, { duration: 0 }), 30);
-    else fit();
+    if (savedVp) {
+      vpTimer = setTimeout(() => {
+        void rf.setViewport(savedVp, { duration: 0 }).then(syncZoom);
+      }, 30);
+    } else {
+      fit();
+    }
     window.addEventListener("vastitecture:fit", fit);
-    return () => window.removeEventListener("vastitecture:fit", fit);
+    window.addEventListener("vastitecture:zoom", onZoom);
+    return () => {
+      clearTimeout(fitTimer);
+      clearTimeout(vpTimer);
+      window.removeEventListener("vastitecture:fit", fit);
+      window.removeEventListener("vastitecture:zoom", onZoom);
+    };
   }, [viewId, rf]);
 
   const onNodesChange = useCallback(
@@ -388,11 +423,14 @@ function Inner({ viewId }: { viewId: Id }) {
       const palette = registry.paletteFor(view.notation, view.viewpoint);
       const present = new Set(view.nodes.map((n) => n.element));
       return [
-        ...palette.map((d) => ({ id: d.id, label: d.name, hint: d.category ?? t("New"), run: () => (createElementInView(viewId, d.id, pos), set({ renaming: app.getState().selection.elements[0] })) })),
+        ...palette.map((d) => ({ id: d.id, label: d.name, shape: d.shape, fill: d.fill, hint: d.category ?? t("New"), run: () => (createElementInView(viewId, d.id, pos), set({ renaming: app.getState().selection.elements[0] })) })),
         ...Object.values(model.state.elements)
           .filter((e) => !present.has(e.id) && presentationType(model.state, e, view.notation, registry))
           .slice(0, 400)
-          .map((e) => ({ id: e.id, label: e.name, hint: t("Existing: {type}", { type: registry.elementType(e.type)?.name ?? e.type }), run: () => void placeElement(viewId, e.id, pos) })),
+          .map((e) => {
+            const def = registry.elementType(e.type);
+            return { id: e.id, label: e.name, shape: def?.shape, fill: def?.fill, hint: t("Existing: {type}", { type: def?.name ?? e.type }), run: () => void placeElement(viewId, e.id, pos) };
+          }),
       ];
     },
     [view, viewId],
@@ -411,6 +449,8 @@ function Inner({ viewId }: { viewId: Id }) {
         {
           id: d.id,
           label: d.name,
+          shape: d.shape,
+          fill: d.fill,
           hint: t("This element only"),
           run: () => {
             dispatch({ type: "updateElement", id, patch: { facets: { ...el.facets, [view.notation]: { ...el.facets?.[view.notation], type: d.id } } } }, t("Set presentation"));
@@ -420,6 +460,8 @@ function Inner({ viewId }: { viewId: Id }) {
         {
           id: d.id + "#rule",
           label: d.name,
+          shape: d.shape,
+          fill: d.fill,
           hint: t("Every {type} (add mapping rule)", { type: registry.elementType(el.type)?.name ?? el.type }),
           run: () => {
             const pack = el.type.slice(0, el.type.indexOf(":"));
@@ -550,6 +592,7 @@ function Inner({ viewId }: { viewId: Id }) {
             {
               label: t("Delete annotation"),
               icon: Trash2,
+              danger: true,
               shortcut: "Del",
               onSelect: () => dispatch({ type: "removeAnnotation", view: viewId, id: node.id.slice(4) }, t("Delete annotation")),
             },
@@ -578,15 +621,15 @@ function Inner({ viewId }: { viewId: Id }) {
         if (nodeData?.hasKids || nodeData?.canExpand) {
           items.push({
             label: nodeData.collapsed ? t("Expand") : t("Collapse"),
-            icon: nodeData.collapsed ? Maximize : Minimize2,
+            icon: nodeData.collapsed ? Maximize2 : Minimize2,
             onSelect: () => toggleCollapse(viewId, node.id),
           });
         }
       }
       items.push(
         "separator",
-        { label: t("Delete from view"), icon: Trash2, shortcut: "Del", onSelect: () => deleteSelection(false) },
-        { label: t("Delete from model"), icon: Trash2, shortcut: "⇧Del", onSelect: () => deleteSelection(true) },
+        { label: t("Delete from view"), icon: EyeOff, shortcut: "Del", onSelect: () => deleteSelection(false) },
+        { label: t("Delete from model"), icon: Trash2, danger: true, shortcut: "⇧Del", onSelect: () => deleteSelection(true) },
       );
       setMenu({ x: e.clientX, y: e.clientY, label: t("Element actions"), items });
     },
@@ -613,7 +656,7 @@ function Inner({ viewId }: { viewId: Id }) {
           ? [
               {
                 label: t("Clear bend points"),
-                icon: Maximize,
+                icon: RotateCcw,
                 onSelect: () => dispatch({ type: "putEdge", view: viewId, edge: { ...cur, waypoints: undefined } }, t("Clear bend points")),
               },
             ]
@@ -622,6 +665,7 @@ function Inner({ viewId }: { viewId: Id }) {
         {
           label: t("Delete relationship"),
           icon: Trash2,
+          danger: true,
           shortcut: "Del",
           onSelect: () => {
             dispatch({ type: "removeRelationship", id: edge.id }, t("Delete"));
@@ -645,7 +689,7 @@ function Inner({ viewId }: { viewId: Id }) {
         { label: t("Add annotation group"), icon: SquareDashed, onSelect: () => addAnnotation(viewId, "group", pos) },
         "separator",
         { label: t("Auto-layout"), icon: Network, onSelect: () => void runLayout(viewId) },
-        { label: t("Zoom to fit"), icon: Maximize, shortcut: "1", onSelect: () => void window.dispatchEvent(new CustomEvent("vastitecture:fit")) },
+        { label: t("Zoom to fit"), icon: Maximize, shortcut: `${MOD}0`, onSelect: () => void window.dispatchEvent(new CustomEvent("vastitecture:fit")) },
       ];
       setMenu({ x: e.clientX, y: e.clientY, label: t("Canvas actions"), items });
     },
@@ -694,7 +738,7 @@ function Inner({ viewId }: { viewId: Id }) {
           selectionOnDrag={false}
           minZoom={0.05}
           maxZoom={3}
-          snapToGrid
+          snapToGrid={snapGrid}
           snapGrid={[5, 5]}
           elevateNodesOnSelect={false}
           proOptions={{ hideAttribution: true }}
@@ -715,19 +759,26 @@ function Inner({ viewId }: { viewId: Id }) {
             <ViewportPortal>
               <div aria-label={t("Timeline")} data-testid="timeline" style={{ position: "absolute", left: -100, top: -46, width: 6000, pointerEvents: "none", color: "var(--muted)", fontSize: 12 }}>
                 <div style={{ borderTop: "2px dashed var(--muted)", position: "relative" }}>
-                  <span style={{ position: "absolute", right: -10, top: -11 }}>▶</span>
+                  <svg width="10" height="10" viewBox="0 0 10 10" style={{ position: "absolute", right: -8, top: -6 }} aria-hidden>
+                    <path d="M2 1L9 5L2 9Z" fill="currentColor" />
+                  </svg>
                 </div>
-                <span>{t("time")} →</span>
+                <span className="inline-flex items-center gap-1">
+                  {t("time")}
+                  <svg width="12" height="10" viewBox="0 0 12 10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M1 5H10M7 2L10.5 5L7 8" />
+                  </svg>
+                </span>
               </div>
             </ViewportPortal>
           )}
           {!presenting && <Controls showInteractive={false} position="bottom-left" />}
-          {!presenting && <MiniMap pannable zoomable position="bottom-right" nodeColor="var(--border-strong)" nodeBorderRadius={3} maskColor="color-mix(in srgb, var(--bg) 60%, transparent)" ariaLabel={t("Minimap")} />}
+          {!presenting && showMinimap && <MiniMap pannable zoomable position="bottom-right" nodeColor="var(--border-strong)" nodeBorderRadius={3} maskColor="color-mix(in srgb, var(--bg) 60%, transparent)" ariaLabel={t("Minimap")} />}
         </ReactFlow>
       </CanvasContext.Provider>
       {overlay && !presenting && (
         <div className="overlay-banner" role="status" data-testid="overlay-banner">
-          {overlay.title} <button className="btn ghost" onClick={() => set({ overlay: undefined })}>{t("Clear")}</button>
+          {overlay.title} <button className="btn ghost sm" onClick={() => set({ overlay: undefined })}>{t("Clear")}</button>
         </div>
       )}
       {chooser && <Chooser {...chooser} onClose={() => (setChooser(null), wrap.current?.focus())} />}

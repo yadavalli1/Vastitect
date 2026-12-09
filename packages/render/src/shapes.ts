@@ -262,3 +262,29 @@ export function wrapText(text: string, width: number, fontSize = 12): string[] {
   if (cur) lines.push(cur);
   return lines;
 }
+
+const VALID_ICON_PATH_RE = /^[MLHVCSQTAZmlhvcsqtaz0-9.,\s+-]+$/;
+
+/** Extracts an SVG path `d` string from a `"path:..."` icon token, or null otherwise. */
+export function parseIconPath(icon: string | undefined): string | null {
+  if (!icon || !icon.startsWith("path:")) return null;
+  const d = icon.slice(5).trim();
+  if (!d || !VALID_ICON_PATH_RE.test(d)) return null;
+  return d;
+}
+
+/** Chooses high-contrast slate (#0f172a) or paper (#f8fafc) ink against a hex fill colour. */
+export function contrastInk(hexColor: string | undefined, fallback = "#0f172a"): string {
+  if (!hexColor) return fallback;
+  const raw = hexColor.trim();
+  let hex = raw.startsWith("#") ? raw.slice(1) : raw;
+  if (/^[0-9a-fA-F]{3}$/.test(hex)) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+  else if (!/^[0-9a-fA-F]{6}$/.test(hex)) return fallback;
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return L > 0.193 ? "#0f172a" : "#f8fafc";
+}
+

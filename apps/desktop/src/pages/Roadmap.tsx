@@ -57,7 +57,7 @@ export function RoadmapPage() {
         </select>
         <span className="flex items-center gap-3 faint" aria-label={t("Legend")} style={{ marginLeft: "auto", fontSize: 12 }}>
           {LIFECYCLE_PHASES.map((p) => (
-            <span key={p} className="flex items-center gap-1"><span style={{ width: 22, height: 12, background: PHASE_STYLE[p].pattern ? `${PHASE_STYLE[p].pattern}, ${PHASE_STYLE[p].bg}` : PHASE_STYLE[p].bg, border: "1px solid var(--border)" }} />{phaseLabel(p)}</span>
+            <span key={p} className="flex items-center gap-1"><span style={{ width: 22, height: 12, background: PHASE_STYLE[p].pattern ? `${PHASE_STYLE[p].pattern}, ${PHASE_STYLE[p].bg}` : PHASE_STYLE[p].bg, border: "1px solid var(--border-strong)", borderRadius: 3 }} />{phaseLabel(p)}</span>
           ))}
         </span>
       </div>
@@ -79,7 +79,7 @@ export function RoadmapPage() {
                     {phaseLabel(s.phase)}
                   </span>
                 ))}
-                <span role="img" aria-label={t("Today")} style={{ position: "absolute", left: `${pct(now)}%`, top: -2, bottom: -2, borderLeft: "2px solid var(--danger)" }} />
+                <span role="img" aria-label={t("Today")} style={{ position: "absolute", left: `${pct(now)}%`, top: -2, bottom: -2, borderLeft: "2px solid var(--danger)" }}><span style={{ position: "absolute", left: -4, top: -3, width: 6, height: 6, borderRadius: "50%", background: "var(--danger)" }} /></span>
               </div>
             </div>
           ))}

@@ -42,7 +42,7 @@ export function FormView({ viewId }: { viewId: Id }) {
   const inbound = Object.values(relationships).filter((r) => r.target === subject.id && elements[r.source]);
   const outbound = Object.values(relationships).filter((r) => r.source === subject.id && elements[r.target]);
   const relList = (title: string, rels: typeof inbound, other: "source" | "target") => (
-    <div className="panel" style={{ border: "1px solid var(--border)", borderRadius: 6, padding: 10 }}>
+    <div className="card" style={{ padding: 12 }}>
       <div className="h" style={{ padding: 0 }}>{title}</div>
       {rels.map((r) => (
         <div key={r.id}>
@@ -65,7 +65,7 @@ export function FormView({ viewId }: { viewId: Id }) {
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 12 }}>
           {form.sections.map((s) => (
-            <section key={s.title} className="panel" style={{ border: "1px solid var(--border)", borderRadius: 6, padding: "4px 10px 10px" }} aria-label={s.title}>
+            <section key={s.title} className="card" style={{ padding: "6px 12px 12px" }} aria-label={s.title}>
               <div className="h" style={{ padding: "6px 0 0" }}>{s.title}</div>
               {s.fields.map((d) => (
                 <PropertyField key={d.key} def={{ ...d, key: d.key }} value={subject.properties[d.key]} onChange={(v) => {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import { Box, Eye, NotebookPen } from "lucide-react";
 import { viewsContaining } from "@vastitecture/core";
 import { fullTextSearch, model, openViewTab, registry, select, set } from "../state";
 import { t } from "../i18n";
@@ -12,16 +13,28 @@ interface Hit {
   detail: string;
 }
 
+const KIND_ICON = {
+  element: Box,
+  view: Eye,
+  adr: NotebookPen,
+} as const;
+
 /** Search everything: elements (name, description, tags, owner, properties), views and decisions. */
 export function SearchDialog() {
   const [q, setQ] = useState("");
   const [index, setIndex] = useState(0);
   const [fts, setFts] = useState<Hit[]>([]);
   const input = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const local = useMemo<Hit[]>(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return [];
     const ws = model.state;
+    if (!words.length) {
+      return Object.values(ws.views)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, 8)
+        .map((v) => ({ key: "v" + v.id, kind: "view" as const, id: v.id, label: v.name, detail: t("View · {notation}", { notation: registry.packs.get(v.notation)?.name ?? v.notation }) }));
+    }
     const match = (text: string) => words.every((w) => text.includes(w));
     const out: Hit[] = [];
     for (const e of Object.values(ws.elements)) {
@@ -46,8 +59,11 @@ export function SearchDialog() {
       clearTimeout(timer);
     };
   }, [q]);
-  const hits = [...local, ...fts.filter((f) => !local.some((l) => l.kind === f.kind && l.id === f.id))];
+  const hits = useMemo(() => [...local, ...fts.filter((f) => !local.some((l) => l.kind === f.kind && l.id === f.id))], [local, fts]);
   useEffect(() => setIndex(0), [q]);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [index, hits]);
   const close = () => set({ searchOpen: false });
   const open = (h?: Hit) => {
     if (!h) return;
@@ -82,20 +98,29 @@ export function SearchDialog() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown") (setIndex((i) => Math.min(i + 1, hits.length - 1)), e.preventDefault());
+              if (e.key === "ArrowDown") (setIndex((i) => Math.min(i + 1, Math.max(0, hits.length - 1))), e.preventDefault());
               else if (e.key === "ArrowUp") (setIndex((i) => Math.max(i - 1, 0)), e.preventDefault());
               else if (e.key === "Enter") open(hits[index]);
               else if (e.key === "Escape") close();
             }}
           />
-          <div className="scroll" role="listbox" aria-label={t("Results")} data-testid="search-results">
-            {hits.map((h, i) => (
-              <div key={h.key} role="option" aria-selected={i === index} className={`row${i === index ? " active" : ""}`} style={{ padding: "6px 12px" }} onClick={() => open(h)} onMouseEnter={() => setIndex(i)}>
-                <span>{h.label}</span>
-                <span className="muted" style={{ marginLeft: "auto", fontSize: 11, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.detail}</span>
-              </div>
-            ))}
+          <div ref={listRef} className="scroll" role="listbox" aria-label={t("Results")} data-testid="search-results" style={{ maxHeight: 380, padding: "4px 0" }}>
+            {!q.trim() && hits.length > 0 && <div className="h" style={{ paddingTop: 6 }}>{t("Views in this workspace")}</div>}
+            {hits.map((h, i) => {
+              const Icon = KIND_ICON[h.kind];
+              return (
+                <div key={h.key} role="option" aria-selected={i === index} className={`row${i === index ? " active" : ""}`} style={{ padding: "6px 12px" }} onClick={() => open(h)} onMouseEnter={() => setIndex(i)}>
+                  <Icon size={14} strokeWidth={1.8} className="muted" aria-hidden />
+                  <span>{h.label}</span>
+                  <span className="muted" style={{ marginLeft: "auto", fontSize: 11, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.detail}</span>
+                </div>
+              );
+            })}
             {q && !hits.length && <div className="row muted" style={{ padding: 12 }}>{t("Nothing found")}</div>}
+          </div>
+          <div className="dialog-foot faint" style={{ justifyContent: "space-between", fontSize: 11.5, padding: "8px 14px" }}>
+            <span>{t("↑↓ Navigate · ↵ Open · Esc Close")}</span>
+            {q.trim() ? <span>{t("{count} results", { count: hits.length })}</span> : <span>{t("Type to filter elements, views, or ADRs")}</span>}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

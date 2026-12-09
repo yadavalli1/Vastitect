@@ -6,12 +6,12 @@ import { isTauri, saveFile, secrets } from "../platform";
 import { setDevMode } from "../pluginHostUi";
 import { model, setTheme, toast, useApp } from "../state";
 import { t } from "../i18n";
-import { ClipboardCopy, Download, KeyRound, Moon, RefreshCw, Sun, Wifi } from "lucide-react";
+import { ClipboardCopy, Download, KeyRound, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Wifi } from "lucide-react";
 import { PageHeader } from "../ui";
 
 export function SettingsPage() {
   const ai = useAiSettings();
-  const theme = useApp((s) => s.theme);
+  const themePref = useApp((s) => s.themePref);
   const devMode = useApp((s) => s.devMode);
   const [key, setKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
@@ -67,15 +67,21 @@ export function SettingsPage() {
 
   return (
     <div className="page" style={{ maxWidth: 760 }} data-testid="settings-page">
-      <PageHeader title={t("Settings")} description={t("Preferences for this computer. Workspace settings live in vastitecture.yaml.")} />
+      <PageHeader icon={SettingsIcon} title={t("Settings")} description={t("Preferences for this computer. Workspace settings live in vastitecture.yaml.")} />
       <section className="card card-pad stack">
         <h3 style={{ marginTop: 0 }}>{t("Appearance")}</h3>
         <div className="flex items-center gap-3">
           <span className="muted" style={{ width: 120 }}>{t("Theme")}</span>
           <div className="tabs" role="radiogroup" aria-label={t("Theme")}>
-            {(["light", "dark"] as const).map((x) => (
-              <button key={x} type="button" role="radio" aria-checked={theme === x} className={theme === x ? "seg on" : "seg"} onClick={() => setTheme(x)}>
-                {x === "light" ? <Sun size={14} aria-hidden /> : <Moon size={14} aria-hidden />} {x === "light" ? t("Light") : t("Dark")}
+            {(
+              [
+                ["light", t("Light"), Sun],
+                ["dark", t("Dark"), Moon],
+                ["system", t("System"), Monitor],
+              ] as const
+            ).map(([x, label, Icon]) => (
+              <button key={x} type="button" role="radio" aria-checked={themePref === x} className={themePref === x ? "seg on" : "seg"} onClick={() => setTheme(x)}>
+                <Icon size={14} strokeWidth={1.8} aria-hidden /> {label}
               </button>
             ))}
           </div>
@@ -136,10 +142,10 @@ export function SettingsPage() {
           )}
         </div>
         {keyError && <p role="alert" className="callout danger" style={{ marginTop: 8 }}>{keyError}</p>}
-        <p className="hint flex items-center gap-1"><KeyRound size={12} aria-hidden /> {isTauri ? t("The key is stored in your operating system's keychain.") : t("In the browser build the key is kept in memory for this session only. Use the desktop app to store it in the OS keychain.")}</p>
+        <p className="hint flex items-center gap-1"><KeyRound size={12} strokeWidth={1.8} aria-hidden /> {isTauri ? t("The key is stored in your operating system's keychain.") : t("In the browser build the key is kept in memory for this session only. Use the desktop app to store it in the OS keychain.")}</p>
         <div className="flex items-center gap-2 mt-3">
           <button type="button" className="btn" disabled={testing || !ai.baseUrl.trim()} onClick={() => void runTest()}>
-            <Wifi size={14} aria-hidden /> {testing ? t("Testing…") : t("Test connection")}
+            <Wifi size={14} strokeWidth={1.8} aria-hidden /> {testing ? t("Testing…") : t("Test connection")}
           </button>
           {testing && (
             <button type="button" className="btn" onClick={() => testAbort.current?.abort()}>
@@ -164,13 +170,13 @@ export function SettingsPage() {
               try {
                 await navigator.clipboard.writeText(text);
                 setDiagStatus(t("Copied diagnostics"));
-                toast(t("Copied diagnostics"));
+                toast(t("Copied diagnostics"), "ok");
               } catch {
                 setDiagStatus(t("Diagnostics collected ({bytes} bytes)", { bytes: text.length }));
               }
             }}
           >
-            <ClipboardCopy size={14} aria-hidden /> {t("Copy diagnostics")}
+            <ClipboardCopy size={14} strokeWidth={1.8} aria-hidden /> {t("Copy diagnostics")}
           </button>
           <button
             type="button"
@@ -180,7 +186,7 @@ export function SettingsPage() {
               setDiagStatus(t("Exported diagnostics"));
             }}
           >
-            <Download size={14} aria-hidden /> {t("Export diagnostics")}
+            <Download size={14} strokeWidth={1.8} aria-hidden /> {t("Export diagnostics")}
           </button>
           {isTauri && (
             <button
@@ -211,7 +217,7 @@ export function SettingsPage() {
                 }
               }}
             >
-              <RefreshCw size={14} aria-hidden /> {t("Check for updates")}
+              <RefreshCw size={14} strokeWidth={1.8} aria-hidden /> {t("Check for updates")}
             </button>
           )}
           {pendingUpdate && (

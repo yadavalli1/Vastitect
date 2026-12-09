@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, makeElement, makeRelationship, makeView } from "@vastitecture/core";
 import { markdownToHtml } from "./markdown";
-import { parallelEdgeGroups, parallelWaypoint } from "./shapes";
+import { contrastInk, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
 import { viewToSvg } from "./svg";
 
 describe("markdown", () => {
@@ -66,5 +66,34 @@ describe("svg export", () => {
     expect(wp0.y).not.toBe(wp1.y);
     expect(parallelWaypoint(sr, tr, 0, 1)).toBeUndefined();
   });
+
+  it("parses vector path icons, picks high-contrast ink, and draws corner icon paths", () => {
+    expect(parseIconPath("path:M2 2H12V12H2Z")).toBe("M2 2H12V12H2Z");
+    expect(parseIconPath("path:")).toBeNull();
+    expect(parseIconPath("emoji")).toBeNull();
+    expect(parseIconPath('path:M2 2"/><script>')).toBeNull();
+
+    expect(contrastInk("#fef3c7")).toBe("#0f172a");
+    expect(contrastInk("#1e1b4b")).toBe("#f8fafc");
+    expect(contrastInk("#0f172a")).toBe("#f8fafc");
+    expect(contrastInk(undefined, "#334155")).toBe("#334155");
+
+    const reg = new Registry();
+    reg.registerPack({
+      id: "x",
+      name: "X",
+      elementTypes: [{ id: "x:Svc", name: "Service", shape: "rounded", fill: "#1e293b", icon: "path:M2 2H12V12H2Z" }],
+      relationshipTypes: [],
+      viewpoints: [],
+    });
+    const ws = emptyWorkspace();
+    const el = makeElement("x:Svc", "Gateway");
+    ws.elements[el.id] = el;
+    const v = makeView("x", "V", { nodes: [{ element: el.id, x: 10, y: 20, w: 140, h: 64 }] });
+    const svg = viewToSvg(ws, v, reg);
+    expect(svg).toContain('fill="#f8fafc"');
+    expect(svg).toContain('<g transform="translate(120 6)"><path d="M2 2H12V12H2Z" fill="none" stroke="#f8fafc"');
+  });
 });
+
 

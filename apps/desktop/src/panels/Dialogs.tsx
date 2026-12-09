@@ -5,9 +5,11 @@ import { LocalStorageFS, TauriFS, canPickFolder, explainFsError, isTauri, lastWo
 import type { WorkspaceFS } from "@vastitecture/core";
 import { SAMPLES } from "../sample";
 import { runLayout } from "../ops";
+import { collectDiagnostics } from "../diagnostics";
+import { BrandMark } from "../BrandMark";
 import { t } from "../i18n";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Boxes, Check, Folder, FolderOpen, FolderPlus, HardDrive, X } from "lucide-react";
+import { Check, Copy, Folder, FolderOpen, FolderPlus, HardDrive, Keyboard, X } from "lucide-react";
 import { Button, IconButton } from "../ui";
 
 /** A modal dialog: focus is trapped inside, Escape and the close button dismiss it. */
@@ -31,7 +33,7 @@ export function Modal({ title, onClose, children, wide, footer, description }: {
             <Dialog.Title asChild><h2>{title}</h2></Dialog.Title>
             <Dialog.Close asChild><IconButton size="sm" icon={X} label={t("Close")} /></Dialog.Close>
           </div>
-          <div className="dialog-body">
+          <div className="dialog-body" tabIndex={0}>
             {description && <p className="muted" style={{ marginTop: 0 }}>{description}</p>}
             {children}
           </div>
@@ -87,15 +89,15 @@ export function WorkspaceDialog() {
   };
   const openOrCreate = async (fs: WorkspaceFS, create: boolean) => {
     const has = Object.keys(await fs.readAll()).length > 0;
-    if (create && has) toast(t("That folder already holds a workspace, so it was opened instead"));
+    if (create && has) toast(t("That folder already holds a workspace, so it was opened instead"), "info");
     await openWorkspace(fs, create && !has ? make() : undefined);
-    if (create && !has && fs instanceof TauriFS) toast(t("Workspace created in {path}", { path: fs.root }));
+    if (create && !has && fs instanceof TauriFS) toast(t("Workspace created in {path}", { path: fs.root }), "ok");
     close();
   };
   return (
     <Modal title={t("Workspace")} onClose={close} wide>
       <div className="callout" data-testid="workspace-location" style={{ marginBottom: 16 }}>
-        {inFolder ? <FolderOpen size={16} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden /> : <HardDrive size={16} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden />}
+        {inFolder ? <FolderOpen size={16} strokeWidth={1.8} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden /> : <HardDrive size={16} strokeWidth={1.8} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden />}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontWeight: 500 }}>{t("Current workspace")}</div>
           {inFolder ? <code style={{ overflowWrap: "anywhere" }}>{fsLabel}</code> : <span className="muted">{t("Kept inside the app, not in a folder on disk. Use “Create in a folder…” to get files you can open and commit to Git.")}</span>}
@@ -140,8 +142,8 @@ export function WorkspaceDialog() {
           <div style={{ margin: "0 -6px" }}>
             {recentFolders.map((p) => (
               <div key={p} className="flex items-center">
-                <button type="button" className="row" style={{ flex: 1, minWidth: 0, border: 0, background: "transparent" }} title={p} disabled={busy} onClick={run(async () => openOrCreate(new TauriFS(p), false), p)}>
-                  <Folder size={14} className="faint" aria-hidden /> <span>{p.split(/[\\/]/).pop()}</span>
+                <button type="button" className="row row-btn" style={{ flex: 1, minWidth: 0 }} title={p} disabled={busy} onClick={run(async () => openOrCreate(new TauriFS(p), false), p)}>
+                  <Folder size={14} strokeWidth={1.8} className="faint" aria-hidden /> <span>{p.split(/[\\/]/).pop()}</span>
                   <span className="faint" style={{ marginLeft: "auto", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 160 }}>{p}</span>
                 </button>
                 <IconButton
@@ -156,8 +158,8 @@ export function WorkspaceDialog() {
               </div>
             ))}
             {existing.map((n) => (
-              <button key={n} type="button" className="row" style={{ width: "100%", border: 0, background: "transparent" }} disabled={busy} onClick={run(async () => openOrCreate(new LocalStorageFS(n), false))}>
-                <HardDrive size={14} className="faint" aria-hidden /> <span>{n}</span>
+              <button key={n} type="button" className="row row-btn" disabled={busy} onClick={run(async () => openOrCreate(new LocalStorageFS(n), false))}>
+                <HardDrive size={14} strokeWidth={1.8} className="faint" aria-hidden /> <span>{n}</span>
               </button>
             ))}
           </div>
@@ -211,7 +213,7 @@ export function ReviewDialog() {
             if (open && model.state.views[open]) openViewTab(open);
             for (const v of review.layoutViews ?? []) await runLayout(v, undefined, { silent: true, appendToLastUndo: true });
             set({ layoutDone: (app.getState().layoutDone ?? 0) + 1 });
-            toast(t("Applied. Undo reverts the whole change."));
+            toast(t("Applied. Undo reverts the whole change."), "ok");
           }}>{t("Apply")}</Button>
         </>
       }
@@ -225,7 +227,7 @@ export function ReviewDialog() {
         {!!review.patch.report?.length && (
           <details open className="callout" style={{ display: "block", marginBottom: 12 }}>
             <summary style={{ cursor: "pointer", fontWeight: 500 }}>{t("Report ({count})", { count: review.patch.report.length })}</summary>
-            <ul style={{ margin: "6px 0 0", paddingLeft: 18, maxHeight: 180, overflow: "auto" }}>{review.patch.report.map((r, i) => <li key={i}>{r}</li>)}</ul>
+            <ul className="prose-list" style={{ maxHeight: 180, overflow: "auto" }}>{review.patch.report.map((r, i) => <li key={i}>{r}</li>)}</ul>
           </details>
         )}
         {empty && <p className="muted">{t("Nothing would change.")}</p>}
@@ -282,18 +284,24 @@ export function ConflictDialog() {
     </div>
   );
   return (
-    <Modal title={t("Conflicting edit: {path}", { path: c.path })} onClose={() => set({ conflictsDeferred: true })} wide>
+    <Modal
+      title={t("Conflicting edit: {path}", { path: c.path })}
+      onClose={() => set({ conflictsDeferred: true })}
+      wide
+      footer={
+        <>
+          <span className="muted" style={{ marginRight: "auto" }}>{t("{count} conflict(s) left", { count: conflicts.length })}</span>
+          <Button onClick={() => set({ conflictsDeferred: true })}>{t("Defer")}</Button>
+          <Button onClick={() => void resolveConflict(c.path, "theirs")}>{t("Take theirs")}</Button>
+          <Button variant="primary" onClick={() => void resolveConflict(c.path, "ours")}>{t("Keep mine")}</Button>
+        </>
+      }
+    >
       <p>{t("This file changed on disk while you had unsaved edits to it. Choose which version to keep, or defer for now.")}</p>
       <div className="flex gap-2">
         {pane(t("Base (last loaded)"), c.base)}
         {pane(t("Yours (in the app)"), c.ours, oursLines)}
         {pane(t("Theirs (on disk)"), c.theirs, theirsLines)}
-      </div>
-      <div className="flex gap-2 mt-4">
-        <span className="muted" style={{ marginRight: "auto" }}>{t("{count} conflict(s) left", { count: conflicts.length })}</span>
-        <Button onClick={() => set({ conflictsDeferred: true })}>{t("Defer")}</Button>
-        <Button onClick={() => void resolveConflict(c.path, "theirs")}>{t("Take theirs")}</Button>
-        <Button variant="primary" onClick={() => void resolveConflict(c.path, "ours")}>{t("Keep mine")}</Button>
       </div>
     </Modal>
   );
@@ -343,11 +351,41 @@ export function CloseConfirmDialog() {
 }
 
 export function AboutDialog({ onClose }: { onClose(): void }) {
+  const copyVersion = () =>
+    void navigator.clipboard
+      .writeText(`Vastitecture ${__APP_VERSION__}`)
+      .then(() => toast(t("Copied version"), "ok"))
+      .catch(() => {});
+
+  const copyDiag = () =>
+    void collectDiagnostics({
+      elements: Object.keys(model.state.elements).length,
+      relationships: Object.keys(model.state.relationships).length,
+      views: Object.keys(model.state.views).length,
+    })
+      .then((text) => navigator.clipboard.writeText(text))
+      .then(() => toast(t("Copied diagnostics"), "ok"))
+      .catch(() => {});
+
   return (
-    <Modal title={t("About Vastitecture")} onClose={onClose}>
-      <div className="flex items-center gap-3" style={{ marginBottom: 8 }}>
-        <span className="brand-mark" style={{ width: 40, height: 40, borderRadius: 10 }} aria-hidden><Boxes size={22} strokeWidth={2} /></span>
-        <div><strong style={{ fontSize: 15 }}>{t("Vastitecture")}</strong><div className="faint">{t("Version {version}", { version: __APP_VERSION__ })}</div></div>
+    <Modal
+      title={t("About Vastitecture")}
+      onClose={onClose}
+      footer={
+        <>
+          <Button icon={Copy} onClick={copyVersion}>{t("Copy version")}</Button>
+          <Button icon={Copy} onClick={copyDiag}>{t("Copy diagnostics")}</Button>
+          <Button icon={Keyboard} onClick={() => (onClose(), set({ shortcutsOpen: true }))}>{t("Keyboard shortcuts")}</Button>
+          <Button variant="primary" onClick={onClose} style={{ marginLeft: "auto" }}>{t("Close")}</Button>
+        </>
+      }
+    >
+      <div className="about-hero">
+        <BrandMark size={56} />
+        <div>
+          <strong style={{ fontSize: 16 }}>{t("Vastitecture")}</strong>
+          <div className="faint">{t("Version {version}", { version: __APP_VERSION__ })}</div>
+        </div>
       </div>
       <p>{t("An open-source, local-first workspace for modelling architecture in ArchiMate, C4, DDD and TOGAF. Model once, view many.")}</p>
       <p>{t("No account, no server, no telemetry. The app makes no network calls unless you run a discovery connector or enable the AI assistant.")}</p>

@@ -5,6 +5,7 @@ import { app, set } from "./state";
 import { isTauri } from "./platform";
 import { Modal } from "./panels/Dialogs";
 import { t } from "./i18n";
+import { Button } from "./ui";
 
 interface PendingApproval {
   id: string;
@@ -50,23 +51,28 @@ export function PluginApproval() {
   };
   const perms = m.permissions ?? {};
   return (
-    <Modal title={t("Allow plugin “{name}”?", { name: m.name })} onClose={() => done(false)}>
+    <Modal
+      title={t("Allow plugin “{name}”?", { name: m.name })}
+      onClose={() => done(false)}
+      footer={
+        <>
+          <Button onClick={() => done(false)}>{t("Don’t allow")}</Button>
+          <Button variant="primary" onClick={() => done(true)}>{t("Allow")}</Button>
+        </>
+      }
+    >
       <div data-testid="plugin-approval">
         <p>
           <strong>{m.name}</strong> {m.version} <span className="muted">({m.id}, {origin})</span>
         </p>
         {m.description && <p>{m.description}</p>}
         <p>{t("It runs in a sandbox and can only do what is listed here:")}</p>
-        <ul>
+        <ul className="prose-list">
           <li>{t("Adds: {capabilities}", { capabilities: m.capabilities.join(", ") })}</li>
           <li>{perms.network?.length ? t("Contacts these hosts when you run it: {hosts}", { hosts: perms.network.join(", ") }) : t("No network access")}</li>
           <li>{perms.fs?.length ? t("Reads files: {scopes}", { scopes: perms.fs.join(", ") }) : t("No file access beyond what you hand it")}</li>
           <li>{perms.secrets?.length ? t("Reads these secrets from the keychain: {names}", { names: perms.secrets.join(", ") }) : t("No access to stored secrets")}</li>
         </ul>
-        <div className="flex gap-2 mt-3">
-          <button type="button" className="btn primary" onClick={() => done(true)}>{t("Allow")}</button>
-          <button type="button" className="btn" onClick={() => done(false)}>{t("Don’t allow")}</button>
-        </div>
       </div>
     </Modal>
   );

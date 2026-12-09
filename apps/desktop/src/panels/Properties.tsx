@@ -1,10 +1,16 @@
-import { safeHref } from "../ui";
+import { Button, IconButton, safeHref } from "../ui";
 import { useEffect, useState } from "react";
 import { LIFECYCLE_PHASES, presentationType, viewsContaining, type Element, type Id, type PropertyDef, type PropertyValue, type SidePanel } from "@vastitecture/core";
-import { closeViewTab, dispatch, model, openViewTab, registry, select, set, useApp, useModel, useRegistryVersion } from "../state";
-import { createView, retype } from "../ops";
+import { closeViewTab, dispatch, model, openViewTab, registry, select, set, toast, useApp, useModel, useRegistryVersion } from "../state";
+import { alignSelection, createView, retype } from "../ops";
 import { t } from "../i18n";
 import { Comments } from "./Comments";
+import {
+  AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceAround, AlignStartHorizontal, AlignStartVertical,
+  AlignVerticalSpaceAround, ChevronRight, Copy, Trash2, X,
+} from "lucide-react";
+
+const COLOR_SWATCHES = ["#f8fafc", "#e0f2fe", "#ede9fe", "#fef3c7", "#dcfce7", "#fee2e2", "#e2e8f0", "#1e293b"];
 
 /** Text input that commits on blur/Enter so every keystroke is not an undo step. */
 export function Field({ label, value, onCommit, multiline, type = "text", id }: { label: string; value: string; onCommit(v: string): void; multiline?: boolean; type?: string; id?: string }) {
@@ -77,6 +83,7 @@ function ElementProps({ el }: { el: Element }) {
   for (const d of registry.propertiesFor(el.type)) groups.set(d.group ?? "", [...(groups.get(d.group ?? "") ?? []), d]);
   const linked = Object.values(adrs).filter((a) => a.elements.includes(el.id));
   const node = view?.nodes.find((n) => n.element === el.id);
+  const currentFill = String(node?.style?.fill ?? def?.fill ?? "#f8fafc");
   return (
     <div style={{ padding: "0 10px 14px" }}>
       <Field label={t("Name")} value={el.name} onCommit={(name) => up({ name }, t("Rename"))} />
@@ -100,8 +107,8 @@ function ElementProps({ el }: { el: Element }) {
         <option value="">—</option>
         {LIFECYCLE_PHASES.map((p) => <option key={p} value={p}>{phaseLabel(p)}</option>)}
       </select>
-      <details>
-        <summary className="label" style={{ cursor: "pointer" }}>{t("Lifecycle dates")}</summary>
+      <details className="prop-details">
+        <summary><ChevronRight size={12} strokeWidth={2} aria-hidden /> {t("Lifecycle dates")}</summary>
         {LIFECYCLE_PHASES.map((p) => (
           <Field key={p} id={"f-date-" + p} label={phaseLabel(p)} type="date" value={el.lifecycle?.dates?.[p] ?? ""} onCommit={(v) => {
             const dates = { ...el.lifecycle?.dates };
@@ -140,8 +147,8 @@ function ElementProps({ el }: { el: Element }) {
       {el.links.map((l, i) => (
         <div key={i} className="flex gap-1 items-center" style={{ marginBottom: 2 }}>
           <span className="chip">{l.kind}</span>
-          <a href={safeHref(l.href)} target="_blank" rel="noreferrer" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--accent)" }}>{l.label ?? l.href}</a>
-          <button className="btn ghost" aria-label={t("Remove link")} onClick={() => up({ links: el.links.filter((_, j) => j !== i) })}>×</button>
+          <a href={safeHref(l.href)} target="_blank" rel="noreferrer" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--accent)", flex: 1 }}>{l.label ?? l.href}</a>
+          <IconButton size="sm" icon={X} label={t("Remove link")} onClick={() => up({ links: el.links.filter((_, j) => j !== i) })} />
         </div>
       ))}
       <form className="flex gap-1" onSubmit={(e) => {
@@ -160,11 +167,14 @@ function ElementProps({ el }: { el: Element }) {
       {node && view && (
         <>
           <label className="label" htmlFor="f-fill">{t("Fill colour in this view")}</label>
-          <div className="flex gap-1">
-            <input id="f-fill" type="color" value={String(node.style?.fill ?? def?.fill ?? "#f8fafc")} onChange={(e) => dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: { ...node.style, fill: e.target.value } }] }, t("Change colour"), { coalesce: true })} />
+          <div className="flex gap-1 items-center">
+            <input id="f-fill" type="color" value={currentFill} onChange={(e) => dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: { ...node.style, fill: e.target.value } }] }, t("Change colour"), { coalesce: true })} />
+            <span className="mono faint" style={{ fontSize: 11 }}>{currentFill}</span>
             {node.style?.fill && (
               <button
-                className="btn"
+                type="button"
+                className="btn sm"
+                style={{ marginLeft: "auto" }}
                 onClick={() => {
                   const { fill: _, ...rest } = node.style ?? {};
                   dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: Object.keys(rest).length ? rest : undefined }] }, t("Change colour"));
@@ -173,6 +183,19 @@ function ElementProps({ el }: { el: Element }) {
                 {t("Reset")}
               </button>
             )}
+          </div>
+          <div className="swatch-grid">
+            {COLOR_SWATCHES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className="swatch-btn"
+                aria-label={t("Set colour {color}", { color: c })}
+                aria-pressed={currentFill.toLowerCase() === c}
+                style={{ background: c }}
+                onClick={() => dispatch({ type: "updateNodes", view: view.id, nodes: [{ element: el.id, style: { ...node.style, fill: c } }] }, t("Change colour"))}
+              />
+            ))}
           </div>
         </>
       )}
@@ -189,10 +212,10 @@ function ElementProps({ el }: { el: Element }) {
         if (!mine.length) return null;
         const shown = new Set(view.edges.map((e) => e.relationship));
         return (
-          <details>
-            <summary className="label" style={{ cursor: "pointer" }}>{t("Relationships in this view ({shown} of {total} shown)", { shown: mine.filter((r) => shown.has(r.id)).length, total: mine.length })}</summary>
+          <details className="prop-details">
+            <summary><ChevronRight size={12} strokeWidth={2} aria-hidden /> {t("Relationships in this view ({shown} of {total} shown)", { shown: mine.filter((r) => shown.has(r.id)).length, total: mine.length })}</summary>
             {mine.map((r) => (
-              <label key={r.id} className="flex items-center gap-2" style={{ fontSize: 12 }}>
+              <label key={r.id} className="flex items-center gap-2" style={{ fontSize: 12, paddingTop: 2 }}>
                 <input type="checkbox" checked={shown.has(r.id)} onChange={(e) => dispatch(e.target.checked ? { type: "putEdge", view: view.id, edge: { relationship: r.id } } : { type: "removeEdge", view: view.id, relationship: r.id }, t("Show or hide relationship"))} />
                 <span>{r.source === el.id ? "→ " + ws.elements[r.target]?.name : "← " + ws.elements[r.source]?.name} <span className="muted">· {registry.relationshipType(r.type)?.name ?? r.type}</span></span>
               </label>
@@ -202,27 +225,33 @@ function ElementProps({ el }: { el: Element }) {
       })()}
       <div className="label">{t("Shown in views")}</div>
       {others.map((v) => (
-        <div
+        <button
           key={v.id}
-          className={`row${v.id === activeView ? " active" : ""}`}
-          style={{ paddingLeft: 4 }}
-          role="button"
-          tabIndex={0}
+          type="button"
+          className={`row row-btn${v.id === activeView ? " active" : ""}`}
+          style={{ marginLeft: 0, width: "100%" }}
           onClick={() => openViewTab(v.id)}
-          onKeyDown={(e) => e.key === "Enter" && openViewTab(v.id)}
         >
           {v.name} <span className="muted" style={{ marginLeft: "auto", fontSize: 11 }}>{registry.packs.get(v.notation)?.name}</span>
-        </div>
+        </button>
       ))}
       {!others.length && <div className="muted">{t("Not shown in any view")}</div>}
       {!!linked.length && <div className="label">{t("Decisions")}</div>}
       {linked.map((a) => (
-        <div key={a.id} className="row" style={{ paddingLeft: 4 }} role="button" tabIndex={0} onClick={() => set({ page: "adrs", openAdr: a.id })}>
+        <button key={a.id} type="button" className="row row-btn" style={{ marginLeft: 0, width: "100%" }} onClick={() => set({ page: "adrs", openAdr: a.id })}>
           {a.id} {a.title} <span className="chip" style={{ marginLeft: "auto" }}>{a.status}</span>
-        </div>
+        </button>
       ))}
       <Comments target={{ kind: "element", id: el.id }} />
-      <div className="muted" style={{ marginTop: 10, fontSize: 10 }}>{el.id}</div>
+      <div className="flex items-center gap-1" style={{ marginTop: 10 }}>
+        <span className="mono faint" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis" }}>{el.id}</span>
+        <IconButton
+          size="sm"
+          icon={Copy}
+          label={t("Copy ID")}
+          onClick={() => void navigator.clipboard.writeText(el.id).then(() => toast(t("Copied ID"), "ok")).catch(() => {})}
+        />
+      </div>
     </div>
   );
 }
@@ -268,10 +297,10 @@ function RelationshipProps({ id }: { id: Id }) {
         <Field label={t("Step number (dynamic views)")} type="number" value={edge.order === undefined ? "" : String(edge.order)} onCommit={(v) => dispatch({ type: "putEdge", view: view.id, edge: { ...edge, order: v === "" ? undefined : Number(v) } }, t("Edit step"))} />
       )}
       <div className="flex gap-2 mt-3" style={{ flexWrap: "wrap" }}>
-        <button className="btn" onClick={() => dispatch({ type: "updateRelationship", id, patch: { source: r.target, target: r.source } }, t("Reverse"))}>{t("Reverse direction")}</button>
-        {view && edge && <button className="btn" onClick={() => (dispatch({ type: "removeEdge", view: view.id, relationship: id }, t("Hide")), select())}>{t("Hide in this view")}</button>}
+        <button className="btn sm" onClick={() => dispatch({ type: "updateRelationship", id, patch: { source: r.target, target: r.source } }, t("Reverse"))}>{t("Reverse direction")}</button>
+        {view && edge && <button className="btn sm" onClick={() => (dispatch({ type: "removeEdge", view: view.id, relationship: id }, t("Hide")), select())}>{t("Hide in this view")}</button>}
         {view && edge?.waypoints?.length ? (
-          <button className="btn" onClick={() => dispatch({ type: "putEdge", view: view.id, edge: { ...edge, waypoints: undefined } }, t("Clear bend points"))}>
+          <button className="btn sm" onClick={() => dispatch({ type: "putEdge", view: view.id, edge: { ...edge, waypoints: undefined } }, t("Clear bend points"))}>
             {t("Clear bend points")}
           </button>
         ) : null}
@@ -314,15 +343,26 @@ function ViewProps({ id }: { id: Id }) {
           up({ properties });
         }} />
       ))}
-      <div className="mt-3">
-        <button className="btn" style={{ color: "var(--danger)" }} onClick={() => {
+      <div className="mt-4">
+        <Button variant="danger" icon={Trash2} onClick={() => {
           dispatch({ type: "removeView", id }, t("Delete view"));
           closeViewTab(id);
-        }}>{t("Delete view")}</button>
+        }}>{t("Delete view")}</Button>
       </div>
     </div>
   );
 }
+
+const MULTI_ALIGN = [
+  ["left", "Align left", AlignStartVertical],
+  ["hcenter", "Align centres horizontally", AlignCenterVertical],
+  ["right", "Align right", AlignEndVertical],
+  ["top", "Align top", AlignStartHorizontal],
+  ["vcenter", "Align centres vertically", AlignCenterHorizontal],
+  ["bottom", "Align bottom", AlignEndHorizontal],
+  ["hspace", "Distribute horizontally", AlignHorizontalSpaceAround],
+  ["vspace", "Distribute vertically", AlignVerticalSpaceAround],
+] as const;
 
 export function Properties({ width = 290 }: { width?: number }) {
   useRegistryVersion();
@@ -338,7 +378,15 @@ export function Properties({ width = 290 }: { width?: number }) {
       ) : selection.relationships.length === 1 && !selection.elements.length ? (
         <RelationshipProps id={selection.relationships[0]} />
       ) : count > 1 ? (
-        <div className="muted" style={{ padding: "0 10px" }}>{t("Use the toolbar to align or distribute the selection.")}</div>
+        <div style={{ padding: "0 10px 14px" }}>
+          <div className="label" style={{ marginTop: 4 }}>{t("Align & distribute")}</div>
+          <div className="flex gap-1" style={{ flexWrap: "wrap", marginBottom: 8 }}>
+            {MULTI_ALIGN.map(([id, label, Icon]) => (
+              <IconButton key={id} size="sm" variant="default" icon={Icon} label={t(label)} onClick={() => alignSelection(id)} />
+            ))}
+          </div>
+          <div className="muted">{t("Use the toolbar to align or distribute the selection.")}</div>
+        </div>
       ) : activeView ? (
         <ViewProps id={activeView} />
       ) : null}
@@ -366,8 +414,11 @@ function PluginPanel({ panel }: { panel: SidePanel }) {
       clearTimeout(timer);
     };
   }, [ws, panel, open]);
-  const bg = theme === "dark" ? "#14161a" : "#ffffff";
-  const fg = theme === "dark" ? "#eceef2" : "#111827";
+  const bg = theme === "dark" ? "#121215" : "#ffffff";
+  const surface2 = theme === "dark" ? "#1a1a1f" : "#f4f4f5";
+  const fg = theme === "dark" ? "#f4f4f5" : "#18181b";
+  const muted = theme === "dark" ? "#a1a1aa" : "#52525b";
+  const border = theme === "dark" ? "#26262c" : "#e4e4e7";
   return (
     <details open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)} style={{ borderTop: "1px solid var(--border)" }} data-panel={panel.id}>
       <summary className="h" style={{ cursor: "pointer" }}>{panel.title}</summary>
@@ -375,7 +426,7 @@ function PluginPanel({ panel }: { panel: SidePanel }) {
         <iframe
           title={panel.title}
           sandbox=""
-          srcDoc={`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}"><style>body{font:12px system-ui,sans-serif;margin:8px;color:${fg};background:${bg};color-scheme:${theme}}</style>${html}`}
+          srcDoc={`<!doctype html><html data-theme="${theme}"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}"><style>:root{--panel:${bg};--panel-2:${surface2};--surface-2:${surface2};--text:${fg};--muted:${muted};--border:${border};color-scheme:${theme}}body{font:12px system-ui,sans-serif;margin:8px;color:${fg};background:${bg}}</style>${html}</html>`}
           style={{ width: "100%", height: 180, border: 0, background: bg }}
         />
       )}

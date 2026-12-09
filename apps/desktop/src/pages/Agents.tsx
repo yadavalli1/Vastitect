@@ -98,7 +98,7 @@ export function AgentsPage() {
             {checked.errors.length ? (
               <>
                 <p className="sev-error" style={{ margin: "0 0 4px" }}>{t("{count} problem(s). Nothing was changed.", { count: checked.errors.length })}</p>
-                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>{checked.errors.map((e) => <li key={e}>{e}</li>)}</ul>
+                <ul className="prose-list" style={{ margin: 0, fontSize: 12 }}>{checked.errors.map((e) => <li key={e}>{e}</li>)}</ul>
               </>
             ) : (
               <p style={{ margin: 0 }}>{t("Valid: {summary}", { summary: checked.summary ?? "" })}</p>

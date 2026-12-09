@@ -4,8 +4,9 @@ import { dispatch, model, registry, select, set, useApp, useModel, useRegistryVe
 import { phaseLabel } from "../panels/Properties";
 import { TableExport } from "./Reports";
 import { t } from "../i18n";
-import { Table2 } from "lucide-react";
-import { PageHeader, safeHref } from "../ui";
+import { Table2, X } from "lucide-react";
+import { Button, IconButton, PageHeader, safeHref } from "../ui";
+import { Modal } from "../panels/Dialogs";
 
 const BUILTIN = ["name", "type", "owner", "lifecycle", "tags"] as const;
 
@@ -33,6 +34,8 @@ export function FactSheetsPage() {
   const [types, setTypes] = useState<string[]>([]);
   const [checked, setChecked] = useState<Set<Id>>(new Set());
   const [bulk, setBulk] = useState<{ field: string; value: string }>({ field: "owner", value: "" });
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [filterName, setFilterName] = useState("");
 
   const portfolio = useMemo(() => [...registry.packs.values()].flatMap((p) => p.globalProperties ?? []).filter((d) => d.group === "Portfolio"), [registry.version]);
   const usedTypes = useMemo(() => [...new Set(Object.values(elements).map((e) => e.type))].sort((a, b) => (registry.elementType(a)?.name ?? a).localeCompare(registry.elementType(b)?.name ?? b)), [elements]);
@@ -74,7 +77,10 @@ export function FactSheetsPage() {
     <div className="page wide" data-testid="factsheets-page">
       <PageHeader icon={Table2} title={t("Fact sheets")} description={t("Every element in the model, with ownership, lifecycle and portfolio ratings. Edit cells in place, or select rows to change many at once.")} actions={<TableExport table={table} base="fact-sheets" />} />
       <div className="flex items-center gap-2" style={{ flexWrap: "wrap", marginBottom: 12 }}>
-        <input className="input" style={{ width: 300 }} aria-label={t("Filter fact sheets")} placeholder={t("Filter… (type:, tag:, owner:, phase:, no:owner)")} value={q} onChange={(e) => setQ(e.target.value)} />
+        <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+          <input className="input" style={{ width: 300, paddingRight: q ? 28 : undefined }} aria-label={t("Filter fact sheets")} placeholder={t("Filter… (type:, tag:, owner:, phase:, no:owner)")} value={q} onChange={(e) => setQ(e.target.value)} />
+          {q && <span style={{ position: "absolute", right: 4 }}><IconButton size="sm" icon={X} label={t("Clear")} onClick={() => setQ("")} /></span>}
+        </div>
         <select className="input" style={{ width: "auto" }} aria-label={t("Element type")} value={types[0] ?? ""} onChange={(e) => setTypes(e.target.value ? [e.target.value] : [])}>
           <option value="">{t("All types")}</option>
           {usedTypes.map((ty) => <option key={ty} value={ty}>{registry.elementType(ty)?.name ?? ty}</option>)}
@@ -87,8 +93,8 @@ export function FactSheetsPage() {
           {savedFilters.map((f) => <option key={f.name}>{f.name}</option>)}
         </select>
         <button className="btn" disabled={!q && !types.length} onClick={() => {
-          const name = prompt(t("Name this filter"), q || types.join(", "));
-          if (name) dispatch({ type: "setSettings", patch: { savedFilters: [...savedFilters.filter((f) => f.name !== name), { name, query: q, types }] } }, t("Save filter"));
+          setFilterName(q || types.join(", "));
+          setSaveOpen(true);
         }}>{t("Save filter")}</button>
         <span className="faint" style={{ marginLeft: "auto" }}>{t("{count} elements", { count: rows.length })}</span>
       </div>
@@ -153,6 +159,54 @@ export function FactSheetsPage() {
           </tbody>
         </table>
       </div>
+      {saveOpen && (
+        <Modal
+          title={t("Save filter")}
+          onClose={() => setSaveOpen(false)}
+          footer={
+            <>
+              <Button onClick={() => setSaveOpen(false)}>{t("Cancel")}</Button>
+              <Button
+                variant="primary"
+                disabled={!filterName.trim()}
+                onClick={() => {
+                  const name = filterName.trim();
+                  if (!name) return;
+                  dispatch(
+                    { type: "setSettings", patch: { savedFilters: [...savedFilters.filter((f) => f.name !== name), { name, query: q, types }] } },
+                    t("Save filter"),
+                  );
+                  setSaveOpen(false);
+                }}
+              >
+                {t("Save")}
+              </Button>
+            </>
+          }
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = filterName.trim();
+              if (!name) return;
+              dispatch(
+                { type: "setSettings", patch: { savedFilters: [...savedFilters.filter((f) => f.name !== name), { name, query: q, types }] } },
+                t("Save filter"),
+              );
+              setSaveOpen(false);
+            }}
+          >
+            <label className="label" htmlFor="save-filter-name">{t("Name this filter")}</label>
+            <input
+              id="save-filter-name"
+              className="input"
+              autoFocus
+              value={filterName}
+              onChange={(e) => setFilterName(e.target.value)}
+            />
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }
