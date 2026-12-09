@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0
+
+### Never lose work
+- **Saved versions.** The app keeps versions of each workspace on this computer: when you open it,
+  every few minutes while you edit, whenever a save to the folder fails, and when you close it.
+  File > Compare saved versions… shows what restoring one would change and restores it in one undoable
+  step. After a crash with edits that never reached the folder, a banner offers to bring them back.
+- **Quit always saves first.** Quit, Cmd+Q and the Dock wait for the last autosave; if it fails, the
+  app stays open and asks. Discarded edits are still kept as a saved version.
+- Saves write every changed file to a temp file before replacing any, so a full disk or a permission
+  error leaves the folder as it was. A failed save keeps the previous workspace open instead of
+  switching away from it.
+
+### Editing and navigation
+- Copy, cut, paste and duplicate on the canvas, with right-click menus on nodes, the canvas and the
+  sidebar.
+- View tabs with Back and Forward, an edit-history drawer, a keyboard shortcuts sheet, a minimap,
+  snap-to-grid and a status bar.
+- Open a workspace folder from the command line (`vastitecture <folder>`), a native app menu (with a
+  proper application menu on macOS), and the window remembers its size and position.
+- Theme follows the system by default, with WCAG AA contrast in light and dark themes.
+
+### Plugins, AI and diagnostics
+- **Plugin time limits** in Settings: connectors, importers and exporters may run 5 minutes by
+  default, other plugin calls 30 seconds; both can be changed, or set to no limit.
+- AI settings can test the connection, and assistant requests can be cancelled.
+- Copy or export diagnostics (app version, OS and recent log) from Settings or the Help menu.
+
+### Look
+- New app icon and favicons, and vector pictograms on ArchiMate elements.
+- Parallel relationships between the same two elements are drawn apart instead of on top of each other.
+
+### Security
+- The desktop app sets a Content Security Policy, and only fetches http(s) URLs through its bridge.
+- Exports are written by the native side to the file you pick in the save dialog; the page can no
+  longer ask it to write to an arbitrary path.
+
 ## 0.5.1
 
 ### Fixes
