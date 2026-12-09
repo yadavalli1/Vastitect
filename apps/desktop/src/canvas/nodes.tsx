@@ -61,7 +61,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
   const look = resolveLook(def, el.properties);
   const g = shapeGeom(look.shape, w, h);
   const fill = data.fill ?? look.fill;
-  const ink = fill && !g.dashed ? contrastInk(fill, "var(--text)") : "var(--text)";
+  const ink = fill && !g.dashed ? contrastInk(fill, "#0f172a") : "var(--text)";
   const iconD = parseIconPath(look.icon);
   const top = g.top || def?.container === true || data.hasKids;
   const tech = typeof el.properties.technology === "string" ? el.properties.technology : "";

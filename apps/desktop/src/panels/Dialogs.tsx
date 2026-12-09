@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { diffPatch, type Command } from "@vastitecture/core";
-import { app, blankWorkspace, model, openViewTab, openWorkspace, resolveConflict, saveNow, set, toast, useApp } from "../state";
+import { app, blankWorkspace, model, openViewTab, openWorkspace, quitNow, resolveConflict, saveNow, set, toast, useApp } from "../state";
 import { LocalStorageFS, TauriFS, canPickFolder, explainFsError, isTauri, lastWorkspace, pickFolder, revealFolder } from "../platform";
 import type { WorkspaceFS } from "@vastitecture/core";
 import { SAMPLES } from "../sample";
@@ -313,14 +313,9 @@ export function CloseConfirmDialog() {
   const saveError = useApp((s) => s.saveError);
   const [busy, setBusy] = useState(false);
   if (!open) return null;
-  const destroyWindow = async () => {
-    if (isTauri) {
-      const { getCurrentWindow } = await import("@tauri-apps/api/window");
-      await getCurrentWindow().destroy();
-    } else {
-      set({ closeConfirmOpen: false });
-    }
-  };
+  // Quitting (not just destroying the window) so the session is marked as ended; discarded edits are
+  // still kept as a saved version on this computer and can be restored after a restart.
+  const destroyWindow = (discarding: boolean) => quitNow({ discarding });
   return (
     <Modal
       title={t("Unsaved changes could not be saved")}
@@ -328,7 +323,7 @@ export function CloseConfirmDialog() {
       footer={
         <>
           <Button onClick={() => set({ closeConfirmOpen: false })} disabled={busy}>{t("Cancel")}</Button>
-          <Button onClick={() => void destroyWindow()} disabled={busy}>{t("Discard & close")}</Button>
+          <Button onClick={() => void destroyWindow(true)} disabled={busy}>{t("Discard & close")}</Button>
           <Button
             variant="primary"
             disabled={busy}
@@ -336,7 +331,7 @@ export function CloseConfirmDialog() {
               setBusy(true);
               const ok = await saveNow();
               setBusy(false);
-              if (ok) await destroyWindow();
+              if (ok) await destroyWindow(false);
             }}
           >
             {t("Retry & close")}
@@ -345,6 +340,7 @@ export function CloseConfirmDialog() {
       }
     >
       <p>{t("Saving your latest edits to disk failed or timed out before closing.")}</p>
+      <p className="muted">{t("If you discard them, they are still kept as a saved version on this computer, so you can compare and restore them next time.")}</p>
       {saveError && <pre className="callout danger" style={{ whiteSpace: "pre-wrap" }}>{saveError}</pre>}
     </Modal>
   );

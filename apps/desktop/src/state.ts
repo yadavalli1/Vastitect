@@ -19,6 +19,7 @@ import { initDevMode } from "./pluginHostUi";
 import { recordDiagnostic } from "./diagnostics";
 import { t } from "./i18n";
 import { buildSample } from "./sample";
+import { beginSession, endSession, listVersions, loadVersion, recordVersion, type VersionMeta } from "./versions";
 
 export { registry };
 export const model = new ModelStore(emptyWorkspace());
@@ -96,6 +97,10 @@ interface AppState {
   loadIssues: { path: string; message: string }[];
   toast?: ToastNotice;
   devMode: boolean;
+  /** Saved versions dialog: true to open it, or the id of a version to select. */
+  versionsOpen?: boolean | number;
+  /** Edits from a previous session that never reached the folder, offered for recovery. */
+  resumeVersion?: VersionMeta;
   /** Which view each drilled-into view was opened from, for breadcrumbs. */
   cameFrom: Record<Id, Id>;
   /** Bumped when post-import layout finishes (lets tests and UI wait for it). */
@@ -293,6 +298,10 @@ let saving: Promise<boolean> = Promise.resolve(true);
 let editSeq = 0;
 let savedSeq = 0;
 let workspaceSession = 0;
+/** Which workspace saved versions belong to: "folder:<path>" or "store:<name>". */
+let versionKey: string | undefined;
+
+export const currentVersionKey = () => versionKey;
 
 export function currentWorkspaceSession() {
   return workspaceSession;
@@ -315,6 +324,7 @@ export function saveNow(): Promise<boolean> {
         await p.save(snapshot);
         if (session !== workspaceSession || p !== persister) return true;
         savedSeq = Math.max(savedSeq, snapshotSeq);
+        if (versionKey) void recordVersion(versionKey, snapshot, "autosave");
         if (editSeq === snapshotSeq) {
           set({ saveState: "saved", saveError: undefined });
         } else {
@@ -326,6 +336,8 @@ export function saveNow(): Promise<boolean> {
         const msg = explainFsError(e);
         console.error(e);
         recordDiagnostic("error", `Save failed: ${msg}`);
+        // Keep the edits on this computer even though the folder refused them, so they can be recovered.
+        if (versionKey && session === workspaceSession) void recordVersion(versionKey, snapshot, "unsaved");
         if (session === workspaceSession && p === persister) {
           set({ saveState: "error", saveError: msg });
           toast(t("Could not save: {error}", { error: msg }), "danger");
@@ -388,6 +400,72 @@ export async function tidyWorkspaceFiles() {
   toast(moved.length ? t("Tidied {count} file name(s)", { count: moved.length }) : t("All file names are already tidy"), "ok");
 }
 
+/**
+ * Keep a version of the workspace as opened, and if the previous session in it ended without closing
+ * normally and left edits that never reached the folder, offer them for comparison and recovery.
+ */
+async function startVersionSession(key: string, ws: Workspace, session: number) {
+  const unclean = beginSession(key);
+  if (unclean) {
+    const versions = await listVersions(key);
+    const fromThen = versions.filter((v) => v.session === unclean.session);
+    const lost = fromThen[0]?.reason === "unsaved" ? fromThen[0] : undefined;
+    if (lost && session === workspaceSession) set({ resumeVersion: lost });
+  }
+  await recordVersion(key, ws, "session-start");
+}
+
+/** Replace the model with a saved version, as one undoable step. The current state is kept as a version first. */
+export async function restoreVersion(id: number) {
+  const key = versionKey;
+  const found = await loadVersion(id);
+  if (!found || !key || key !== versionKey) return;
+  await recordVersion(key, model.state, "before-restore");
+  dispatch({ type: "replace", workspace: found.workspace }, t("Restore saved version"));
+  const s = app.getState();
+  const validTabs = s.openTabs.filter((v) => model.state.views[v]);
+  if (!s.activeView || !model.state.views[s.activeView]) {
+    const next = validTabs[0] ?? Object.keys(model.state.views)[0];
+    set({ activeView: next, openTabs: next && !validTabs.length ? [next] : validTabs });
+  } else if (validTabs.length !== s.openTabs.length) set({ openTabs: validTabs });
+  set({ resumeVersion: undefined, versionsOpen: undefined });
+  toast(t("Restored the saved version. Undo brings back what you had."), "ok");
+}
+
+/** Everything saved? Tries once more, waiting at most a few seconds, before an exit. */
+async function flushedForExit(): Promise<boolean> {
+  if (editSeq <= savedSeq && app.getState().saveState === "saved") return true;
+  const ok = await Promise.race([saveNow(), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
+  return ok && editSeq <= savedSeq && app.getState().saveState === "saved";
+}
+
+/** Mark the session as ended cleanly and keep a final version. */
+async function closeSession() {
+  if (!versionKey) return;
+  await Promise.race([recordVersion(versionKey, model.state, "session-end"), new Promise((r) => setTimeout(r, 1500))]);
+  endSession(versionKey);
+}
+
+/** Quit without saving further. Unsaved edits are still kept as a saved version on this computer. */
+export async function quitNow(opts: { discarding?: boolean } = {}) {
+  if (versionKey && opts.discarding) await recordVersion(versionKey, model.state, "unsaved", { force: true });
+  await closeSession();
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("app_quit");
+  } else set({ closeConfirmOpen: false });
+}
+
+/** Quit (menu, Cmd+Q, Dock): save first; if that fails, keep the app open and ask. */
+export async function requestQuit() {
+  if (await flushedForExit()) return quitNow();
+  set({ closeConfirmOpen: true });
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("app_quit_cancelled").catch(() => undefined);
+  }
+}
+
 export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
   performance.mark("vastitecture:open-start");
   // Finish (or flush) the current workspace's save first, so a pending autosave can never write the
@@ -415,8 +493,11 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   unwatch?.();
+  if (versionKey) endSession(versionKey);
   workspaceSession++;
   persister = nextPersister;
+  versionKey = fs instanceof TauriFS ? `folder:${fs.root}` : fs instanceof LocalStorageFS ? `store:${fs.name}` : `other:${fs.label}`;
+  void startVersionSession(versionKey, ws, workspaceSession);
   editSeq = 0;
   savedSeq = 0;
   model.reset(ws);
@@ -444,6 +525,8 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
     loadIssues: issues,
     conflicts: [],
     conflictsDeferred: false,
+    resumeVersion: undefined,
+    versionsOpen: undefined,
   });
   performance.mark("vastitecture:open-end");
   performance.measure("vastitecture:open", "vastitecture:open-start", "vastitecture:open-end");
@@ -457,6 +540,8 @@ export function blankWorkspace(name: string): Workspace {
 function flushOnExit() {
   window.addEventListener("beforeunload", () => {
     if (editSeq > savedSeq || app.getState().saveState !== "saved") void saveNow();
+    // Browser storage saves finish within this task; mark the session as ended normally if all is saved.
+    else if (versionKey) endSession(versionKey);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden" && (editSeq > savedSeq || app.getState().saveState === "dirty")) void saveNow();
@@ -464,14 +549,13 @@ function flushOnExit() {
   if (isTauri) {
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
       getCurrentWindow().onCloseRequested(async (event) => {
-        if (editSeq <= savedSeq && app.getState().saveState === "saved") return;
-        const ok = await Promise.race([saveNow(), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
-        if (!ok || editSeq > savedSeq || app.getState().saveState !== "saved") {
-          event.preventDefault();
-          set({ closeConfirmOpen: true });
-        }
+        if (await flushedForExit()) return void (await closeSession());
+        event.preventDefault();
+        set({ closeConfirmOpen: true });
       }),
     );
+    // Quit from the menu, Cmd+Q or the Dock: the native side waits for this to save, then quits.
+    void import("@tauri-apps/api/event").then(({ listen }) => listen("app-quit-requested", () => void requestQuit()));
   }
 }
 

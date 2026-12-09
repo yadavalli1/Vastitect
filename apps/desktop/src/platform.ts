@@ -221,13 +221,11 @@ export function pickFiles(accept = "", multiple = true): Promise<ImportInput[]> 
 
 export async function saveFile(name: string, data: string | Uint8Array | Blob, mime = "application/octet-stream") {
   if (isTauri) {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const path = await save({ defaultPath: name });
-    if (!path) return;
+    // The native side shows the save dialog and writes the file, so the page never chooses the path.
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
-    const hex = [...new TextEncoder().encode(path)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const hex = [...new TextEncoder().encode(name)].map((b) => b.toString(16).padStart(2, "0")).join("");
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("write_binary", bytes, { headers: { "x-file-path": hex } });
+    await invoke<boolean>("save_binary", bytes, { headers: { "x-file-name": hex } });
     return;
   }
   const blob = data instanceof Blob ? data : new Blob([data as BlobPart], { type: mime });

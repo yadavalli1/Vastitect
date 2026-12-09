@@ -273,18 +273,31 @@ export function parseIconPath(icon: string | undefined): string | null {
   return d;
 }
 
-/** Chooses high-contrast slate (#0f172a) or paper (#f8fafc) ink against a hex fill colour. */
-export function contrastInk(hexColor: string | undefined, fallback = "#0f172a"): string {
-  if (!hexColor) return fallback;
-  const raw = hexColor.trim();
+/** Red, green and blue (0–1) of a hex (#rgb, #rgba, #rrggbb, #rrggbbaa) or rgb()/rgba() colour, if it is one. */
+function parseRgb(color: string): [number, number, number] | undefined {
+  const raw = color.trim();
+  const fn = /^rgba?\(\s*([\d.]+)(%?)\s*[,\s]\s*([\d.]+)(%?)\s*[,\s]\s*([\d.]+)(%?)/i.exec(raw);
+  if (fn) {
+    const ch = (v: string, pct: string) => Math.min(1, Math.max(0, pct ? Number(v) / 100 : Number(v) / 255));
+    return [ch(fn[1], fn[2]), ch(fn[3], fn[4]), ch(fn[5], fn[6])];
+  }
   let hex = raw.startsWith("#") ? raw.slice(1) : raw;
-  if (/^[0-9a-fA-F]{3}$/.test(hex)) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
-  else if (!/^[0-9a-fA-F]{6}$/.test(hex)) return fallback;
-  const r = parseInt(hex.slice(0, 2), 16) / 255;
-  const g = parseInt(hex.slice(2, 4), 16) / 255;
-  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  if (/^[0-9a-fA-F]{3,4}$/.test(hex)) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+  else if (/^[0-9a-fA-F]{8}$/.test(hex)) hex = hex.slice(0, 6);
+  else if (!/^[0-9a-fA-F]{6}$/.test(hex)) return undefined;
+  return [parseInt(hex.slice(0, 2), 16) / 255, parseInt(hex.slice(2, 4), 16) / 255, parseInt(hex.slice(4, 6), 16) / 255];
+}
+
+/**
+ * Chooses high-contrast slate (#0f172a) or paper (#f8fafc) ink against a fill colour. For a colour
+ * it cannot read (a colour name, hsl()), it returns `fallback`: callers pass dark ink there, since
+ * custom fills are usually light, rather than the theme's text colour, which is light in dark mode.
+ */
+export function contrastInk(color: string | undefined, fallback = "#0f172a"): string {
+  const rgb = color ? parseRgb(color) : undefined;
+  if (!rgb) return fallback;
   const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  const L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  const L = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
   return L > 0.193 ? "#0f172a" : "#f8fafc";
 }
 

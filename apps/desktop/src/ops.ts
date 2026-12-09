@@ -445,6 +445,8 @@ export function toggleCollapse(viewId: Id, elementId: Id) {
 export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | { silent?: boolean; appendToLastUndo?: boolean } = false) {
   const silent = typeof opts === "boolean" ? opts : !!opts.silent;
   const appendToLastUndo = typeof opts === "boolean" ? false : !!opts.appendToLastUndo;
+  // Remember which undo step to join now: layout is async, and the user may make another edit meanwhile.
+  const appendTo = appendToLastUndo ? model.lastUndoEntry : undefined;
   const session = currentWorkspaceSession();
   const view = model.state.views[viewId];
   if (!view) return;
@@ -472,8 +474,8 @@ export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | 
       { type: "updateNodes", view: viewId, nodes },
       ...latest.edges.filter((e) => e.waypoints?.length).map((e) => ({ type: "putEdge" as const, view: viewId, edge: { ...e, waypoints: undefined } })),
     ];
-    if (silent) model.dispatch(cmds, { label: t("Auto-layout"), coalesce: false, context: { view: viewId }, appendToLastUndo });
-    else dispatch(cmds, t("Auto-layout"), { appendToLastUndo });
+    if (silent) model.dispatch(cmds, { label: t("Auto-layout"), coalesce: false, context: { view: viewId }, appendTo });
+    else dispatch(cmds, t("Auto-layout"), { appendTo });
     if (app.getState().activeView === viewId) window.dispatchEvent(new CustomEvent("vastitecture:fit"));
   } catch (e) {
     recordDiagnostic("error", `Auto-layout failed: ${e instanceof Error ? e.message : String(e)}`);

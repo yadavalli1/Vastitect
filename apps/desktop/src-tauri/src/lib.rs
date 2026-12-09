@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use vastitecture_shell as shell;
 
 const MAX_HTTP_BYTES: usize = 25 * 1024 * 1024;
@@ -62,6 +62,10 @@ struct AppState {
     config_dir: Arc<Mutex<Option<PathBuf>>>,
     log_dir: Arc<Mutex<Option<PathBuf>>>,
     window_state: Arc<Mutex<Option<WindowState>>>,
+    /// Set once the webview has flushed its saves and asked to quit, so the exit is not intercepted again.
+    quit_confirmed: Arc<AtomicBool>,
+    /// When the webview was last asked to save and quit, while it has not answered yet.
+    quit_requested_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl Default for AppState {
@@ -89,6 +93,8 @@ impl Default for AppState {
             config_dir: Arc::new(Mutex::new(None)),
             log_dir: Arc::new(Mutex::new(None)),
             window_state: Arc::new(Mutex::new(None)),
+            quit_confirmed: Arc::new(AtomicBool::new(false)),
+            quit_requested_at: Mutex::new(None),
         }
     }
 }
@@ -207,44 +213,54 @@ async fn ws_unwatch(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-fn decode_hex_path(hex: &str) -> Result<PathBuf, String> {
+fn decode_hex_utf8(hex: &str, what: &str) -> Result<String, String> {
     if hex.is_empty() || !hex.len().is_multiple_of(2) {
-        return Err("Invalid x-file-path header".into());
+        return Err(format!("Invalid {what} header"));
     }
     let mut raw = Vec::with_capacity(hex.len() / 2);
     for i in (0..hex.len()).step_by(2) {
-        let byte = u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| "Invalid x-file-path hex".to_string())?;
+        let byte = u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| format!("Invalid {what} hex"))?;
         raw.push(byte);
     }
-    let s = String::from_utf8(raw).map_err(|_| "Invalid UTF-8 file path".to_string())?;
-    Ok(PathBuf::from(s))
+    String::from_utf8(raw).map_err(|_| format!("Invalid UTF-8 in {what}"))
 }
 
-#[derive(Deserialize)]
-struct JsonBinaryPayload {
-    path: String,
-    bytes: Vec<u8>,
+/// Only a bare file name is accepted as the suggested name: the folder always comes from the user.
+fn suggested_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let clean: String = base.chars().filter(|c| !c.is_control()).take(200).collect();
+    if clean.is_empty() || clean == "." || clean == ".." { "export".into() } else { clean }
 }
 
+/// Save bytes to a file the user picks in the native save dialog. The webview never supplies the
+/// destination path, so a compromised page cannot write anywhere on disk. Returns false if cancelled.
 #[tauri::command]
-async fn write_binary(req: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let (path, bytes) = match req.body() {
-        tauri::ipc::InvokeBody::Raw(b) => {
-            let hex = req
-                .headers()
-                .get("x-file-path")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| "Missing x-file-path header".to_string())?;
-            (decode_hex_path(hex)?, b.clone())
-        }
-        tauri::ipc::InvokeBody::Json(val) => {
-            let parsed: JsonBinaryPayload = serde_json::from_value(val.clone()).map_err(|e| e.to_string())?;
-            (PathBuf::from(parsed.path), parsed.bytes)
-        }
+async fn save_binary(app: AppHandle, req: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let tauri::ipc::InvokeBody::Raw(bytes) = req.body() else {
+        return Err("save_binary expects raw bytes".into());
     };
-    tauri::async_runtime::spawn_blocking(move || shell::write_binary_atomic(&path, &bytes))
-        .await
-        .map_err(|e| e.to_string())?
+    let bytes = bytes.clone();
+    let name = req
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|h| decode_hex_utf8(h, "x-file-name"))
+        .transpose()?
+        .map(|n| suggested_file_name(&n))
+        .unwrap_or_else(|| "export".into());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_file_name(&name);
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        let Some(picked) = dialog.blocking_save_file() else { return Ok(false) };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        shell::write_binary_atomic(&path, &bytes)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -302,7 +318,12 @@ async fn search(app: AppHandle, state: State<'_, AppState>, root: String, query:
         let dirty = dirty_flag.swap(false, Ordering::SeqCst);
         let (_, index) = guard.as_mut().ok_or("Search index unavailable")?;
         if switched || dirty {
-            index.sync(&shell::read_all(&root_path)?)?;
+            // Keep the index marked stale if the sync fails, so the next search retries it.
+            let synced = shell::read_all(&root_path).and_then(|files| index.sync(&files));
+            if let Err(e) = synced {
+                dirty_flag.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
         }
         index.search(&query, 50)
     })
@@ -475,6 +496,10 @@ fn launch_path(state: State<'_, AppState>) -> Option<String> {
 async fn log_event(state: State<'_, AppState>, level: String, message: String) -> Result<(), String> {
     let dir = lock_or_recover(&state.log_dir).clone();
     let Some(dir) = dir else { return Ok(()) };
+    let level = match level.as_str() {
+        "debug" | "info" | "warn" | "error" => level,
+        _ => "info".to_string(),
+    };
     tauri::async_runtime::spawn_blocking(move || shell::append_log(&dir, &level, &message))
         .await
         .map_err(|e| e.to_string())?
@@ -511,18 +536,81 @@ fn load_window_state(config_dir: &Path) -> Option<WindowState> {
     serde_json::from_str::<WindowState>(&raw).ok().map(clamp_window_state)
 }
 
+const MENU_QUIT: &str = "menu:quit";
+const QUIT_EVENT: &str = "app-quit-requested";
+
+fn persist_window_state(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let cfg = lock_or_recover(&state.config_dir).clone();
+    let ws = lock_or_recover(&state.window_state).clone();
+    if let (Some(cfg), Some(ws)) = (cfg, ws) {
+        save_window_state(&cfg, &ws);
+    }
+}
+
+/// If the webview has not answered a quit request in this long, it is presumed hung and the next quit goes through.
+const QUIT_UNANSWERED: Duration = Duration::from_secs(15);
+
+/// Ask the webview to flush its saves before quitting. It answers with `app_quit`, or with
+/// `app_quit_cancelled` when it keeps the app open to ask the user. Returns false when the exit
+/// should simply go ahead: already confirmed, no window to flush, or a webview that never answered.
+fn request_quit(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    if state.quit_confirmed.load(Ordering::SeqCst) || app.get_webview_window("main").is_none() {
+        return false;
+    }
+    {
+        let mut pending = lock_or_recover(&state.quit_requested_at);
+        match *pending {
+            Some(at) if at.elapsed() > QUIT_UNANSWERED => return false,
+            Some(_) => {}
+            None => *pending = Some(std::time::Instant::now()),
+        }
+    }
+    app.emit(QUIT_EVENT, ()).is_ok()
+}
+
+/// The webview kept the app open (a save failed and it is asking the user what to do).
+#[tauri::command]
+fn app_quit_cancelled(state: State<'_, AppState>) {
+    *lock_or_recover(&state.quit_requested_at) = None;
+}
+
+/// Called by the webview once every edit is saved (or the user chose to discard them).
+#[tauri::command]
+fn app_quit(app: AppHandle, state: State<'_, AppState>) {
+    state.quit_confirmed.store(true, Ordering::SeqCst);
+    persist_window_state(&app);
+    app.exit(0);
+}
+
+/// True if at least a usable strip (title bar sized) of the window is on one of the monitors.
+fn visible_on_monitors(ws: &WindowState, monitors: &[(i32, i32, u32, u32)]) -> bool {
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let left = ws.x.max(mx);
+        let right = (ws.x.saturating_add(ws.width as i32)).min(mx.saturating_add(mw as i32));
+        let top = ws.y.max(my);
+        let bottom = (ws.y.saturating_add(40)).min(my.saturating_add(mh as i32));
+        right - left >= 100 && bottom - top >= 20
+    })
+}
+
 #[cfg(desktop)]
 fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+    // Quit is our own item, not the predefined one: the predefined Quit ends the process without a
+    // close event, so the webview would never get to flush its last autosave.
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit Vastitecture").accelerator("CmdOrCtrl+Q").build(app)?;
     let file = SubmenuBuilder::new(app, "File")
         .item(&MenuItemBuilder::with_id("menu:new-workspace", "New or open workspace…").build(app)?)
         .item(&MenuItemBuilder::with_id("menu:save", "Save now").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:versions", "Compare saved versions…").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("menu:import", "Import files…").build(app)?)
-        .item(&MenuItemBuilder::with_id("menu:paste-import", "Import from pasted text…").build(app)?)
-        .separator()
-        .item(&PredefinedMenuItem::quit(app, None)?)
-        .build()?;
+        .item(&MenuItemBuilder::with_id("menu:paste-import", "Import from pasted text…").build(app)?);
+    #[cfg(not(target_os = "macos"))]
+    let file = file.separator().item(&quit);
+    let file = file.build()?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .item(&PredefinedMenuItem::undo(app, None)?)
         .item(&PredefinedMenuItem::redo(app, None)?)
@@ -542,13 +630,43 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         .item(&MenuItemBuilder::with_id("menu:theme", "Toggle theme").build(app)?)
         .item(&MenuItemBuilder::with_id("menu:present", "Presentation mode").build(app)?)
         .build()?;
-    let help = SubmenuBuilder::new(app, "Help")
-        .item(&MenuItemBuilder::with_id("menu:page:settings", "Settings").build(app)?)
-        .item(&MenuItemBuilder::with_id("menu:diagnostics", "Copy diagnostics").build(app)?)
-        .separator()
-        .item(&MenuItemBuilder::with_id("menu:about", "About Vastitecture").build(app)?)
-        .build()?;
-    MenuBuilder::new(app).items(&[&file, &edit, &view, &help]).build()
+    #[cfg(target_os = "macos")]
+    {
+        // On macOS the first submenu is always shown as the application menu, so it must be one.
+        let app_menu = SubmenuBuilder::new(app, "Vastitecture")
+            .item(&MenuItemBuilder::with_id("menu:about", "About Vastitecture").build(app)?)
+            .separator()
+            .item(&MenuItemBuilder::with_id("menu:page:settings", "Settings…").accelerator("Cmd+,").build(app)?)
+            .separator()
+            .item(&PredefinedMenuItem::services(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .separator()
+            .item(&quit)
+            .build()?;
+        let window = SubmenuBuilder::new(app, "Window")
+            .item(&PredefinedMenuItem::minimize(app, None)?)
+            .item(&PredefinedMenuItem::maximize(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::close_window(app, None)?)
+            .build()?;
+        let help = SubmenuBuilder::new(app, "Help")
+            .item(&MenuItemBuilder::with_id("menu:diagnostics", "Copy diagnostics").build(app)?)
+            .build()?;
+        MenuBuilder::new(app).items(&[&app_menu, &file, &edit, &view, &window, &help]).build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let help = SubmenuBuilder::new(app, "Help")
+            .item(&MenuItemBuilder::with_id("menu:page:settings", "Settings").build(app)?)
+            .item(&MenuItemBuilder::with_id("menu:diagnostics", "Copy diagnostics").build(app)?)
+            .separator()
+            .item(&MenuItemBuilder::with_id("menu:about", "About Vastitecture").build(app)?)
+            .build()?;
+        MenuBuilder::new(app).items(&[&file, &edit, &view, &help]).build()
+    }
 }
 
 fn install_panic_hook() {
@@ -582,8 +700,19 @@ pub fn run() {
                 if let Some(ws) = load_window_state(&cfg) {
                     *lock_or_recover(&state.window_state) = Some(ws.clone());
                     if let Some(win) = app.get_webview_window("main") {
+                        let monitors: Vec<(i32, i32, u32, u32)> = win
+                            .available_monitors()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+                            .collect();
                         let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize { width: ws.width, height: ws.height }));
-                        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x: ws.x, y: ws.y }));
+                        // A monitor may have been unplugged since: only restore a position that is still on screen.
+                        if monitors.is_empty() || visible_on_monitors(&ws, &monitors) {
+                            let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x: ws.x, y: ws.y }));
+                        } else {
+                            let _ = win.center();
+                        }
                         if ws.maximized {
                             let _ = win.maximize();
                         }
@@ -596,7 +725,13 @@ pub fn run() {
                 if let Ok(menu) = build_menu(app.handle()) {
                     let _ = app.set_menu(menu);
                     app.on_menu_event(|handle, event| {
-                        let _ = handle.emit("menu-action", event.id().as_ref());
+                        if event.id().as_ref() == MENU_QUIT {
+                            if !request_quit(handle) {
+                                handle.exit(0);
+                            }
+                        } else {
+                            let _ = handle.emit("menu-action", event.id().as_ref());
+                        }
                     });
                 }
             }
@@ -633,7 +768,9 @@ pub fn run() {
             ws_apply_changes,
             ws_watch,
             ws_unwatch,
-            write_binary,
+            save_binary,
+            app_quit,
+            app_quit_cancelled,
             git_files_at,
             read_tree,
             git_log,
@@ -651,8 +788,19 @@ pub fn run() {
             log_event,
             get_diagnostics
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Vastitecture");
+        .build(tauri::generate_context!())
+        .expect("error while building Vastitecture")
+        .run(|handle, event| match event {
+            // An exit that did not come from us (Dock > Quit on macOS, OS shutdown prompts): hold it
+            // until the webview has saved. Exits with a code come from app_quit, restart or the updater.
+            RunEvent::ExitRequested { code: None, api, .. } => {
+                if request_quit(handle) {
+                    api.prevent_exit();
+                }
+            }
+            RunEvent::Exit => persist_window_state(handle),
+            _ => {}
+        });
 }
 
 #[cfg(test)]
@@ -675,13 +823,22 @@ mod tests {
     }
 
     #[test]
-    fn decode_hex_path_handles_unicode_and_rejects_bad_input() {
-        let orig = "/tmp/arch/Übersicht model.png";
+    fn decode_hex_handles_unicode_and_rejects_bad_input() {
+        let orig = "Übersicht model.png";
         let hex: String = orig.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(decode_hex_path(&hex).unwrap(), PathBuf::from(orig));
-        assert!(decode_hex_path("").is_err());
-        assert!(decode_hex_path("abc").is_err());
-        assert!(decode_hex_path("zzzz").is_err());
+        assert_eq!(decode_hex_utf8(&hex, "x-file-name").unwrap(), orig);
+        assert!(decode_hex_utf8("", "x").is_err());
+        assert!(decode_hex_utf8("abc", "x").is_err());
+        assert!(decode_hex_utf8("zzzz", "x").is_err());
+    }
+
+    #[test]
+    fn suggested_file_name_drops_folders() {
+        assert_eq!(suggested_file_name("view.png"), "view.png");
+        assert_eq!(suggested_file_name("/etc/passwd"), "passwd");
+        assert_eq!(suggested_file_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(suggested_file_name(".."), "export");
+        assert_eq!(suggested_file_name(""), "export");
     }
 
     #[test]
@@ -693,6 +850,20 @@ mod tests {
         let loaded = load_window_state(&dir).unwrap();
         assert_eq!(loaded, WindowState { x: 60, y: 60, width: 900, height: 600, maximized: true });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restored_window_must_overlap_a_monitor() {
+        let ws = WindowState { x: 100, y: 100, width: 1200, height: 800, maximized: false };
+        let primary = (0, 0, 1920, 1080);
+        assert!(visible_on_monitors(&ws, &[primary]));
+        // Was on a second monitor to the right that has been unplugged.
+        let gone = WindowState { x: 2500, y: 200, ..ws.clone() };
+        assert!(!visible_on_monitors(&gone, &[primary]));
+        assert!(visible_on_monitors(&gone, &[primary, (1920, 0, 2560, 1440)]));
+        // Title bar above the top of the screen is not reachable.
+        let above = WindowState { x: 100, y: -500, ..ws };
+        assert!(!visible_on_monitors(&above, &[primary]));
     }
 
     #[test]

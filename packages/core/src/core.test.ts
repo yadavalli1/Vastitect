@@ -350,5 +350,21 @@ describe("store history, appendToLastUndo and cycle guards", () => {
     expect(store.state).toEqual(before);
     expect(store.history.redo[0].label).toBe("Import");
   });
+
+  it("appendTo joins only the undo step it was captured from, even if the user edited meanwhile", () => {
+    const { store, sysA, web } = sample();
+    store.dispatch({ type: "updateElement", id: web.id, patch: { name: "Child view" } }, { label: "Open child view" });
+    const depth = store.history.undo.length;
+    const token = store.lastUndoEntry;
+    // A slow layout is still running when the user renames something.
+    store.dispatch({ type: "updateElement", id: sysA.id, patch: { name: "Renamed" } }, { label: "Rename" });
+    store.dispatch({ type: "updateElement", id: web.id, patch: { description: "laid out" } }, { label: "Auto-layout", appendTo: token });
+    expect(store.history.undo.slice(0, 3).map((e) => e.label)).toEqual(["Auto-layout", "Rename", "Open child view"]);
+    // Still on top: joins it.
+    const top = store.lastUndoEntry;
+    store.dispatch({ type: "updateElement", id: web.id, patch: { description: "again" } }, { label: "Auto-layout 2", appendTo: top });
+    expect(store.history.undo.length).toBe(depth + 2);
+    expect(store.history.undo.slice(0, 3).map((e) => e.label)).toEqual(["Auto-layout", "Rename", "Open child view"]);
+  });
 });
 

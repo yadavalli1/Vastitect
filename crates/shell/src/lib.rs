@@ -16,6 +16,32 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// A temp file name next to `path` that no other write in this process is using at the same time.
+fn temp_sibling(path: &Path) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().ok_or("No parent directory")?;
+    let name = path.file_name().ok_or("No file name")?.to_string_lossy();
+    Ok(dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+}
+
+/// Write and flush `bytes` to a fresh temp file next to `path`, returning the temp path.
+fn stage(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let dir = path.parent().ok_or("No parent directory")?;
+    fs::create_dir_all(dir).map_err(err)?;
+    let tmp = temp_sibling(path)?;
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    Ok(tmp)
+}
+
 /// True for paths that are part of the workspace format.
 pub fn is_workspace_path(rel: &str) -> bool {
     rel == "vastitecture.yaml"
@@ -89,15 +115,11 @@ pub fn read_all(root: &Path) -> Result<BTreeMap<String, String>> {
 /// Atomic write: temp file in the same directory, then rename.
 pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<()> {
     let path = resolve(root, rel)?;
-    let dir = path.parent().ok_or("No parent directory")?;
-    fs::create_dir_all(dir).map_err(err)?;
-    let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
-    {
-        let mut f = fs::File::create(&tmp).map_err(err)?;
-        f.write_all(content.as_bytes()).map_err(err)?;
-        f.sync_all().map_err(err)?;
-    }
-    fs::rename(&tmp, &path).map_err(err)
+    let tmp = stage(&path, content.as_bytes())?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        err(e)
+    })
 }
 
 /// Write a set of files under `dir` (creating it), refusing paths that leave it. Returns `dir`.
@@ -125,17 +147,41 @@ pub fn remove_file(root: &Path, rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Apply a batch of workspace writes and removals atomically per file, validating every path first.
+/// Apply a batch of workspace writes and removals. Every path is checked and every new file's
+/// content is written and flushed to a temp file first, so a full disk, a permission error or a bad
+/// path changes nothing. Only then are the temp files renamed into place and removals done: renames
+/// within a folder are near-instant, but not one transaction, so a failure there can leave part of
+/// the batch applied (the caller re-saves what is left on its next save).
 pub fn apply_changes(root: &Path, writes: &BTreeMap<String, String>, removes: &[String]) -> Result<Vec<String>> {
+    let mut targets = Vec::with_capacity(writes.len());
     for rel in writes.keys().chain(removes.iter()) {
         if !is_workspace_path(rel) {
             return Err(format!("Refusing non-workspace path: {rel}"));
         }
         resolve(root, rel)?;
     }
-    let mut changed = Vec::with_capacity(writes.len() + removes.len());
     for (rel, content) in writes {
-        write_file(root, rel, content)?;
+        let path = resolve(root, rel)?;
+        match stage(&path, content.as_bytes()) {
+            Ok(tmp) => targets.push((rel, tmp, path)),
+            Err(e) => {
+                for (_, tmp, _) in &targets {
+                    let _ = fs::remove_file(tmp);
+                }
+                return Err(format!("Could not write {rel}: {e}"));
+            }
+        }
+    }
+    let mut changed = Vec::with_capacity(writes.len() + removes.len());
+    let mut pending = targets.into_iter();
+    while let Some((rel, tmp, path)) = pending.next() {
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            for (_, rest, _) in pending {
+                let _ = fs::remove_file(rest);
+            }
+            return Err(format!("Could not replace {rel}: {e}"));
+        }
         changed.push(rel.clone());
     }
     for rel in removes {
@@ -147,25 +193,11 @@ pub fn apply_changes(root: &Path, writes: &BTreeMap<String, String>, removes: &[
 
 /// Write arbitrary bytes atomically via a sibling temporary file and rename.
 pub fn write_binary_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().ok_or("No parent directory")?;
-    let name = path.file_name().ok_or("No file name")?.to_string_lossy();
-    fs::create_dir_all(dir).map_err(err)?;
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
+    let tmp = stage(path, bytes)?;
+    fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        return Err(err(e));
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err(e));
-    }
-    Ok(())
+        err(e)
+    })
 }
 
 /// Validate that an outgoing HTTP bridge URL uses http:// or https:// and contains no control characters.
@@ -930,6 +962,17 @@ mod cloud_tests {
         bad_writes.insert("../escape.yaml".into(), "x".into());
         assert!(apply_changes(&root, &bad_writes, &[]).is_err());
         assert!(!root.join("views/c4/ctx.yaml").exists());
+
+        // A write that cannot be staged (its folder is a file) leaves every other file untouched.
+        fs::create_dir_all(root.join("views")).unwrap();
+        fs::write(root.join("views/c4"), "not a folder").unwrap();
+        let mut blocked = BTreeMap::new();
+        blocked.insert("vastitecture.yaml".into(), "format: 1\nname: Changed\n".into());
+        blocked.insert("views/c4/ctx.yaml".into(), "id: v\n".into());
+        assert!(apply_changes(&root, &blocked, &[]).is_err());
+        assert_eq!(fs::read_to_string(root.join("vastitecture.yaml")).unwrap(), "format: 1\nname: Batch\n");
+        assert!(fs::read_dir(&root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        fs::remove_file(root.join("views/c4")).unwrap();
 
         let removes = vec!["model/elements/c4/container/api.yaml".into()];
         apply_changes(&root, &BTreeMap::new(), &removes).unwrap();

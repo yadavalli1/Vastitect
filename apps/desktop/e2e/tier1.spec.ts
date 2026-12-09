@@ -182,3 +182,37 @@ test("settings AI Test connection and Copy diagnostics", async ({ page }) => {
   await page.getByRole("button", { name: "Copy diagnostics" }).click();
   await expect(page.getByTestId("diag-status")).toBeVisible();
 });
+
+test("saved versions: compare the version from when the workspace was opened, restore it, and undo", async ({ page }) => {
+  await page.goto("/");
+  await newWorkspace(page, "t1-versions");
+  await newView(page, "C4 model", "Versions View");
+  await page.getByTestId("palette").getByRole("button", { name: "Person" }).click();
+  await expect.poll(async () => Object.keys((await state(page)).elements).length).toBe(1);
+  await expect(page.getByTestId("save-state")).toHaveText("Saved");
+
+  await page.evaluate(() => (window as any).__vastitecture.app.setState({ versionsOpen: true }));
+  const dialog = page.getByTestId("versions");
+  await expect(dialog.getByRole("option").first()).toBeVisible();
+  // The newest version is either the session start or the first autosave; pick the opened one.
+  await dialog.getByRole("option", { name: /Opened/ }).last().click();
+  await expect(dialog.getByTestId("version-diff")).toContainText("Person");
+
+  await page.getByRole("button", { name: "Restore this version" }).click();
+  await expect.poll(async () => Object.keys((await state(page)).elements).length).toBe(0);
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => Object.keys((await state(page)).elements).length).toBe(1);
+});
+
+test("plugin time limits are configurable and kept across restarts", async ({ page }) => {
+  await page.goto("/");
+  await go(page, "Settings");
+  const long = page.getByLabel("Connectors, importers and exporters");
+  await expect(long).toHaveValue("300");
+  await long.fill("900");
+  await page.reload();
+  await go(page, "Settings");
+  await expect(page.getByLabel("Connectors, importers and exporters")).toHaveValue("900");
+  await page.getByRole("button", { name: "Reset to defaults" }).click();
+  await expect(page.getByLabel("Connectors, importers and exporters")).toHaveValue("300");
+});

@@ -18,6 +18,7 @@ import { SearchDialog } from "./panels/Search";
 import { HistoryPanel } from "./panels/History";
 import { AboutDialog, CloseConfirmDialog, ConflictDialog, Modal, ReviewDialog, WorkspaceDialog } from "./panels/Dialogs";
 import { ShortcutsDialog } from "./panels/ShortcutsDialog";
+import { VersionsDialog } from "./panels/Versions";
 import { BrandMark } from "./BrandMark";
 import { pages } from "./pages/registry";
 import "./pages";
@@ -463,6 +464,7 @@ export function App() {
         const st = app.getState();
         if (id === "menu:new-workspace") set({ newOpen: true });
         else if (id === "menu:save") void saveNow();
+        else if (id === "menu:versions") set({ versionsOpen: true });
         else if (id === "menu:import") void importFiles();
         else if (id === "menu:paste-import") setPasting(true);
         else if (id === "menu:page:diagram") set({ page: "diagram" });
@@ -646,9 +648,27 @@ export function App() {
         {about && <AboutDialog onClose={() => setAbout(false)} />}
         <ConflictDialog />
         <CloseConfirmDialog />
+        <VersionsDialog />
         <PluginApproval />
-        {(s.saveState === "error" || (s.conflicts.length > 0 && s.conflictsDeferred) || !!s.loadIssues.length) && (
+        {(s.saveState === "error" || (s.conflicts.length > 0 && s.conflictsDeferred) || !!s.loadIssues.length || !!s.resumeVersion) && (
           <div className="banner-stack">
+            {s.resumeVersion && (
+              <div className="callout warn" role="alert" data-testid="resume-banner">
+                <TriangleAlert size={16} strokeWidth={1.8} className="sev-warning" style={{ flex: "none", marginTop: 1 }} aria-hidden />
+                <div style={{ flex: 1 }}>
+                  <strong>{t("Recovered edits from your last session")}</strong>
+                  <div className="muted" style={{ margin: "2px 0 8px" }}>
+                    {t("Vastitecture did not close normally, and edits from {when} never reached the workspace folder. They were kept on this computer.", {
+                      when: new Date(s.resumeVersion.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+                    })}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="primary" onClick={() => set({ versionsOpen: s.resumeVersion!.id })}>{t("Compare and restore")}</Button>
+                    <Button size="sm" onClick={() => set({ resumeVersion: undefined })}>{t("Dismiss")}</Button>
+                  </div>
+                </div>
+              </div>
+            )}
             {s.saveState === "error" && (
               <div className="callout danger" role="alert" data-testid="save-error-banner">
                 <TriangleAlert size={16} strokeWidth={1.8} className="sev-error" style={{ flex: "none", marginTop: 1 }} aria-hidden />
