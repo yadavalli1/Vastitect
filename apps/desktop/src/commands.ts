@@ -25,6 +25,7 @@ export function commands(): AppCommand[] {
     { id: "redo", label: t("Redo"), keys: "Mod+Shift+Z", run: redo },
     { id: "history", label: t("Toggle edit history"), run: () => set({ historyOpen: !s.historyOpen, ...(!s.historyOpen ? { chatOpen: false, inspectorOpen: true } : {}) }) },
     { id: "save", label: t("Save now"), keys: "Mod+S", run: async () => void (await saveNow()) },
+    { id: "versions", label: t("Compare saved versions…"), run: () => set({ versionsOpen: true }) },
     { id: "search", label: t("Search everything"), keys: "Mod+P", run: () => set({ searchOpen: true }) },
     { id: "shortcuts", label: t("Keyboard shortcuts"), keys: "?", run: () => set({ shortcutsOpen: !app.getState().shortcutsOpen }) },
     { id: "back", label: t("Back to previous view"), keys: "Alt+Left", run: navBack },

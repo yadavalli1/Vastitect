@@ -172,6 +172,8 @@ test("FactSheets Save filter opens Radix dialog without window.prompt", async ({
 
 test("narrow 900x600 viewport fits chrome without horizontal overflow and dialogs pass WCAG 2.1 AA", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
+  // Scan dialogs at rest: mid fade-in, their text is partly transparent and fails contrast checks at random.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await newWorkspace(page, "ui-responsive", "sample");
   await openView(page, "Online Shop – containers");

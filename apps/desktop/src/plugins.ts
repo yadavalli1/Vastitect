@@ -3,6 +3,7 @@ import { PluginHost, parseManifest, rewriteSdkImport, workerBootstrapSource, SDK
 import BuiltinWorker from "./builtin.worker?worker";
 import { httpFetch, isTauri, secrets } from "./platform";
 import { recordDiagnostic } from "./diagnostics";
+import { callTimeoutMs } from "./pluginTimeouts";
 
 export const registry = new Registry();
 export const hostServices = { fetch: httpFetch, getSecret: secrets.get };
@@ -26,6 +27,10 @@ const changed = () => {
   for (const l of listeners) l();
 };
 
+const MAX_BUILTIN_RESTARTS = 3;
+const RESTART_WINDOW_MS = 60_000;
+const builtinRestarts: number[] = [];
+
 /** Built-ins run in one worker and register through the same plugin API as third-party plugins. */
 export function activateBuiltins(): Promise<void> {
   const worker = new BuiltinWorker();
@@ -48,11 +53,19 @@ export function activateBuiltins(): Promise<void> {
       }
       worker.terminate();
       changed();
+      // Restart, but not forever: a plugin that fails on every start would otherwise loop.
+      const now = Date.now();
+      while (builtinRestarts.length && now - builtinRestarts[0] > RESTART_WINDOW_MS) builtinRestarts.shift();
+      if (builtinRestarts.length >= MAX_BUILTIN_RESTARTS) {
+        recordDiagnostic("error", `Built-in plugins stopped after ${MAX_BUILTIN_RESTARTS} restarts in ${RESTART_WINDOW_MS / 1000} s`);
+        return;
+      }
+      builtinRestarts.push(now);
       void activateBuiltins().catch((err) => recordDiagnostic("error", `Built-in plugin recovery failed: ${String(err)}`));
     };
     worker.onmessage = (event: MessageEvent<{ t: string; manifests: PluginManifest[] }>) => {
       if (event.data.t !== "hello") return;
-      const host = new PluginHost(worker as unknown as Port, registry, event.data.manifests, hostServices);
+      const host = new PluginHost(worker as unknown as Port, registry, event.data.manifests, hostServices, { callTimeoutMs });
       host.onChange = changed;
       for (const m of event.data.manifests) loaded.set(m.id, { manifest: m, origin: "builtin", host, worker });
       Promise.all(event.data.manifests.map((m) => host.ready(m.id))).then(
@@ -136,7 +149,7 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
     for (const url of blobUrls) URL.revokeObjectURL(url);
     throw e;
   }
-  const host = new PluginHost(worker as unknown as Port, registry, [manifest], hostServices);
+  const host = new PluginHost(worker as unknown as Port, registry, [manifest], hostServices, { callTimeoutMs });
   host.onChange = changed;
   worker.onerror = (e) => {
     const p = host.plugins.get(manifest.id)!;

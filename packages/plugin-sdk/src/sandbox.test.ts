@@ -1,7 +1,7 @@
 import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, type NotationPack } from "@vastitecture/core";
-import { PluginHost, guestMain, parseManifest, type Port, type PluginManifest } from "./index";
+import { DEFAULT_CALL_TIMEOUTS_MS, PluginHost, guestMain, parseManifest, type Port, type PluginManifest } from "./index";
 
 /** Wire a host and a guest together over a real MessageChannel, so everything is structured-cloned. */
 function sandbox(manifest: PluginManifest, plugin: { activate(ctx: any): unknown }, services = {}) {
@@ -150,6 +150,41 @@ describe("plugin sandbox", () => {
     ]);
     await host.ready("test.plugin");
     await expect(registry.validators.get("hung")!.run(emptyWorkspace())).rejects.toThrow(/timed out/);
+    host.dispose();
+    port1.close();
+    port2.close();
+  });
+
+  it("chooses the call timeout per capability, and treats 0 as no limit", async () => {
+    expect(DEFAULT_CALL_TIMEOUTS_MS.connector).toBeGreaterThan(DEFAULT_CALL_TIMEOUTS_MS.validator);
+    const { port1, port2 } = new MessageChannel();
+    const wrap = (p: typeof port1): Port => {
+      const port: Port = { postMessage: (m) => p.postMessage(m), onmessage: null };
+      p.on("message", (data) => port.onmessage?.({ data }));
+      return port;
+    };
+    const registry = new Registry();
+    const seen: string[] = [];
+    const caps = ["validator", "exporter"] as const;
+    const host = new PluginHost(wrap(port1), registry, [manifest({ capabilities: [...caps] })], {}, {
+      callTimeoutMs: (cap, method) => (seen.push(`${cap}.${method}`), cap === "validator" ? 30 : 0),
+    });
+    const fromSource = new Function(`return (${guestMain.toString()})`)() as typeof guestMain;
+    void fromSource(wrap(port2), [
+      {
+        manifest: manifest({ capabilities: [...caps] }),
+        plugin: {
+          activate(ctx: any) {
+            ctx.validators.register({ id: "hung", run: () => new Promise(() => {}) });
+            ctx.exporters.register({ id: "slow", name: "Slow", extension: "txt", run: () => new Promise((r) => setTimeout(() => r("done"), 80)) });
+          },
+        },
+      },
+    ]);
+    await host.ready("test.plugin");
+    await expect(registry.validators.get("hung")!.run(emptyWorkspace())).rejects.toThrow(/validator call "run" timed out/);
+    await expect((registry.exporters.get("slow") as any).run()).resolves.toBe("done");
+    expect(seen).toEqual(["validator.run", "exporter.run"]);
     host.dispose();
     port1.close();
     port2.close();

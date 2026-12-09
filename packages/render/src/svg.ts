@@ -84,7 +84,7 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     const g = shapeGeom(look.shape, r.w, r.h);
     // The fill comes from workspace or imported view styles: only a plain colour reaches the attribute.
     const fill = safeColor(n.style?.fill ?? look.fill ?? theme.fill, theme.fill);
-    const dark = look.fill || n.style?.fill ? contrastInk(fill, theme.text) : theme.text;
+    const dark = look.fill || n.style?.fill ? contrastInk(fill, "#0f172a") : theme.text;
     body.push(`<g transform="translate(${r.x} ${r.y})" role="img" aria-label="${esc(`${def?.name ?? el.type}: ${el.name}`)}">`);
     for (const p of g.parts) {
       if (p.role === "body") body.push(`<path d="${p.d}" fill="${g.dashed ? "none" : fill}" stroke="${theme.stroke}" stroke-width="1.5"${g.dashed ? ' stroke-dasharray="6 4"' : ""}/>`);

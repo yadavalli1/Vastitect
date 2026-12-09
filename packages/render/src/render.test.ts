@@ -77,6 +77,10 @@ describe("svg export", () => {
     expect(contrastInk("#1e1b4b")).toBe("#f8fafc");
     expect(contrastInk("#0f172a")).toBe("#f8fafc");
     expect(contrastInk(undefined, "#334155")).toBe("#334155");
+    expect(contrastInk("rgb(30, 27, 75)")).toBe("#f8fafc");
+    expect(contrastInk("rgba(254,243,199,0.9)")).toBe("#0f172a");
+    expect(contrastInk("#1e1b4bff")).toBe("#f8fafc");
+    expect(contrastInk("lightyellow", "#0f172a")).toBe("#0f172a");
 
     const reg = new Registry();
     reg.registerPack({

@@ -4,6 +4,7 @@ import { aiFetch, aiSettings, useAiSettings } from "../ai";
 import { collectDiagnostics } from "../diagnostics";
 import { isTauri, saveFile, secrets } from "../platform";
 import { setDevMode } from "../pluginHostUi";
+import { DEFAULT_PLUGIN_TIMEOUTS, pluginTimeouts, usePluginTimeouts } from "../pluginTimeouts";
 import { model, setTheme, toast, useApp } from "../state";
 import { t } from "../i18n";
 import { ClipboardCopy, Download, KeyRound, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Wifi } from "lucide-react";
@@ -11,6 +12,7 @@ import { PageHeader } from "../ui";
 
 export function SettingsPage() {
   const ai = useAiSettings();
+  const timeouts = usePluginTimeouts();
   const themePref = useApp((s) => s.themePref);
   const devMode = useApp((s) => s.devMode);
   const [key, setKey] = useState("");
@@ -88,6 +90,25 @@ export function SettingsPage() {
         </div>
         <label className="flex items-center gap-2"><input type="checkbox" checked={devMode} onChange={(e) => setDevMode(e.target.checked)} /> {t("Plugin developer mode")}</label>
         <p className="hint" style={{ marginTop: -6, marginLeft: 22 }}>{t("Reload plugins from their folders when their files change, and show plugin errors in full.")}</p>
+      </section>
+      <section className="card card-pad stack" style={{ marginTop: 16 }} data-testid="plugin-timeouts">
+        <h3 style={{ marginTop: 0 }}>{t("Plugin time limits")}</h3>
+        <p className="muted" style={{ margin: 0 }}>{t("How long a plugin may run before Vastitecture stops waiting for it. Raise these if large syncs or imports time out. 0 means no limit.")}</p>
+        <div className="flex items-center gap-3">
+          <label className="muted" style={{ width: 240 }} htmlFor="timeout-long">{t("Connectors, importers and exporters")}</label>
+          <input id="timeout-long" className="input" type="number" min={0} step={30} style={{ width: 110 }} value={timeouts.long} onChange={(e) => pluginTimeouts.set({ long: Number(e.target.value) })} />
+          <span className="muted">{t("seconds")}</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <label className="muted" style={{ width: 240 }} htmlFor="timeout-quick">{t("Other plugin calls")}</label>
+          <input id="timeout-quick" className="input" type="number" min={0} step={5} style={{ width: 110 }} value={timeouts.quick} onChange={(e) => pluginTimeouts.set({ quick: Number(e.target.value) })} />
+          <span className="muted">{t("seconds")}</span>
+        </div>
+        {(timeouts.long !== DEFAULT_PLUGIN_TIMEOUTS.long || timeouts.quick !== DEFAULT_PLUGIN_TIMEOUTS.quick) && (
+          <div>
+            <button type="button" className="btn" onClick={() => pluginTimeouts.reset()}>{t("Reset to defaults")}</button>
+          </div>
+        )}
       </section>
       <section className="card card-pad" style={{ marginTop: 16 }}>
         <div className="flex items-center gap-2">
