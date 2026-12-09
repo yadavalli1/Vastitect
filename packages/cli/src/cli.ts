@@ -211,7 +211,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         io.out(HELP);
         return 0;
       case "--version":
-        io.out("0.5.1");
+        io.out("0.6.0");
         return 0;
       default:
         throw new UsageError(`Unknown command "${cmd}"\n\n${HELP}`);

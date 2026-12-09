@@ -1,6 +1,6 @@
 {
   "name": "@vastitecture/samples",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "license": "MIT",
   "description": "Sample workspaces for different industries, modelled once and shown in C4, ArchiMate, DDD and TOGAF.",
