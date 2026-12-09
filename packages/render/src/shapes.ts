@@ -155,6 +155,43 @@ export function edgePoints(source: Rect, target: Rect, waypoints: Point[] = []):
   return [borderPoint(source, first), ...waypoints, borderPoint(target, last)];
 }
 
+/** Group edges sharing the same unordered endpoint pair so parallel or bidirectional edges separate cleanly. */
+export function parallelEdgeGroups(edges: { source: string; target: string }[]): { index: number; total: number }[] {
+  const buckets = new Map<string, number[]>();
+  edges.forEach((e, i) => {
+    const key = e.source < e.target ? `${e.source}\0${e.target}` : `${e.target}\0${e.source}`;
+    const list = buckets.get(key) ?? [];
+    list.push(i);
+    buckets.set(key, list);
+  });
+  const out = edges.map(() => ({ index: 0, total: 1 }));
+  for (const list of buckets.values()) {
+    list.forEach((edgeIdx, index) => {
+      out[edgeIdx] = { index, total: list.length };
+    });
+  }
+  return out;
+}
+
+/** Virtual midpoint for an edge without manual waypoints when multiple edges connect the same two nodes. */
+export function parallelWaypoint(source: Rect, target: Rect, index: number, total: number, gap = 28): Point | undefined {
+  if (total <= 1) return undefined;
+  const cs = centre(source);
+  const ct = centre(target);
+  const swap = !(cs.x < ct.x || (cs.x === ct.x && cs.y <= ct.y));
+  const p0 = swap ? ct : cs;
+  const p1 = swap ? cs : ct;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return undefined;
+  const offset = (index - (total - 1) / 2) * gap;
+  if (Math.abs(offset) < 0.01) return undefined;
+  const nx = -dy / len;
+  const ny = dx / len;
+  return { x: Math.round((p0.x + p1.x) / 2 + nx * offset), y: Math.round((p0.y + p1.y) / 2 + ny * offset) };
+}
+
 export const pointsToPath = (pts: Point[]) => "M" + pts.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join("L");
 
 export function midPoint(pts: Point[]): Point {
@@ -225,3 +262,42 @@ export function wrapText(text: string, width: number, fontSize = 12): string[] {
   if (cur) lines.push(cur);
   return lines;
 }
+
+const VALID_ICON_PATH_RE = /^[MLHVCSQTAZmlhvcsqtaz0-9.,\s+-]+$/;
+
+/** Extracts an SVG path `d` string from a `"path:..."` icon token, or null otherwise. */
+export function parseIconPath(icon: string | undefined): string | null {
+  if (!icon || !icon.startsWith("path:")) return null;
+  const d = icon.slice(5).trim();
+  if (!d || !VALID_ICON_PATH_RE.test(d)) return null;
+  return d;
+}
+
+/** Red, green and blue (0–1) of a hex (#rgb, #rgba, #rrggbb, #rrggbbaa) or rgb()/rgba() colour, if it is one. */
+function parseRgb(color: string): [number, number, number] | undefined {
+  const raw = color.trim();
+  const fn = /^rgba?\(\s*([\d.]+)(%?)\s*[,\s]\s*([\d.]+)(%?)\s*[,\s]\s*([\d.]+)(%?)/i.exec(raw);
+  if (fn) {
+    const ch = (v: string, pct: string) => Math.min(1, Math.max(0, pct ? Number(v) / 100 : Number(v) / 255));
+    return [ch(fn[1], fn[2]), ch(fn[3], fn[4]), ch(fn[5], fn[6])];
+  }
+  let hex = raw.startsWith("#") ? raw.slice(1) : raw;
+  if (/^[0-9a-fA-F]{3,4}$/.test(hex)) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+  else if (/^[0-9a-fA-F]{8}$/.test(hex)) hex = hex.slice(0, 6);
+  else if (!/^[0-9a-fA-F]{6}$/.test(hex)) return undefined;
+  return [parseInt(hex.slice(0, 2), 16) / 255, parseInt(hex.slice(2, 4), 16) / 255, parseInt(hex.slice(4, 6), 16) / 255];
+}
+
+/**
+ * Chooses high-contrast slate (#0f172a) or paper (#f8fafc) ink against a fill colour. For a colour
+ * it cannot read (a colour name, hsl()), it returns `fallback`: callers pass dark ink there, since
+ * custom fills are usually light, rather than the theme's text colour, which is light in dark mode.
+ */
+export function contrastInk(color: string | undefined, fallback = "#0f172a"): string {
+  const rgb = color ? parseRgb(color) : undefined;
+  if (!rgb) return fallback;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const L = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  return L > 0.193 ? "#0f172a" : "#f8fafc";
+}
+

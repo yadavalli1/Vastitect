@@ -109,16 +109,36 @@ export interface HostedPlugin {
   registered: { kind: string; id: string }[];
 }
 
+/**
+ * How long the host waits for one plugin method call. Connectors and importers often page through
+ * remote APIs or parse large files, so they get a longer default than quick calls like validators.
+ */
+export const DEFAULT_CALL_TIMEOUTS_MS: Record<Capability, number> = {
+  notation: 30_000,
+  importer: 300_000,
+  exporter: 120_000,
+  validator: 30_000,
+  connector: 300_000,
+  layout: 60_000,
+  theme: 30_000,
+  panel: 30_000,
+};
+
+/** A fixed timeout, or one chosen per call. Zero or less means no limit. */
+export type CallTimeout = number | ((capability: Capability, method: string) => number);
+
 /** Host side of one sandbox (one worker, one or more plugins). */
 export class PluginHost {
   plugins = new Map<string, HostedPlugin>();
   private disposers: (() => void)[] = [];
-  private pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
+  private pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> | undefined }>();
   private nextCall = 1;
   private waiters = new Map<string, { resolve(): void; reject(e: Error): void }>();
   onChange?: () => void;
+  private callTimeout: CallTimeout;
 
-  constructor(private port: Port, private registry: Registry, manifests: PluginManifest[], private services: HostServices = {}) {
+  constructor(private port: Port, private registry: Registry, manifests: PluginManifest[], private services: HostServices = {}, opts?: { callTimeoutMs?: CallTimeout }) {
+    this.callTimeout = opts?.callTimeoutMs ?? ((cap) => DEFAULT_CALL_TIMEOUTS_MS[cap] ?? 30_000);
     for (const m of manifests) {
       checkApiVersion(m);
       this.plugins.set(m.id, { manifest: m, status: "loading", registered: [] });
@@ -138,10 +158,23 @@ export class PluginHost {
     });
   }
 
-  private call(handle: number, method: string, args: unknown[]): Promise<unknown> {
+  /** The timeout for one call, read when the call starts so a changed setting applies to the next call. */
+  private timeoutFor(capability: Capability, method: string): number {
+    const t = typeof this.callTimeout === "function" ? this.callTimeout(capability, method) : this.callTimeout;
+    return Number.isFinite(t) && t > 0 ? t : 0;
+  }
+
+  private call(capability: Capability, handle: number, method: string, args: unknown[]): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const id = this.nextCall++;
-      this.pending.set(id, { resolve, reject });
+      const ms = this.timeoutFor(capability, method);
+      const timer = ms
+        ? setTimeout(() => {
+            if (!this.pending.delete(id)) return;
+            reject(new Error(`Plugin ${capability} call "${method}" timed out after ${Math.round(ms / 1000)} s. You can raise the limit in Settings.`));
+          }, ms)
+        : undefined;
+      this.pending.set(id, { resolve, reject, timer });
       this.port.postMessage({ t: "call", id, handle, method, args } satisfies HostMessage);
     });
   }
@@ -158,7 +191,10 @@ export class PluginHost {
     if (m.t === "result") {
       const p = this.pending.get(m.id);
       this.pending.delete(m.id);
-      if (p) m.ok ? p.resolve(m.value) : p.reject(new Error(m.error));
+      if (p) {
+        clearTimeout(p.timer);
+        m.ok ? p.resolve(m.value) : p.reject(new Error(m.error));
+      }
       return;
     }
     const plugin = this.plugins.get(m.plugin);
@@ -173,7 +209,7 @@ export class PluginHost {
       const cap = KIND_TO_CAPABILITY[m.kind];
       if (!cap || !plugin.manifest.capabilities.includes(cap)) return this.fail(plugin, `Plugin ${m.plugin} registered a ${cap ?? m.kind} without declaring that capability`);
       const def: Record<string, unknown> = { ...m.data };
-      for (const method of m.methods) def[method] = (...args: unknown[]) => this.call(m.handle, method, args);
+      for (const method of m.methods) def[method] = (...args: unknown[]) => this.call(cap, m.handle, method, args);
       const reg = this.registry;
       // A plugin may not take over an id that a built-in or another plugin already registered.
       const existing = { notations: reg.packs, importers: reg.importers, exporters: reg.exporters, validators: reg.validators, connectors: reg.connectors, layouts: reg.layouts, themes: reg.themes, panels: reg.panels }[m.kind] as Map<string, unknown> | undefined;
@@ -214,7 +250,10 @@ export class PluginHost {
   /** Remove everything the sandbox registered. The caller terminates the worker. */
   dispose() {
     for (const d of this.disposers.splice(0)) d();
-    for (const p of this.pending.values()) p.reject(new Error("Plugin was unloaded"));
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error("Plugin was unloaded"));
+    }
     this.pending.clear();
   }
 }

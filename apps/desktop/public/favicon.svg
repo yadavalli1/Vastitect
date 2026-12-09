@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg-small" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#25216b" />
+      <stop offset="52%" stop-color="#111838" />
+      <stop offset="100%" stop-color="#070b18" />
+    </linearGradient>
+
+    <linearGradient id="rim-small" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.16" />
+    </linearGradient>
+
+    <linearGradient id="pearl-small" x1="14" y1="16" x2="32" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#cbd5e1" />
+    </linearGradient>
+
+    <linearGradient id="cyan-small" x1="50" y1="16" x2="32" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" />
+      <stop offset="55%" stop-color="#0ea5e9" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed optical squircle for 16px-64px icons and favicons -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg-small)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="url(#rim-small)" stroke-width="1.5" />
+
+  <!-- Bolder high-contrast V struts for small-scale legibility -->
+  <polygon points="13,16 24,16 32,37 32,50" fill="url(#pearl-small)" />
+  <polygon points="40,16 51,16 32,50 32,37" fill="url(#cyan-small)" />
+</svg>

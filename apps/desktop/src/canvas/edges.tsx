@@ -1,19 +1,54 @@
-import { memo, useContext } from "react";
-import { EdgeLabelRenderer, useInternalNode, type Edge, type EdgeProps } from "@xyflow/react";
+import { memo, useContext, useState } from "react";
+import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeProps } from "@xyflow/react";
 import type { Id } from "@vastitecture/core";
-import { dashArray, edgePoints, markerGeom, midPoint, pointsToPath } from "@vastitecture/render";
-import { registry, useModel } from "../state";
+import { dashArray, edgePoints, markerGeom, midPoint, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
+import { dispatch, model, registry, useModel } from "../state";
+import { t } from "../i18n";
 import { CanvasContext } from "./context";
 
-export type ModelEdgeData = { relationship?: Id; implied?: boolean; via?: number; order?: number; waypoints?: { x: number; y: number }[] };
+export type ModelEdgeData = {
+  viewId?: Id;
+  relationship?: Id;
+  implied?: boolean;
+  via?: number;
+  order?: number;
+  waypoints?: Point[];
+  parallelIndex?: number;
+  parallelTotal?: number;
+};
 export type ModelEdgeType = Edge<ModelEdgeData, "model">;
 
-/** Floating edge: clipped to the node borders, with the pack's line style and end markers. */
+function distToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+  const proj = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + proj * dx), p.y - (a.y + proj * dy));
+}
+
+function insertSegmentIndex(pts: Point[], p: Point): number {
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = distToSegment(p, pts[i], pts[i + 1]);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/** Floating edge: clipped to the node borders, with parallel separation, interactive bend points, line style and markers. */
 export const ModelEdge = memo(function ModelEdge({ source, target, data, selected }: EdgeProps<ModelEdgeType>) {
   const s = useInternalNode(source);
   const tg = useInternalNode(target);
   const rel = useModel((ws) => (data?.relationship ? ws.relationships[data.relationship] : undefined));
   const { highlight, overlay } = useContext(CanvasContext);
+  const rf = useReactFlow();
+  const [dragWps, setDragWps] = useState<Point[] | null>(null);
+
   if (!s || !tg) return null;
   const rect = (n: NonNullable<typeof s>) => ({
     x: n.internals.positionAbsolute.x,
@@ -21,7 +56,12 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
     w: n.measured.width ?? n.width ?? 0,
     h: n.measured.height ?? n.height ?? 0,
   });
-  const pts = edgePoints(rect(s), rect(tg), data?.waypoints);
+  const sr = rect(s);
+  const tr = rect(tg);
+  const explicitWps = dragWps ?? data?.waypoints;
+  const autoWp = !explicitWps?.length && (data?.parallelTotal ?? 1) > 1 ? parallelWaypoint(sr, tr, data?.parallelIndex ?? 0, data!.parallelTotal!) : undefined;
+  const effectiveWps = explicitWps?.length ? explicitWps : autoWp ? [autoWp] : undefined;
+  const pts = edgePoints(sr, tr, effectiveWps);
   const def = rel ? registry.relationshipType(rel.type) : undefined;
   const stroke = selected ? "var(--accent)" : "var(--node-stroke)";
   const dim = highlight && !(highlight.has(source) && highlight.has(target));
@@ -35,9 +75,29 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
     : [data?.order !== undefined ? `${data.order}.` : "", rel?.label ?? "", rel?.technology ? `[${rel.technology}]` : ""].filter(Boolean).join(" ");
   const ends = def?.endLabels;
   const d = pointsToPath(pts);
+  const canEditWaypoints = !data?.implied && !!data?.relationship && !!data?.viewId;
+
+  const onAddWaypoint = (e: React.MouseEvent) => {
+    if (!canEditWaypoints) return;
+    e.stopPropagation();
+    const view = model.state.views[data!.viewId!];
+    const cur = view?.edges.find((edge) => edge.relationship === data!.relationship);
+    if (!cur) return;
+    const flowPos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    const pt = { x: Math.round(flowPos.x), y: Math.round(flowPos.y) };
+    const base = [...(cur.waypoints ?? [])];
+    const idx = base.length ? insertSegmentIndex(pts, pt) : 0;
+    base.splice(idx, 0, pt);
+    dispatch({ type: "putEdge", view: data!.viewId!, edge: { ...cur, waypoints: base } }, t("Add bend point"));
+  };
+
   return (
-    <g role="img" className={`vedge${dim ? " dim" : ""}${rel && overlay?.relationships?.[rel.id] ? ` tone-${overlay.relationships[rel.id]}` : ""}`} aria-label={rel ? `${def?.name ?? rel.type}${rel.label ? `: ${rel.label}` : ""}` : "implied relationship"}>
-      <path d={d} fill="none" stroke="transparent" strokeWidth={14} className="react-flow__edge-interaction" />
+    <g
+      role="img"
+      className={`vedge${dim ? " dim" : ""}${rel && overlay?.relationships?.[rel.id] ? ` tone-${overlay.relationships[rel.id]}` : ""}`}
+      aria-label={rel ? `${def?.name ?? rel.type}${rel.label ? `: ${rel.label}` : ""}` : t("implied relationship")}
+    >
+      <path d={d} fill="none" stroke="transparent" strokeWidth={14} className="react-flow__edge-interaction" onDoubleClick={onAddWaypoint} />
       <path d={d} fill="none" stroke={stroke} strokeWidth={selected ? 2.2 : 1.3} strokeDasharray={data?.implied ? "2 4" : dashArray(def?.line)} />
       {markers.map((m, i) => m && <path key={i} d={m.d} stroke={stroke} strokeWidth={1.3} fill={m.fill === "stroke" ? stroke : m.fill === "bg" ? "var(--bg)" : "none"} />)}
       <EdgeLabelRenderer>
@@ -46,6 +106,52 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
             {text}
           </div>
         )}
+        {selected &&
+          canEditWaypoints &&
+          (explicitWps ?? []).map((wp, i) => (
+            <div
+              key={i}
+              role="button"
+              tabIndex={0}
+              aria-label={t("Bend point")}
+              data-testid="edge-waypoint"
+              className="edge-waypoint nodrag nopan"
+              title={t("Drag to bend edge, double-click to remove")}
+              style={{ left: wp.x, top: wp.y }}
+              onPointerDown={(e) => {
+                if (e.button !== 0 || !data?.relationship || !data?.viewId) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const base = [...(data.waypoints ?? [])];
+                let latest = base;
+                const onMove = (ev: PointerEvent) => {
+                  const flowPos = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
+                  latest = base.map((p, idx) => (idx === i ? { x: Math.round(flowPos.x), y: Math.round(flowPos.y) } : p));
+                  setDragWps(latest);
+                };
+                const onUp = () => {
+                  window.removeEventListener("pointermove", onMove);
+                  window.removeEventListener("pointerup", onUp);
+                  setDragWps(null);
+                  const view = model.state.views[data.viewId!];
+                  const cur = view?.edges.find((edge) => edge.relationship === data.relationship);
+                  if (cur && latest.length) {
+                    dispatch({ type: "putEdge", view: data.viewId!, edge: { ...cur, waypoints: latest } }, t("Move bend point"));
+                  }
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                const view = model.state.views[data!.viewId!];
+                const cur = view?.edges.find((edge) => edge.relationship === data!.relationship);
+                if (!cur) return;
+                const next = (cur.waypoints ?? []).filter((_, idx) => idx !== i);
+                dispatch({ type: "putEdge", view: data!.viewId!, edge: { ...cur, waypoints: next.length ? next : undefined } }, t("Remove bend point"));
+              }}
+            />
+          ))}
         {ends &&
           [0, 1].map((i) => {
             const a = i ? pts[pts.length - 1] : pts[0];

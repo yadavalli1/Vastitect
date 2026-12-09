@@ -89,7 +89,7 @@ function vocabFor(reg: Registry, ws: Workspace, ctx: ChatContext) {
 
 const PHASES = new Set(["plan", "phaseIn", "active", "phaseOut", "endOfLife"]);
 
-export async function chatTurn(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, history: ChatTurn[], message: string, ctx: ChatContext = {}): Promise<ChatReply> {
+export async function chatTurn(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, history: ChatTurn[], message: string, ctx: ChatContext = {}, signal?: AbortSignal): Promise<ChatReply> {
   const vocab = vocabFor(reg, ws, ctx);
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM },
@@ -97,7 +97,7 @@ export async function chatTurn(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, r
     ...history.slice(-12).map((t) => ({ role: t.role, content: t.content })),
     { role: "user", content: message.slice(0, 20000) },
   ];
-  const raw = await chat(cfg, messages, fetcher, true);
+  const raw = await chat(cfg, messages, fetcher, true, signal);
   let reply: Record<string, unknown>;
   try {
     reply = extractJson(raw);
@@ -175,7 +175,7 @@ export function changesToPatch(ws: Workspace, reg: Registry, changes: Record<str
 }
 
 /** Draft an Architecture Decision Record about the selected elements, for review before it is saved. */
-export async function draftAdr(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, opts: { elements: Id[]; topic: string; today: string }): Promise<ModelPatch> {
+export async function draftAdr(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, opts: { elements: Id[]; topic: string; today: string }, signal?: AbortSignal): Promise<ModelPatch> {
   const names = opts.elements.map((id) => ws.elements[id]?.name).filter(Boolean);
   const raw = await chat(
     cfg,
@@ -191,6 +191,7 @@ Reply with JSON: {"title":"…","body":"<Markdown with ## Context, ## Options co
     ],
     fetcher,
     true,
+    signal,
   );
   const reply = extractJson(raw);
   const n = Math.max(0, ...Object.keys(ws.adrs).map((k) => Number(k) || 0)) + 1;

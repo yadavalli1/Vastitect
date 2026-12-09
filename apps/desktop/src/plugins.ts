@@ -2,6 +2,8 @@ import { Registry } from "@vastitecture/core";
 import { PluginHost, parseManifest, rewriteSdkImport, workerBootstrapSource, SDK_SHIM_SOURCE, type HostedPlugin, type PluginManifest, type Port } from "@vastitecture/plugin-sdk";
 import BuiltinWorker from "./builtin.worker?worker";
 import { httpFetch, isTauri, secrets } from "./platform";
+import { recordDiagnostic } from "./diagnostics";
+import { callTimeoutMs } from "./pluginTimeouts";
 
 export const registry = new Registry();
 export const hostServices = { fetch: httpFetch, getSecret: secrets.get };
@@ -13,6 +15,7 @@ export interface LoadedPlugin {
   worker: Worker;
   code?: string;
   dir?: string;
+  blobUrls?: string[];
 }
 export const loaded = new Map<string, LoadedPlugin>();
 const listeners = new Set<() => void>();
@@ -24,18 +27,58 @@ const changed = () => {
   for (const l of listeners) l();
 };
 
+const MAX_BUILTIN_RESTARTS = 3;
+const RESTART_WINDOW_MS = 60_000;
+const builtinRestarts: number[] = [];
+
 /** Built-ins run in one worker and register through the same plugin API as third-party plugins. */
 export function activateBuiltins(): Promise<void> {
   const worker = new BuiltinWorker();
+  let booted = false;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("The built-in plugins did not start within 20 seconds (worker did not respond)")), 20000);
-    worker.onerror = (e) => (clearTimeout(timer), reject(new Error(`Built-in plugin worker failed: ${e.message || "could not load"}`)));
+    worker.onerror = (e) => {
+      const msg = `Built-in plugin worker failed: ${e.message || "could not load"}`;
+      recordDiagnostic("error", msg);
+      if (!booted) {
+        clearTimeout(timer);
+        reject(new Error(msg));
+        return;
+      }
+      for (const [id, p] of loaded) {
+        if (p.origin === "builtin") {
+          p.host.dispose();
+          loaded.delete(id);
+        }
+      }
+      worker.terminate();
+      changed();
+      // Restart, but not forever: a plugin that fails on every start would otherwise loop.
+      const now = Date.now();
+      while (builtinRestarts.length && now - builtinRestarts[0] > RESTART_WINDOW_MS) builtinRestarts.shift();
+      if (builtinRestarts.length >= MAX_BUILTIN_RESTARTS) {
+        recordDiagnostic("error", `Built-in plugins stopped after ${MAX_BUILTIN_RESTARTS} restarts in ${RESTART_WINDOW_MS / 1000} s`);
+        return;
+      }
+      builtinRestarts.push(now);
+      void activateBuiltins().catch((err) => recordDiagnostic("error", `Built-in plugin recovery failed: ${String(err)}`));
+    };
     worker.onmessage = (event: MessageEvent<{ t: string; manifests: PluginManifest[] }>) => {
       if (event.data.t !== "hello") return;
-      const host = new PluginHost(worker as unknown as Port, registry, event.data.manifests, hostServices);
+      const host = new PluginHost(worker as unknown as Port, registry, event.data.manifests, hostServices, { callTimeoutMs });
       host.onChange = changed;
       for (const m of event.data.manifests) loaded.set(m.id, { manifest: m, origin: "builtin", host, worker });
-      Promise.all(event.data.manifests.map((m) => host.ready(m.id))).then(() => (clearTimeout(timer), resolve()), (e) => (clearTimeout(timer), reject(e)));
+      Promise.all(event.data.manifests.map((m) => host.ready(m.id))).then(
+        () => {
+          booted = true;
+          clearTimeout(timer);
+          resolve();
+        },
+        (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      );
       worker.postMessage({ t: "go" });
     };
   });
@@ -79,6 +122,7 @@ export function unloadPlugin(id: string) {
   if (!p || p.origin === "builtin") return;
   p.host.dispose();
   p.worker.terminate();
+  for (const url of p.blobUrls ?? []) URL.revokeObjectURL(url);
   loaded.delete(id);
   changed();
 }
@@ -96,16 +140,25 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
   const blob = (text: string) => URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
   const shimUrl = blob(SDK_SHIM_SOURCE);
   const pluginUrl = blob(rewriteSdkImport(src.code, shimUrl));
-  const worker = new Worker(blob(workerBootstrapSource(manifest, pluginUrl)), { type: "module", name: `plugin:${manifest.id}` });
-  const host = new PluginHost(worker as unknown as Port, registry, [manifest], hostServices);
+  const bootUrl = blob(workerBootstrapSource(manifest, pluginUrl));
+  const blobUrls = [shimUrl, pluginUrl, bootUrl];
+  let worker: Worker;
+  try {
+    worker = new Worker(bootUrl, { type: "module", name: `plugin:${manifest.id}` });
+  } catch (e) {
+    for (const url of blobUrls) URL.revokeObjectURL(url);
+    throw e;
+  }
+  const host = new PluginHost(worker as unknown as Port, registry, [manifest], hostServices, { callTimeoutMs });
   host.onChange = changed;
   worker.onerror = (e) => {
     const p = host.plugins.get(manifest.id)!;
     p.status = "failed";
     p.error = e.message || "The plugin's code could not be loaded";
+    recordDiagnostic("error", `Plugin ${manifest.id}: ${p.error}`);
     changed();
   };
-  loaded.set(manifest.id, { manifest, origin: src.origin, host, worker, code: src.code, dir: src.dir });
+  loaded.set(manifest.id, { manifest, origin: src.origin, host, worker, code: src.code, dir: src.dir, blobUrls });
   changed();
   try {
     await host.ready(manifest.id);
@@ -116,19 +169,43 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
   return host.plugins.get(manifest.id)!;
 }
 
-const browserInstalled = (): PluginSource[] => JSON.parse(localStorage.getItem(INSTALLED) ?? "[]");
+const browserInstalled = (): PluginSource[] => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(INSTALLED) ?? "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
 
 /** Web build: remember a plugin in browser storage (the desktop app reads plugin folders instead). */
 export async function installInBrowser(manifestJson: string, code: string) {
   const manifest = parseManifest(manifestJson);
-  const list = browserInstalled().filter((p) => parseManifest(p.manifestJson).id !== manifest.id);
+  const list = browserInstalled().filter((p) => {
+    try {
+      return parseManifest(p.manifestJson).id !== manifest.id;
+    } catch {
+      return false;
+    }
+  });
   localStorage.setItem(INSTALLED, JSON.stringify([...list, { manifestJson, code, origin: "browser" }]));
   return loadPlugin({ manifestJson, code, origin: "browser" });
 }
 
 export function uninstall(id: string) {
   unloadPlugin(id);
-  localStorage.setItem(INSTALLED, JSON.stringify(browserInstalled().filter((p) => parseManifest(p.manifestJson).id !== id)));
+  localStorage.setItem(
+    INSTALLED,
+    JSON.stringify(
+      browserInstalled().filter((p) => {
+        try {
+          return parseManifest(p.manifestJson).id !== id;
+        } catch {
+          return false;
+        }
+      }),
+    ),
+  );
 }
 
 async function tauriSources(workspace?: string): Promise<PluginSource[]> {
@@ -149,18 +226,19 @@ async function tauriSources(workspace?: string): Promise<PluginSource[]> {
 /** Find and load installed plugins: ~/.vastitecture/plugins and <workspace>/.vastitecture/plugins on desktop. */
 export async function loadInstalledPlugins(workspaceRoot?: string, onlyChanged = false) {
   const sources = isTauri ? await tauriSources(workspaceRoot) : browserInstalled();
+  const present = new Set<string>();
   for (const src of sources) {
     try {
-      const id = parseManifest(src.manifestJson).id;
-      const cur = loaded.get(id);
-      if (onlyChanged && cur && cur.code === src.code && JSON.stringify(cur.manifest) === JSON.stringify(parseManifest(src.manifestJson))) continue;
+      const parsed = parseManifest(src.manifestJson);
+      present.add(parsed.id);
+      const cur = loaded.get(parsed.id);
+      if (onlyChanged && cur && cur.code === src.code && JSON.stringify(cur.manifest) === JSON.stringify(parsed)) continue;
       await loadPlugin(src);
     } catch (e) {
       console.error(e);
     }
   }
   if (isTauri) {
-    const present = new Set(sources.map((s) => JSON.parse(s.manifestJson).id));
     for (const [id, p] of loaded) if (p.origin !== "builtin" && p.origin !== "browser" && !present.has(id)) unloadPlugin(id);
   }
 }

@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react";
 import { create } from "zustand";
+import { useSyncExternalStore } from "react";
 import {
   DEFAULT_MAPPINGS,
   ModelStore,
@@ -15,8 +15,11 @@ import {
 } from "@vastitecture/core";
 import { LocalStorageFS, TauriFS, explainFsError, isTauri, lastWorkspace } from "./platform";
 import { activateBuiltins, installInBrowser, loadInstalledPlugins, registry } from "./plugins";
+import { initDevMode } from "./pluginHostUi";
+import { recordDiagnostic } from "./diagnostics";
 import { t } from "./i18n";
 import { buildSample } from "./sample";
+import { beginSession, endSession, listVersions, loadVersion, recordVersion, type VersionMeta } from "./versions";
 
 export { registry };
 export const model = new ModelStore(emptyWorkspace());
@@ -33,17 +36,50 @@ export interface Review {
   settings?: { name?: string; rules?: unknown[] };
 }
 
+export interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export type ThemePref = "light" | "dark" | "system";
+export type ToastTone = "info" | "ok" | "warn" | "danger";
+export interface ToastNotice {
+  message: string;
+  tone?: ToastTone;
+}
+
+const darkMedia = typeof matchMedia !== "undefined" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
+const resolveTheme = (pref: ThemePref): "light" | "dark" => (pref === "system" ? (darkMedia?.matches ? "dark" : "light") : pref);
+function readThemePref(): ThemePref {
+  const raw = localStorage.getItem("vastitecture/theme");
+  return raw === "light" || raw === "dark" || raw === "system" ? raw : "system";
+}
+const initialThemePref = readThemePref();
+
 interface AppState {
   phase: "loading" | "ready" | "error";
   bootError?: string;
   fsLabel: string;
   page: Page;
   activeView?: Id;
+  openTabs: Id[];
+  navHistory: Id[];
+  navIndex: number;
+  viewports: Record<Id, Viewport>;
   selection: { elements: Id[]; relationships: Id[] };
   theme: "light" | "dark";
+  themePref: ThemePref;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  showMinimap: boolean;
+  snapGrid: boolean;
+  zoom: number;
+  shortcutsOpen: boolean;
   codeOpen: boolean;
   problemsOpen: boolean;
   chatOpen: boolean;
+  historyOpen: boolean;
   impact: null | "dependsOn" | "usedBy";
   focus: boolean;
   /** An analysis drawn over the canvas until cleared. */
@@ -53,11 +89,18 @@ interface AppState {
   newOpen: boolean;
   renaming?: Id;
   saveState: "saved" | "dirty" | "saving" | "error";
+  saveError?: string;
+  closeConfirmOpen?: boolean;
   review?: Review;
   conflicts: ExternalChange["conflicts"];
+  conflictsDeferred?: boolean;
   loadIssues: { path: string; message: string }[];
-  toast?: string;
+  toast?: ToastNotice;
   devMode: boolean;
+  /** Saved versions dialog: true to open it, or the id of a version to select. */
+  versionsOpen?: boolean | number;
+  /** Edits from a previous session that never reached the folder, offered for recovery. */
+  resumeVersion?: VersionMeta;
   /** Which view each drilled-into view was opened from, for breadcrumbs. */
   cameFrom: Record<Id, Id>;
   /** Bumped when post-import layout finishes (lets tests and UI wait for it). */
@@ -71,11 +114,23 @@ export const useApp = create<AppState>(() => ({
   phase: "loading",
   fsLabel: "",
   page: "diagram",
+  openTabs: [],
+  navHistory: [],
+  navIndex: -1,
+  viewports: {},
   selection: { elements: [], relationships: [] },
-  theme: (localStorage.getItem("vastitecture/theme") as "light" | "dark") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
+  theme: resolveTheme(initialThemePref),
+  themePref: initialThemePref,
+  sidebarOpen: localStorage.getItem("vastitecture/sidebar") !== "0",
+  inspectorOpen: localStorage.getItem("vastitecture/inspector") !== "0",
+  showMinimap: localStorage.getItem("vastitecture/minimap") !== "0",
+  snapGrid: localStorage.getItem("vastitecture/snap") !== "0",
+  zoom: 1,
+  shortcutsOpen: false,
   codeOpen: false,
   problemsOpen: false,
   chatOpen: false,
+  historyOpen: false,
   impact: null,
   focus: false,
   presenting: false,
@@ -89,6 +144,13 @@ export const useApp = create<AppState>(() => ({
 }));
 export const app = useApp;
 export const set = (p: Partial<AppState>) => useApp.setState(p);
+
+const resetListeners = new Set<() => void>();
+/** Register a callback invoked whenever a workspace is opened or switched. */
+export const onWorkspaceReset = (fn: () => void) => {
+  resetListeners.add(fn);
+  return () => void resetListeners.delete(fn);
+};
 
 /** Show proposed changes for review. Nothing reaches the model until the user presses Apply. */
 export const openReview = (title: string, patch: ModelPatch) => set({ review: { title, patch, layoutViews: patch.layout } });
@@ -105,10 +167,103 @@ export function useRegistryVersion() {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-export function toast(message: string) {
-  set({ toast: message });
+export function toast(message: string, tone: ToastTone = "info") {
+  set({ toast: { message, tone } });
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => set({ toast: undefined }), 4000);
+}
+
+export function toggleSidebar(open?: boolean) {
+  const next = open ?? !app.getState().sidebarOpen;
+  localStorage.setItem("vastitecture/sidebar", next ? "1" : "0");
+  set({ sidebarOpen: next });
+}
+
+export function toggleInspector(open?: boolean) {
+  const next = open ?? !app.getState().inspectorOpen;
+  localStorage.setItem("vastitecture/inspector", next ? "1" : "0");
+  set({ inspectorOpen: next });
+}
+
+export function toggleMinimap(show?: boolean) {
+  const next = show ?? !app.getState().showMinimap;
+  localStorage.setItem("vastitecture/minimap", next ? "1" : "0");
+  set({ showMinimap: next });
+}
+
+export function toggleSnapGrid(snap?: boolean) {
+  const next = snap ?? !app.getState().snapGrid;
+  localStorage.setItem("vastitecture/snap", next ? "1" : "0");
+  set({ snapGrid: next });
+}
+
+/** Open a view in the diagram page, tracking tabs and Back/Forward history. */
+export function openViewTab(id: Id, opts?: { from?: Id; replaceHistory?: boolean }) {
+  if (!model.state.views[id]) return;
+  const s = app.getState();
+  const openTabs = s.openTabs.includes(id) ? s.openTabs : [...s.openTabs, id];
+  let navHistory = s.navHistory.slice(0, s.navIndex + 1);
+  let navIndex = s.navIndex;
+  if (opts?.replaceHistory && navIndex >= 0) {
+    navHistory[navIndex] = id;
+  } else if (navHistory[navHistory.length - 1] !== id) {
+    navHistory = [...navHistory, id].slice(-100);
+    navIndex = navHistory.length - 1;
+  }
+  const cameFrom = opts?.from ? { ...s.cameFrom, [id]: opts.from } : s.cameFrom;
+  const zoom = s.viewports[id]?.zoom ?? 1;
+  set({ activeView: id, page: "diagram", openTabs, navHistory, navIndex, cameFrom, zoom });
+}
+
+export function closeViewTab(id: Id) {
+  const s = app.getState();
+  const idx = s.openTabs.indexOf(id);
+  if (idx < 0) return;
+  const openTabs = s.openTabs.filter((x) => x !== id);
+  let activeView = s.activeView;
+  if (activeView === id) {
+    activeView = openTabs[idx] ?? openTabs[idx - 1] ?? Object.keys(model.state.views).find((v) => v !== id);
+    if (activeView && !openTabs.includes(activeView)) openTabs.push(activeView);
+  }
+  set({ openTabs, activeView, ...(activeView ? { zoom: s.viewports[activeView]?.zoom ?? 1 } : {}) });
+}
+
+export function navBack() {
+  const s = app.getState();
+  for (let i = s.navIndex - 1; i >= 0; i--) {
+    const id = s.navHistory[i];
+    if (model.state.views[id]) {
+      const openTabs = s.openTabs.includes(id) ? s.openTabs : [...s.openTabs, id];
+      set({ activeView: id, page: "diagram", navIndex: i, openTabs, zoom: s.viewports[id]?.zoom ?? 1 });
+      select();
+      return;
+    }
+  }
+}
+
+export function navForward() {
+  const s = app.getState();
+  for (let i = s.navIndex + 1; i < s.navHistory.length; i++) {
+    const id = s.navHistory[i];
+    if (model.state.views[id]) {
+      const openTabs = s.openTabs.includes(id) ? s.openTabs : [...s.openTabs, id];
+      set({ activeView: id, page: "diagram", navIndex: i, openTabs, zoom: s.viewports[id]?.zoom ?? 1 });
+      select();
+      return;
+    }
+  }
+}
+
+export function saveViewport(viewId: Id, viewport: Viewport) {
+  const s = app.getState();
+  const cur = s.viewports;
+  const prev = cur[viewId];
+  const sameVp = prev && Math.abs(prev.x - viewport.x) < 1 && Math.abs(prev.y - viewport.y) < 1 && Math.abs(prev.zoom - viewport.zoom) < 0.001;
+  if (sameVp && (s.activeView !== viewId || Math.abs(s.zoom - viewport.zoom) < 0.001)) return;
+  set({
+    viewports: { ...cur, [viewId]: viewport },
+    ...(s.activeView === viewId ? { zoom: viewport.zoom } : {}),
+  });
 }
 
 /** All model edits go through here so undo can restore which view was showing. */
@@ -119,8 +274,19 @@ export function dispatch(commands: Command | Command[], label?: string, opts: Di
 
 function restore(ctx: unknown) {
   const c = ctx as { view?: Id; page?: Page } | undefined;
-  if (c?.view && model.state.views[c.view]) set({ activeView: c.view, page: c.page ?? "diagram" });
-  else if (app.getState().activeView && !model.state.views[app.getState().activeView!]) set({ activeView: Object.keys(model.state.views)[0] });
+  if (c?.view && model.state.views[c.view]) {
+    openViewTab(c.view);
+    if (c.page) set({ page: c.page });
+    return;
+  }
+  const s = app.getState();
+  const validTabs = s.openTabs.filter((id) => model.state.views[id]);
+  if (s.activeView && !model.state.views[s.activeView]) {
+    const next = validTabs[0] ?? Object.keys(model.state.views)[0];
+    set({ activeView: next, openTabs: next && !validTabs.length ? [next] : validTabs });
+  } else if (validTabs.length !== s.openTabs.length) {
+    set({ openTabs: validTabs });
+  }
 }
 export const undo = () => restore(model.undo());
 export const redo = () => restore(model.redo());
@@ -128,83 +294,239 @@ export const redo = () => restore(model.redo());
 let persister: Persister | undefined;
 let unwatch: (() => void) | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-let saving = Promise.resolve();
+let saving: Promise<boolean> = Promise.resolve(true);
+let editSeq = 0;
+let savedSeq = 0;
+let workspaceSession = 0;
+/** Which workspace saved versions belong to: "folder:<path>" or "store:<name>". */
+let versionKey: string | undefined;
 
-export function saveNow(): Promise<void> {
+export const currentVersionKey = () => versionKey;
+
+export function currentWorkspaceSession() {
+  return workspaceSession;
+}
+
+export function saveNow(): Promise<boolean> {
   clearTimeout(saveTimer);
+  saveTimer = undefined;
   const p = persister;
-  if (!p) return Promise.resolve();
-  set({ saveState: "saving" });
-  saving = saving
-    .then(() => p.save(model.state).catch((e) => Promise.reject(new Error(explainFsError(e)))))
-    .then(() => set({ saveState: "saved" }))
-    .catch((e) => {
-      console.error(e);
-      set({ saveState: "error" });
-      toast(t("Could not save: {error}", { error: String(e) }));
+  if (!p) return Promise.resolve(true);
+  const session = workspaceSession;
+  set({ saveState: "saving", saveError: undefined });
+  const run = saving
+    .catch(() => true)
+    .then(async () => {
+      if (session !== workspaceSession || p !== persister) return true;
+      const snapshot = model.state;
+      const snapshotSeq = editSeq;
+      try {
+        await p.save(snapshot);
+        if (session !== workspaceSession || p !== persister) return true;
+        savedSeq = Math.max(savedSeq, snapshotSeq);
+        if (versionKey) void recordVersion(versionKey, snapshot, "autosave");
+        if (editSeq === snapshotSeq) {
+          set({ saveState: "saved", saveError: undefined });
+        } else {
+          set({ saveState: "dirty" });
+          if (!saveTimer) saveTimer = setTimeout(() => void saveNow(), 500);
+        }
+        return true;
+      } catch (e) {
+        const msg = explainFsError(e);
+        console.error(e);
+        recordDiagnostic("error", `Save failed: ${msg}`);
+        // Keep the edits on this computer even though the folder refused them, so they can be recovered.
+        if (versionKey && session === workspaceSession) void recordVersion(versionKey, snapshot, "unsaved");
+        if (session === workspaceSession && p === persister) {
+          set({ saveState: "error", saveError: msg });
+          toast(t("Could not save: {error}", { error: msg }), "danger");
+        }
+        return false;
+      }
     });
-  return saving;
+  saving = run;
+  return run;
 }
 
 model.subscribe((_, change) => {
   if (change.origin === "external" || !persister) return;
-  set({ saveState: "dirty" });
+  editSeq++;
+  set({ saveState: "dirty", saveError: undefined });
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(saveNow, 500);
+  saveTimer = setTimeout(() => void saveNow(), 500);
 });
 
 async function onExternalChange() {
-  if (!persister) return;
-  await saving;
-  const change = await persister.checkExternal(model.state);
-  if (!change) return;
-  model.dispatch({ type: "replace", workspace: change.workspace }, { silent: true });
-  set({ conflicts: change.conflicts, loadIssues: change.issues });
-  if (!change.conflicts.length) toast(t("Reloaded changes from disk"));
-  const v = app.getState().activeView;
-  if (v && !model.state.views[v]) set({ activeView: Object.keys(model.state.views)[0] });
+  const p = persister;
+  const session = workspaceSession;
+  if (!p) return;
+  try {
+    await saving;
+    if (session !== workspaceSession || p !== persister) return;
+    const change = await p.checkExternal(model.state);
+    if (!change || session !== workspaceSession || p !== persister) return;
+    model.dispatch({ type: "replace", workspace: change.workspace }, { silent: true });
+    set({ conflicts: change.conflicts, conflictsDeferred: false, loadIssues: change.issues });
+    if (!change.conflicts.length) toast(t("Reloaded changes from disk"), "info");
+    const s = app.getState();
+    const validTabs = s.openTabs.filter((id) => model.state.views[id]);
+    const v = s.activeView;
+    if (v && !model.state.views[v]) {
+      const next = validTabs[0] ?? Object.keys(model.state.views)[0];
+      set({ activeView: next, openTabs: next && !validTabs.length ? [next] : validTabs });
+    } else if (validTabs.length !== s.openTabs.length) {
+      set({ openTabs: validTabs });
+    }
+  } catch (e) {
+    recordDiagnostic("error", `External reload failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /** Resolve a conflict by keeping our version (re-save) or taking theirs. */
 export async function resolveConflict(path: string, take: "ours" | "theirs") {
   const c = app.getState().conflicts.find((x) => x.path === path);
   if (!c || !persister) return;
-  set({ conflicts: app.getState().conflicts.filter((x) => x.path !== path) });
+  const remaining = app.getState().conflicts.filter((x) => x.path !== path);
+  set({ conflicts: remaining, ...(remaining.length ? {} : { conflictsDeferred: false }) });
   if (take === "theirs") model.dispatch({ type: "replace", workspace: persister.withFile(model.state, path, c.theirs) }, { silent: true });
   await saveNow();
+}
+
+export async function tidyWorkspaceFiles() {
+  if (!persister) return;
+  await saving;
+  const { moved } = await persister.tidyPaths(model.state);
+  toast(moved.length ? t("Tidied {count} file name(s)", { count: moved.length }) : t("All file names are already tidy"), "ok");
+}
+
+/**
+ * Keep a version of the workspace as opened, and if the previous session in it ended without closing
+ * normally and left edits that never reached the folder, offer them for comparison and recovery.
+ */
+async function startVersionSession(key: string, ws: Workspace, session: number) {
+  const unclean = beginSession(key);
+  if (unclean) {
+    const versions = await listVersions(key);
+    const fromThen = versions.filter((v) => v.session === unclean.session);
+    const lost = fromThen[0]?.reason === "unsaved" ? fromThen[0] : undefined;
+    if (lost && session === workspaceSession) set({ resumeVersion: lost });
+  }
+  await recordVersion(key, ws, "session-start");
+}
+
+/** Replace the model with a saved version, as one undoable step. The current state is kept as a version first. */
+export async function restoreVersion(id: number) {
+  const key = versionKey;
+  const found = await loadVersion(id);
+  if (!found || !key || key !== versionKey) return;
+  await recordVersion(key, model.state, "before-restore");
+  dispatch({ type: "replace", workspace: found.workspace }, t("Restore saved version"));
+  const s = app.getState();
+  const validTabs = s.openTabs.filter((v) => model.state.views[v]);
+  if (!s.activeView || !model.state.views[s.activeView]) {
+    const next = validTabs[0] ?? Object.keys(model.state.views)[0];
+    set({ activeView: next, openTabs: next && !validTabs.length ? [next] : validTabs });
+  } else if (validTabs.length !== s.openTabs.length) set({ openTabs: validTabs });
+  set({ resumeVersion: undefined, versionsOpen: undefined });
+  toast(t("Restored the saved version. Undo brings back what you had."), "ok");
+}
+
+/** Everything saved? Tries once more, waiting at most a few seconds, before an exit. */
+async function flushedForExit(): Promise<boolean> {
+  if (editSeq <= savedSeq && app.getState().saveState === "saved") return true;
+  const ok = await Promise.race([saveNow(), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
+  return ok && editSeq <= savedSeq && app.getState().saveState === "saved";
+}
+
+/** Mark the session as ended cleanly and keep a final version. */
+async function closeSession() {
+  if (!versionKey) return;
+  await Promise.race([recordVersion(versionKey, model.state, "session-end"), new Promise((r) => setTimeout(r, 1500))]);
+  endSession(versionKey);
+}
+
+/** Quit without saving further. Unsaved edits are still kept as a saved version on this computer. */
+export async function quitNow(opts: { discarding?: boolean } = {}) {
+  if (versionKey && opts.discarding) await recordVersion(versionKey, model.state, "unsaved", { force: true });
+  await closeSession();
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("app_quit");
+  } else set({ closeConfirmOpen: false });
+}
+
+/** Quit (menu, Cmd+Q, Dock): save first; if that fails, keep the app open and ask. */
+export async function requestQuit() {
+  if (await flushedForExit()) return quitNow();
+  set({ closeConfirmOpen: true });
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("app_quit_cancelled").catch(() => undefined);
+  }
 }
 
 export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
   performance.mark("vastitecture:open-start");
   // Finish (or flush) the current workspace's save first, so a pending autosave can never write the
-  // old model into the folder being opened.
-  if (persister && app.getState().saveState === "dirty") await saveNow();
-  else await saving;
-  clearTimeout(saveTimer);
-  unwatch?.();
-  persister = new Persister(fs);
-  const { workspace, issues } = await persister.load();
+  // old model into the folder being opened, and never switch away silently if saving failed.
+  if (persister && (editSeq > savedSeq || app.getState().saveState !== "saved")) {
+    const ok = await saveNow();
+    if (!ok) throw new Error(t("Could not save the current workspace before switching. Fix or retry the save first."));
+  } else {
+    await saving;
+  }
+
+  // Stage load + initial write on a local Persister BEFORE mutating module state so a failed open
+  // leaves the previous workspace intact.
+  const nextPersister = new Persister(fs);
+  const { workspace, issues } = await nextPersister.load();
   const ws = initial ?? workspace;
-  model.reset(ws);
   if (initial) {
     try {
-      await persister.save(ws);
+      await nextPersister.save(ws);
     } catch (e) {
       throw new Error(t("Could not write the workspace to {place}: {error}", { place: fs.label, error: explainFsError(e) }));
     }
   }
+
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  unwatch?.();
+  if (versionKey) endSession(versionKey);
+  workspaceSession++;
+  persister = nextPersister;
+  versionKey = fs instanceof TauriFS ? `folder:${fs.root}` : fs instanceof LocalStorageFS ? `store:${fs.name}` : `other:${fs.label}`;
+  void startVersionSession(versionKey, ws, workspaceSession);
+  editSeq = 0;
+  savedSeq = 0;
+  model.reset(ws);
+  for (const fn of resetListeners) fn();
   unwatch = fs.watch?.(() => void onExternalChange());
   if (fs instanceof LocalStorageFS) lastWorkspace.set(fs.name);
   else if (fs instanceof TauriFS) lastWorkspace.set(`folder:${fs.root}`);
+  const firstView = Object.values(ws.views).sort((a, b) => a.name.localeCompare(b.name))[0]?.id;
   set({
     phase: "ready",
     fsLabel: fs.label,
-    activeView: Object.values(ws.views).sort((a, b) => a.name.localeCompare(b.name))[0]?.id,
+    activeView: firstView,
+    openTabs: firstView ? [firstView] : [],
+    navHistory: firstView ? [firstView] : [],
+    navIndex: firstView ? 0 : -1,
+    viewports: {},
+    zoom: 1,
     selection: { elements: [], relationships: [] },
     page: "diagram",
     saveState: "saved",
+    saveError: undefined,
+    closeConfirmOpen: false,
+    overlay: undefined,
+    cameFrom: {},
     loadIssues: issues,
     conflicts: [],
+    conflictsDeferred: false,
+    resumeVersion: undefined,
+    versionsOpen: undefined,
   });
   performance.mark("vastitecture:open-end");
   performance.measure("vastitecture:open", "vastitecture:open-start", "vastitecture:open-end");
@@ -214,39 +536,66 @@ export function blankWorkspace(name: string): Workspace {
   return { ...emptyWorkspace(name, [...registry.packs.keys()]), mappings: DEFAULT_MAPPINGS };
 }
 
-/** Never lose the last edits: flush the pending autosave when the window closes or reloads. */
+/** Never lose the last edits: flush pending autosave on reload/close, prompting if a save fails on exit. */
 function flushOnExit() {
   window.addEventListener("beforeunload", () => {
-    // Browser-storage writes complete within this task's microtasks, so this finishes before unload.
-    if (app.getState().saveState !== "saved") void saveNow();
+    if (editSeq > savedSeq || app.getState().saveState !== "saved") void saveNow();
+    // Browser storage saves finish within this task; mark the session as ended normally if all is saved.
+    else if (versionKey) endSession(versionKey);
   });
-  document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && app.getState().saveState === "dirty" && void saveNow());
-  if (isTauri)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && (editSeq > savedSeq || app.getState().saveState === "dirty")) void saveNow();
+  });
+  if (isTauri) {
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
-      // Listening for close-requested makes Tauri hold the close until this handler returns; the API
-      // then calls destroy(), which needs core:window:allow-destroy (see capabilities/default.json).
-      // Cap the wait so a stuck save can never keep the window, and the process, alive.
-      getCurrentWindow().onCloseRequested(async () => {
-        await Promise.race([saveNow(), new Promise((r) => setTimeout(r, 3000))]);
+      getCurrentWindow().onCloseRequested(async (event) => {
+        if (await flushedForExit()) return void (await closeSession());
+        event.preventDefault();
+        set({ closeConfirmOpen: true });
       }),
     );
+    // Quit from the menu, Cmd+Q or the Dock: the native side waits for this to save, then quits.
+    void import("@tauri-apps/api/event").then(({ listen }) => listen("app-quit-requested", () => void requestQuit()));
+  }
 }
+
+let themeMediaBound = false;
 
 export async function boot() {
   flushOnExit();
+  if (!themeMediaBound) {
+    themeMediaBound = true;
+    darkMedia?.addEventListener?.("change", () => {
+      if (app.getState().themePref !== "system") return;
+      const effective = resolveTheme("system");
+      document.documentElement.dataset.theme = effective;
+      set({ theme: effective });
+    });
+  }
   await activateBuiltins();
   await (await import("./hostExporters")).activateHostExporters();
   document.documentElement.dataset.theme = app.getState().theme;
-  const last = lastWorkspace.get();
-  // Reopen the folder workspace used last time; if it has gone, fall back to the app's own storage.
-  if (last?.startsWith("folder:") && isTauri) {
+  let folderPath: string | undefined;
+  if (isTauri) {
     try {
-      await openWorkspace(new TauriFS(last.slice(7)));
-      void loadInstalledPlugins(last.slice(7));
+      const { invoke } = await import("@tauri-apps/api/core");
+      folderPath = (await invoke<string | null>("launch_path")) ?? undefined;
+    } catch {
+      /* ignore */
+    }
+  }
+  const last = lastWorkspace.get();
+  const initialFolder = folderPath ?? (last?.startsWith("folder:") ? last.slice(7) : undefined);
+  // Reopen the CLI-provided or last-used folder workspace; if it has gone, fall back to app storage.
+  if (initialFolder && isTauri) {
+    try {
+      await openWorkspace(new TauriFS(initialFolder));
+      void loadInstalledPlugins(initialFolder);
+      initDevMode();
       return;
     } catch (e) {
       console.error(e);
-      setTimeout(() => toast(t("Could not reopen {path}: {error}", { path: last.slice(7), error: explainFsError(e) })), 500);
+      setTimeout(() => toast(t("Could not reopen {path}: {error}", { path: initialFolder, error: explainFsError(e) }), "warn"), 500);
     }
   }
   const name = last && !last.startsWith("folder:") ? last : "sample";
@@ -255,12 +604,14 @@ export async function boot() {
   // Zero-config start: first launch opens the sample workspace.
   await openWorkspace(fs, existing ? undefined : buildSample());
   void loadInstalledPlugins();
+  initDevMode();
 }
 
-export function setTheme(theme: "light" | "dark") {
-  localStorage.setItem("vastitecture/theme", theme);
+export function setTheme(pref: ThemePref) {
+  localStorage.setItem("vastitecture/theme", pref);
+  const theme = resolveTheme(pref);
   document.documentElement.dataset.theme = theme;
-  set({ theme });
+  set({ themePref: pref, theme });
 }
 
 export function select(elements: Id[] = [], relationships: Id[] = []) {
@@ -277,6 +628,7 @@ export function select(elements: Id[] = [], relationships: Id[] = []) {
   installPlugin: installInBrowser,
   // Desktop test hook: open or create a folder workspace without the native folder picker.
   openFolder: async (path: string, sample = false) => openWorkspace(new TauriFS(path), sample ? buildSample() : undefined),
+  fullTextSearch,
 };
 
 /** Desktop: full-text hits from the SQLite FTS5 index over the workspace files, mapped back to entities. */

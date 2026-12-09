@@ -5,7 +5,7 @@ import { canPickFolder, isTauri, pickFiles, pickFolderTree, secrets } from "../p
 import { MANIFESTS } from "@vastitecture/connectors-discovery";
 import { t } from "../i18n";
 import { Activity, Building2, Cloud, FileCode2, Puzzle, Radar, ShieldCheck, type LucideIcon } from "lucide-react";
-import { Button, PageHeader } from "../ui";
+import { Button, EmptyState, PageHeader } from "../ui";
 
 /** Specs, manifests and state files are read from a picked folder; other files are listed by name (enough to detect languages). */
 const FOLDER_FILES = /\.(ya?ml|json|tfstate|xmi)$/i;
@@ -70,7 +70,16 @@ export function DiscoverPage() {
     );
     return () => void (live = false);
   }, [c?.id]);
-  if (!c) return <div style={{ padding: 16 }}>{t("No discovery connectors are installed.")}</div>;
+  if (!c) {
+    return (
+      <div className="page">
+        <PageHeader icon={Radar} title={t("Discover")} />
+        <EmptyState icon={Radar} title={t("No discovery connectors are installed.")}>
+          {t("Install a discovery plugin or enable built-in connectors in Settings.")}
+        </EmptyState>
+      </div>
+    );
+  }
   const needsFiles = c.fields.some((f) => f.type === "files" && !f.optional);
   /** Secrets go to the OS keychain; the connector reads them from there, never from the config. */
   const storeSecrets = async () => {
@@ -91,7 +100,7 @@ export function DiscoverPage() {
       const patch = reconcilePatch(model.state, draft);
       set({ review: { title: t("Discover: {name}", { name: c.label }), patch, layoutViews: patch.layout } });
     } catch (e) {
-      toast(t("Discovery failed: {error}", { error: e instanceof Error ? e.message : String(e) }));
+      toast(t("Discovery failed: {error}", { error: e instanceof Error ? e.message : String(e) }), "danger");
     } finally {
       setBusy(false);
     }
@@ -103,7 +112,7 @@ export function DiscoverPage() {
           const list = connectors.filter((x) => (GROUP_OF[x.id] ?? "other") === g);
           return list.length ? (
             <div key={g}>
-              <div className="h flex items-center gap-2"><Icon size={12} aria-hidden /> {label()}</div>
+              <div className="h flex items-center gap-2"><Icon size={12} strokeWidth={1.8} aria-hidden /> {label()}</div>
               {list.map((x) => (
                 <div key={x.id} role="button" tabIndex={0} className={`row${x.id === c.id ? " active" : ""}`} onClick={() => (setId(x.id), setFiles([]), setConfig({}), setCliErrors([]), setPlan(undefined))} onKeyDown={(e) => e.key === "Enter" && setId(x.id)}>
                   {x.label}
@@ -114,9 +123,9 @@ export function DiscoverPage() {
         })}
       </nav>
       <div className="page" style={{ maxWidth: 820, flex: 1 }}>
-        <PageHeader title={c.label} description={c.description} />
+        <PageHeader icon={Radar} title={c.label} description={c.description} />
         <div className="callout" style={{ marginBottom: 16 }}>
-          <ShieldCheck size={15} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden />
+          <ShieldCheck size={15} strokeWidth={1.8} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden />
           <span>{t("Read-only: nothing is changed until you review the result and press Apply. Running it again later updates the same elements.")}</span>
         </div>
         {c.cli && (
@@ -140,7 +149,7 @@ export function DiscoverPage() {
             {!!cliErrors.length && (
               <details style={{ marginTop: 4 }} open={cliErrors.length === c.cli.commands.length}>
                 <summary className="sev-warning">{t("{count} command(s) failed", { count: cliErrors.length })}</summary>
-                <ul style={{ fontSize: 12 }}>{cliErrors.map((e) => <li key={e}>{e}</li>)}</ul>
+                <ul className="prose-list" style={{ fontSize: 12 }}>{cliErrors.map((e) => <li key={e}>{e}</li>)}</ul>
               </details>
             )}
           </div>
@@ -155,7 +164,7 @@ export function DiscoverPage() {
                 {canPickFolder() && <button className="btn" onClick={async () => setFiles([...files, ...(await readFolder(c.id === "git"))])}>{t("Add a folder…")}</button>}
                 {!!files.length && <button className="btn ghost" onClick={() => setFiles([])}>{t("Clear")}</button>}
               </div>
-              <ul data-testid="discover-files" style={{ margin: "6px 0", paddingLeft: 18, maxHeight: 160, overflow: "auto" }}>
+              <ul data-testid="discover-files" className="prose-list" style={{ maxHeight: 160, overflow: "auto" }}>
                 {files.filter((x) => x.text).slice(0, 200).map((x, i) => <li key={i}>{x.name}</li>)}
                 {files.some((x) => !x.text) && <li className="muted">{t("+ {count} other files (names only)", { count: files.filter((x) => !x.text).length })}</li>}
               </ul>
@@ -192,14 +201,14 @@ export function DiscoverPage() {
                 const r = await c.planWriteBack!({ config: await storeSecrets() }, model.state);
                 setPlan({ ...r, picked: new Set(r.items.map((x) => x.id)) });
               } catch (e) {
-                toast(t("Comparison failed: {error}", { error: e instanceof Error ? e.message : String(e) }));
+                toast(t("Comparison failed: {error}", { error: e instanceof Error ? e.message : String(e) }), "danger");
               } finally {
                 setBusy(false);
               }
             }}>{t("Compare with the live system")}</button>
             {plan && (
               <div style={{ marginTop: 8 }}>
-                <ul className="muted" style={{ fontSize: 12, paddingLeft: 18 }}>{plan.report.map((r) => <li key={r}>{r}</li>)}</ul>
+                <ul className="muted prose-list" style={{ fontSize: 12 }}>{plan.report.map((r) => <li key={r}>{r}</li>)}</ul>
                 {plan.items.map((it) => (
                   <label key={it.id} className="flex gap-2" style={{ alignItems: "flex-start", fontSize: 13, margin: "4px 0" }}>
                     <input type="checkbox" checked={plan.picked.has(it.id)} onChange={(e) => { const picked = new Set(plan.picked); if (e.target.checked) picked.add(it.id); else picked.delete(it.id); setPlan({ ...plan, picked, confirming: false }); }} />
@@ -218,7 +227,7 @@ export function DiscoverPage() {
                         const results = await c.applyWriteBack!({ config: await storeSecrets() }, plan.items.filter((x) => plan.picked.has(x.id)));
                         setPlan({ ...plan, confirming: false, results });
                       } catch (e) {
-                        toast(t("Write-back failed: {error}", { error: e instanceof Error ? e.message : String(e) }));
+                        toast(t("Write-back failed: {error}", { error: e instanceof Error ? e.message : String(e) }), "danger");
                       } finally {
                         setBusy(false);
                       }
@@ -228,7 +237,7 @@ export function DiscoverPage() {
                 ) : (
                   <button className="btn primary" disabled={!plan.picked.size} onClick={() => setPlan({ ...plan, confirming: true })}>{t("Write {count} selected change(s)…", { count: plan.picked.size })}</button>
                 ))}
-                {plan.results && <ul data-testid="write-back-results" style={{ fontSize: 13 }}>{plan.results.map((r, i) => <li key={i}>{r}</li>)}</ul>}
+                {plan.results && <ul className="prose-list" data-testid="write-back-results" style={{ fontSize: 13 }}>{plan.results.map((r, i) => <li key={i}>{r}</li>)}</ul>}
               </div>
             )}
           </section>

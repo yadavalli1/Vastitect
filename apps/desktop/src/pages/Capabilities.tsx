@@ -104,7 +104,7 @@ export function CapabilitiesPage() {
     const kids = (under.get(id) ?? []).map((k) => elements[k]).sort((a, b) => a.name.localeCompare(b.name));
     return (
       <div key={id} role="group" aria-label={`${c.name}: ${metric.label} ${s.label}`} data-capability={c.name}
-        style={{ background: s.bg, color: s.fg, border: "1px solid var(--node-stroke)", borderRadius: 6, padding: 8, margin: 4, minWidth: depth ? 150 : 220, flex: depth ? "0 0 auto" : "1 1 260px" }}>
+        style={{ background: s.bg, color: s.fg, border: "1px solid var(--border)", borderRadius: 6, padding: 8, margin: 4, minWidth: depth ? 150 : 220, flex: depth ? "0 0 auto" : "1 1 260px" }}>
         <button className="btn ghost" style={{ padding: 0, color: "inherit", fontWeight: 700 }} onClick={() => (select([id]), set({ page: "inventory" }))}>{c.name}</button>
         <div style={{ fontSize: 12 }}>{metric.label}: <strong data-testid="heat-value">{s.label}</strong></div>
         <div style={{ fontSize: 11, opacity: 0.85 }}>{val.apps.map((a) => a.name).join(", ") || t("No supporting applications")}</div>

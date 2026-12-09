@@ -23,7 +23,7 @@ export interface AiConfig {
   temperature?: number;
 }
 
-export type Fetcher = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ status: number; text: string }>;
+export type Fetcher = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{ status: number; text: string }>;
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -32,12 +32,37 @@ export interface ChatMessage {
 
 export class AiError extends Error {}
 
-export async function chat(cfg: AiConfig, messages: ChatMessage[], fetcher: Fetcher, json = false): Promise<string> {
+export async function testConnection(cfg: Pick<AiConfig, "baseUrl" | "apiKey">, fetcher: Fetcher, signal?: AbortSignal): Promise<{ ok: boolean; latencyMs: number; modelsCount?: number; error?: string }> {
+  const start = Date.now();
+  const base = cfg.baseUrl.replace(/\/+$/, "");
+  if (!base) return { ok: false, latencyMs: 0, error: "Base URL is required" };
+  try {
+    const res = await fetcher(`${base}/models`, {
+      method: "GET",
+      headers: { ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}) },
+      signal,
+    });
+    const latencyMs = Date.now() - start;
+    if (res.status === 401 || res.status === 403) return { ok: false, latencyMs, error: "The endpoint rejected the API key" };
+    if (res.status >= 400) return { ok: false, latencyMs, error: `HTTP ${res.status}: ${res.text.slice(0, 160)}` };
+    try {
+      const body = JSON.parse(res.text) as { data?: unknown[] };
+      return { ok: true, latencyMs, modelsCount: Array.isArray(body.data) ? body.data.length : undefined };
+    } catch {
+      return { ok: true, latencyMs };
+    }
+  } catch (e) {
+    return { ok: false, latencyMs: Date.now() - start, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export async function chat(cfg: AiConfig, messages: ChatMessage[], fetcher: Fetcher, json = false, signal?: AbortSignal): Promise<string> {
   const url = cfg.baseUrl.replace(/\/+$/, "") + "/chat/completions";
   const res = await fetcher(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}) },
     body: JSON.stringify({ model: cfg.model, messages, temperature: cfg.temperature ?? 0.2, ...(json ? { response_format: { type: "json_object" } } : {}) }),
+    signal,
   });
   if (res.status === 401 || res.status === 403) throw new AiError("The endpoint rejected the API key");
   if (res.status >= 400) throw new AiError(`The endpoint returned HTTP ${res.status}: ${res.text.slice(0, 200)}`);
@@ -93,7 +118,7 @@ const SYSTEM = `You are an enterprise architecture assistant inside a modelling 
 When asked for model changes you reply with ONE JSON object and nothing else. Never invent type ids: use only the ids you are given.`;
 
 /** Model a description of a system. Existing elements are referred to by name and reused, never duplicated. */
-export async function draftModel(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, opts: { text: string; notation: string; viewName?: string }): Promise<ModelPatch> {
+export async function draftModel(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, opts: { text: string; notation: string; viewName?: string }, signal?: AbortSignal): Promise<ModelPatch> {
   const vocab = vocabulary(reg, [opts.notation]);
   const existing = Object.values(ws.elements).slice(0, 300).map((e) => `${e.name} [${e.type}]`);
   const prompt = `Model the following as ${reg.packs.get(opts.notation)?.name ?? opts.notation}.
@@ -115,12 +140,12 @@ Text to model:
 """
 ${opts.text.slice(0, 20000)}
 """`;
-  const reply = extractJson(await chat(cfg, [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], fetcher, true));
+  const reply = extractJson(await chat(cfg, [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], fetcher, true, signal));
   return toPatch(ws, reply, vocab, { notation: opts.notation, viewName: opts.viewName ?? "Drafted by the assistant", reg });
 }
 
 /** Suggest relationships that are probably missing between elements of a view. */
-export async function suggestRelationships(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, viewId: Id): Promise<ModelPatch> {
+export async function suggestRelationships(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, viewId: Id, signal?: AbortSignal): Promise<ModelPatch> {
   const view = ws.views[viewId];
   const vocab = vocabulary(reg, [view.notation]);
   const lines = describeView(ws, reg, view);
@@ -133,7 +158,7 @@ Allowed relationship types:
 ${vocab.relationshipTypes.join("\n")}
 
 Reply with JSON: {"relationships":[{"source":"<element name>","target":"<element name>","type":"<type id>","label":"…","reason":"…"}]}`;
-  const reply = extractJson(await chat(cfg, [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], fetcher, true));
+  const reply = extractJson(await chat(cfg, [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], fetcher, true, signal));
   const patch = toPatch(ws, { relationships: reply.relationships ?? [] }, vocab, { notation: view.notation, reg, onlyExisting: true });
   // Show the suggestions in the view they were made for.
   patch.views = [{ ...view, edges: [...view.edges, ...(patch.relationships ?? []).map((r) => ({ relationship: r.id }))] }];
@@ -141,16 +166,16 @@ Reply with JSON: {"relationships":[{"source":"<element name>","target":"<element
 }
 
 /** Explain a view in plain language. Returns Markdown. */
-export async function explainView(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, viewId: Id): Promise<string> {
+export async function explainView(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, viewId: Id, signal?: AbortSignal): Promise<string> {
   const view = ws.views[viewId];
   return chat(cfg, [
     { role: "system", content: SYSTEM },
     { role: "user", content: `Explain this architecture view to a new team member in a few short paragraphs: what it shows, the main flows, and anything that looks risky or unclear.\n\n${describeView(ws, reg, view)}` },
-  ], fetcher);
+  ], fetcher, false, signal);
 }
 
 /** Review the model against the built-in validation rules and general good practice. Returns Markdown. */
-export async function reviewModel(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry): Promise<string> {
+export async function reviewModel(cfg: AiConfig, fetcher: Fetcher, ws: Workspace, reg: Registry, signal?: AbortSignal): Promise<string> {
   const problems = validate(ws, reg).filter((p) => p.severity !== "info").slice(0, 80).map((p) => `- [${p.severity}] ${p.message}`);
   const summary = Object.values(ws.elements).slice(0, 200).map((e) => `- ${e.name} (${reg.elementType(e.type)?.name ?? e.type})${e.owner ? `, owner ${e.owner}` : ", no owner"}${e.lifecycle?.phase ? `, ${e.lifecycle.phase}` : ""}`);
   return chat(cfg, [
@@ -159,7 +184,7 @@ export async function reviewModel(cfg: AiConfig, fetcher: Fetcher, ws: Workspace
       role: "user",
       content: `Review this architecture model. The tool's validator reported:\n${problems.join("\n") || "- no problems"}\n\nElements:\n${summary.join("\n")}\n\nGive the five most important improvements, each with a one-line reason. Group related validator findings instead of repeating them.`,
     },
-  ], fetcher);
+  ], fetcher, false, signal);
 }
 
 function describeView(ws: Workspace, reg: Registry, view: View): string {

@@ -1,8 +1,8 @@
 import { DEFAULT_MAPPINGS, type MappingRule } from "@vastitecture/core";
 import { dispatch, registry, useModel, useRegistryVersion } from "../state";
 import { t } from "../i18n";
-import { ArrowLeftRight, Trash2 } from "lucide-react";
-import { PageHeader } from "../ui";
+import { ArrowLeftRight, Trash2, X } from "lucide-react";
+import { IconButton, PageHeader } from "../ui";
 
 /** The cross-notation mapping table: which types in each notation stand for the same concept. */
 export function MappingsPage() {
@@ -41,7 +41,7 @@ export function MappingsPage() {
                     {cur.map((ty, k) => (
                       <div key={ty} className="flex items-center gap-1">
                         <span style={{ fontWeight: k === 0 ? 600 : 400 }}>{registry.elementType(ty)?.name ?? ty}</span>
-                        <button className="btn ghost" style={{ padding: "0 4px" }} aria-label={t("Remove {type}", { type: ty })} onClick={() => setMembers(i, p.id, cur.filter((x) => x !== ty))}>×</button>
+                        <IconButton size="sm" icon={X} label={t("Remove {type}", { type: ty })} onClick={() => setMembers(i, p.id, cur.filter((x) => x !== ty))} />
                       </div>
                     ))}
                     <select aria-label={t("Add {notation} type to {concept}", { notation: p.name, concept: m.label ?? m.concept })} value="" onChange={(e) => e.target.value && setMembers(i, p.id, [...cur, e.target.value])}>
@@ -51,7 +51,7 @@ export function MappingsPage() {
                   </td>
                 );
               })}
-              <td><button className="btn ghost" aria-label={t("Delete rule")} onClick={() => save(mappings.filter((_, j) => j !== i), t("Delete mapping rule"))}><Trash2 size={14} aria-hidden /></button></td>
+              <td><IconButton size="sm" icon={Trash2} label={t("Delete rule")} onClick={() => save(mappings.filter((_, j) => j !== i), t("Delete mapping rule"))} /></td>
             </tr>
           ))}
         </tbody>

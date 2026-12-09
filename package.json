@@ -12,6 +12,7 @@
     "e2e": "pnpm --filter @vastitecture/desktop e2e",
     "tauri": "pnpm --filter @vastitecture/desktop tauri",
     "lint": "eslint .",
+    "icons": "node scripts/build-icons.mjs",
     "i18n": "node scripts/extract-messages.mjs",
     "schema": "node --experimental-strip-types scripts/build-schema.ts",
     "skill": "pnpm --filter @vastitecture/cli build && node packages/cli/dist/vastitecture.mjs types --format markdown > skills/vastitecture-modeling/reference/notations.md && node scripts/build-skill.mjs"

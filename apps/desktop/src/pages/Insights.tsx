@@ -17,7 +17,7 @@ import {
   type PatchDiff,
   type Workspace,
 } from "@vastitecture/core";
-import { app, model, registry, select, set, useApp, useModel, openReview, today } from "../state";
+import { app, model, openViewTab, registry, select, set, useApp, useModel, openReview, today } from "../state";
 import { canPickFolder, isTauri, pickWorkspaceFolder } from "../platform";
 import type { Overlay } from "../canvas/context";
 import { t } from "../i18n";
@@ -35,7 +35,8 @@ function showOnCanvas(overlay: Overlay) {
   const current = app.getState().activeView;
   const best = Object.keys(ws.views).sort((a, b) => score(b) - score(a))[0];
   const target = current && score(current) ? current : best && score(best) ? best : viewsContaining(ws, ids[0] ?? "")[0]?.id;
-  set({ overlay, page: "diagram", ...(target ? { activeView: target } : {}) });
+  set({ overlay, page: "diagram" });
+  if (target) openViewTab(target);
 }
 
 function Name({ id }: { id: Id }) {
@@ -104,7 +105,7 @@ function ChangesTab() {
         <div data-testid="changes">
           <h3>{t("Since {base}", { base: base!.label })}: <span style={{ color: "var(--ok)" }}>+{diff.added.length}</span> · <span style={{ color: "var(--warn)" }}>~{diff.changed.length}</span> · <span style={{ color: "var(--danger)" }}>−{diff.removed.length}</span></h3>
           {!!(diff.added.length + diff.changed.length) && <button className="btn primary" onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</button>}
-          <ul style={{ fontSize: 13 }}>
+          <ul className="prose-list" style={{ fontSize: 13 }}>
             {diff.added.map((a) => <li key={a.kind + a.id} style={{ color: "var(--ok)" }}>+ {a.kind}: {a.label}</li>)}
             {diff.changed.map((c) => <li key={c.kind + c.id} style={{ color: "var(--warn)" }}>~ {c.kind}: {c.label} ({c.fields.map((f) => f.field).join(", ")})</li>)}
             {diff.removed.map((r) => <li key={r.kind + r.id} style={{ color: "var(--danger)" }}>− {r.kind}: {r.label}</li>)}
@@ -158,12 +159,12 @@ function PlateausTab() {
         <button className="btn" disabled={!dated} onClick={migrationView}>{t("Create migration view…")}</button>
       </div>
       <div className="grid-2" style={{ marginTop: 16 }} data-testid="plateaus">
-        <section className="card card-pad"><h4 style={{ marginTop: 0 }}>{t("Introduced ({count})", { count: d.introduced.length })}</h4><ul>{d.introduced.map((id) => <li key={id}><Name id={id} /></li>)}</ul></section>
-        <section className="card card-pad"><h4 style={{ marginTop: 0 }}>{t("Retired ({count})", { count: d.retired.length })}</h4><ul>{d.retired.map((id) => <li key={id}><Name id={id} /></li>)}</ul></section>
-        <section className="card card-pad"><h4 style={{ marginTop: 0 }}>{t("Changing phase ({count})", { count: d.changed.length })}</h4><ul>{d.changed.map((c) => <li key={c.id}><Name id={c.id} />: {c.from} → {c.to}</li>)}</ul></section>
+        <section className="card card-pad"><h4 style={{ marginTop: 0 }}>{t("Introduced ({count})", { count: d.introduced.length })}</h4><ul className="prose-list">{d.introduced.map((id) => <li key={id}><Name id={id} /></li>)}</ul></section>
+        <section className="card card-pad"><h4 style={{ marginTop: 0 }}>{t("Retired ({count})", { count: d.retired.length })}</h4><ul className="prose-list">{d.retired.map((id) => <li key={id}><Name id={id} /></li>)}</ul></section>
+        <section className="card card-pad"><h4 style={{ marginTop: 0 }}>{t("Changing phase ({count})", { count: d.changed.length })}</h4><ul className="prose-list">{d.changed.map((c) => <li key={c.id}><Name id={c.id} />: {c.from} → {c.to}</li>)}</ul></section>
         <section className="card card-pad">
           <h4 style={{ marginTop: 0 }} className={d.broken.length ? "sev-error" : undefined}>{t("Dependencies the migration breaks ({count})", { count: d.broken.length })}</h4>
-          <ul>{d.broken.map((b) => <li key={b.relationship}><Name id={b.dependent} /> → <Name id={b.dependency} /></li>)}</ul>
+          <ul className="prose-list">{d.broken.map((b) => <li key={b.relationship}><Name id={b.dependent} /> → <Name id={b.dependency} /></li>)}</ul>
         </section>
       </div>
     </div>
@@ -201,7 +202,7 @@ function StructureTab() {
         </tbody>
       </table></div>
       <h4>{t("Dependency cycles ({count})", { count: s.cycles.length })}</h4>
-      <ul>{s.cycles.map((c, i) => <li key={i}>{c.map((id, j) => <span key={id}>{j ? " → " : ""}<Name id={id} /></span>)}</li>)}</ul>
+      <ul className="prose-list">{s.cycles.map((c, i) => <li key={i}>{c.map((id, j) => <span key={id}>{j ? " → " : ""}<Name id={id} /></span>)}</li>)}</ul>
     </div>
   );
 }
@@ -222,7 +223,7 @@ function DataTab() {
       <p className="muted">{t("Set the property dataClassification (public, internal, confidential, restricted) on elements that hold data, and external: true on systems outside the organisation. Data is followed along relationships, except those with dataFlow: none.")}</p>
       <p>{t("{count} element(s) are classified.", { count: classified.length })} <Button icon={Eye} onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</Button></p>
       <h4 className={x.findings.length ? "sev-error" : undefined}>{t("Findings ({count})", { count: x.findings.length })}</h4>
-      <ul>
+      <ul className="prose-list">
         {x.findings.map((f) => (
           <li key={f.element}>
             <Name id={f.element} /> {f.external ? t("is external and receives {level} data", { level: f.level }) : t("is cleared for {cleared} but receives {level} data", { cleared: f.cleared ?? "", level: f.level })}

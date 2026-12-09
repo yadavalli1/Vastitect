@@ -79,9 +79,28 @@ export function reduce(ws: Draft<Workspace>, c: Command): void {
     case "addElement":
       ws.elements[c.element.id] = c.element;
       break;
-    case "updateElement":
-      if (ws.elements[c.id]) assign(ws.elements[c.id], c.patch);
+    case "updateElement": {
+      const target = ws.elements[c.id];
+      if (!target) break;
+      let patch = c.patch;
+      if (patch.parent !== undefined) {
+        let cycle = patch.parent === c.id;
+        const seen = new Set<Id>([c.id]);
+        for (let p: Id | undefined = patch.parent; p && !cycle; p = ws.elements[p]?.parent) {
+          if (seen.has(p)) {
+            cycle = true;
+            break;
+          }
+          seen.add(p);
+        }
+        if (cycle) {
+          const { parent: _, ...rest } = patch;
+          patch = rest;
+        }
+      }
+      assign(target, patch);
       break;
+    }
     case "removeElement":
       removeElement(ws, c.id);
       break;
@@ -206,6 +225,13 @@ export interface DispatchOptions {
   silent?: boolean;
   /** Merge into the previous undo entry if it has the same label (typing in a field). */
   coalesce?: boolean;
+  /** Merge into the top undo entry regardless of label (e.g. post-import layout). */
+  appendToLastUndo?: boolean;
+  /**
+   * Merge into this undo entry (from `lastUndoEntry`) only if it is still the top one. Async work such
+   * as auto-layout uses it so its result never lands in an edit the user made while it was running.
+   */
+  appendTo?: object;
 }
 
 export type Listener = (state: Workspace, change: { patches: Patch[]; origin: "local" | "undo" | "redo" | "external" }) => void;
@@ -244,7 +270,8 @@ export class ModelStore {
     if (!opts.silent) {
       const label = opts.label ?? list[0].type;
       const last = this.undoStack[this.undoStack.length - 1];
-      if (opts.coalesce && last && last.label === label) {
+      const append = opts.appendTo ? !!last && last === opts.appendTo : (opts.appendToLastUndo && !!last) || (opts.coalesce && !!last && last.label === label);
+      if (append && last) {
         last.patches.push(...patches);
         last.inverse.unshift(...inverse);
       } else {
@@ -256,11 +283,24 @@ export class ModelStore {
     this.emit(patches, opts.silent ? "external" : "local");
   }
 
+  /** An opaque token for the newest undo entry, for `DispatchOptions.appendTo`. */
+  get lastUndoEntry(): object | undefined {
+    return this.undoStack[this.undoStack.length - 1];
+  }
+
   get canUndo() {
     return this.undoStack.length > 0;
   }
   get canRedo() {
     return this.redoStack.length > 0;
+  }
+
+  /** Ordered undo (most recent first) and redo (next to redo first) entry labels. */
+  get history(): { undo: { label: string }[]; redo: { label: string }[] } {
+    return {
+      undo: [...this.undoStack].reverse().map((e) => ({ label: e.label })),
+      redo: [...this.redoStack].reverse().map((e) => ({ label: e.label })),
+    };
   }
 
   undo(): unknown {

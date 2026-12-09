@@ -5,12 +5,12 @@ import { saveFile } from "../platform";
 import { tableToXlsx } from "@vastitecture/io-formats";
 import { t } from "../i18n";
 import { PageHeader } from "../ui";
-import { Download } from "lucide-react";
+import { Download, Sheet } from "lucide-react";
 
 export function TableExport({ table, base }: { table: Table; base: string }) {
   return (
     <span className="btn-group" role="group" aria-label={t("Download table")}>
-      <Download size={14} className="faint" style={{ marginRight: 4 }} aria-hidden />
+      <Download size={14} strokeWidth={1.8} className="faint" style={{ marginRight: 4 }} aria-hidden />
       <button className="btn sm" onClick={() => void saveFile(`${base}.csv`, tableToCsv(table), "text/csv")}>{t("CSV")}</button>
       <button className="btn sm" onClick={() => void saveFile(`${base}.xlsx`, tableToXlsx(table), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}>{t("Excel")}</button>
       <button className="btn sm" onClick={() => void saveFile(`${base}.md`, tableToMarkdown(table), "text/markdown")}>{t("Markdown")}</button>
@@ -62,7 +62,7 @@ export function ReportsPage() {
       <div className="page wide" style={{ flex: 1, minWidth: 0 }}>
         {table && def && (
           <>
-            <PageHeader title={def.name} description={`${def.pack} · ${t("{count} rows", { count: table.rows.length })}`} actions={<TableExport table={table} base={def.name.replace(/\W+/g, "-").toLowerCase()} />} />
+            <PageHeader icon={Sheet} title={def.name} description={`${def.pack} · ${t("{count} rows", { count: table.rows.length })}`} actions={<TableExport table={table} base={def.name.replace(/\W+/g, "-").toLowerCase()} />} />
             <TableView table={table} />
           </>
         )}

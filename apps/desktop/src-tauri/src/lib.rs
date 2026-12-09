@@ -1,116 +1,334 @@
 //! Tauri shell. Kept thin on purpose: filesystem, file watching, Git status, keychain,
-//! search index, plugin folder discovery and a permission-free HTTP bridge.
+//! search index, plugin folder discovery and a permission-checked HTTP bridge.
 //! Every command delegates to `vastitecture-shell` or a platform crate.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use vastitecture_shell as shell;
 
-#[derive(Default)]
+const MAX_HTTP_BYTES: usize = 25 * 1024 * 1024;
+static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct WatcherHandle {
+    _watcher: RecommendedWatcher,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for WatcherHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct WindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+fn clamp_window_state(mut ws: WindowState) -> WindowState {
+    ws.width = ws.width.clamp(900, 7680);
+    ws.height = ws.height.clamp(600, 4320);
+    if ws.x < -10_000 || ws.x > 16_000 {
+        ws.x = 60;
+    }
+    if ws.y < -10_000 || ws.y > 16_000 {
+        ws.y = 60;
+    }
+    ws
+}
+
 struct AppState {
-    watcher: Mutex<Option<RecommendedWatcher>>,
-    search: Mutex<Option<(PathBuf, shell::SearchIndex)>>,
+    watcher: Arc<Mutex<Option<WatcherHandle>>>,
+    watcher_gen: Arc<AtomicU64>,
+    search: Arc<Mutex<Option<(PathBuf, shell::SearchIndex)>>>,
+    search_dirty: Arc<AtomicBool>,
+    http_client: reqwest::Client,
+    launch_path: Option<String>,
+    config_dir: Arc<Mutex<Option<PathBuf>>>,
+    log_dir: Arc<Mutex<Option<PathBuf>>>,
+    window_state: Arc<Mutex<Option<WindowState>>>,
+    /// Set once the webview has flushed its saves and asked to quit, so the exit is not intercepted again.
+    quit_confirmed: Arc<AtomicBool>,
+    /// When the webview was last asked to save and quit, while it has not answered yet.
+    quit_requested_at: Mutex<Option<std::time::Instant>>,
 }
 
-#[tauri::command]
-fn ws_read_all(root: String) -> Result<BTreeMap<String, String>, String> {
-    shell::read_all(Path::new(&root))
-}
-
-#[tauri::command]
-fn ws_write(root: String, path: String, content: String) -> Result<(), String> {
-    shell::write_file(Path::new(&root), &path, &content)
-}
-
-#[tauri::command]
-fn ws_remove(root: String, path: String) -> Result<(), String> {
-    shell::remove_file(Path::new(&root), &path)
-}
-
-/// Watch the workspace folder and emit a debounced "ws-changed" event (git pull, external editors).
-#[tauri::command]
-fn ws_watch(app: AppHandle, state: State<AppState>, root: String) -> Result<(), String> {
-    let pending = Arc::new(AtomicBool::new(false));
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else { return };
-        let relevant = event.paths.iter().any(|p| {
-            let s = p.to_string_lossy().replace('\\', "/");
-            !s.contains("/.git/") && !s.contains("/.vastitecture/cache") && !s.ends_with(".tmp")
-        });
-        if !relevant || pending.swap(true, Ordering::SeqCst) {
-            return;
+impl Default for AppState {
+    fn default() -> Self {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let launch_path = std::env::args()
+            .nth(1)
+            .filter(|a| !a.starts_with('-'))
+            .and_then(|a| {
+                let p = PathBuf::from(&a);
+                p.is_dir().then(|| p.canonicalize().unwrap_or(p).to_string_lossy().to_string())
+            });
+        Self {
+            watcher: Arc::new(Mutex::new(None)),
+            watcher_gen: Arc::new(AtomicU64::new(0)),
+            search: Arc::new(Mutex::new(None)),
+            search_dirty: Arc::new(AtomicBool::new(true)),
+            http_client,
+            launch_path,
+            config_dir: Arc::new(Mutex::new(None)),
+            log_dir: Arc::new(Mutex::new(None)),
+            window_state: Arc::new(Mutex::new(None)),
+            quit_confirmed: Arc::new(AtomicBool::new(false)),
+            quit_requested_at: Mutex::new(None),
         }
-        let app = app.clone();
-        let pending = pending.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(250));
-            pending.store(false, Ordering::SeqCst);
-            let _ = app.emit("ws-changed", ());
-        });
+    }
+}
+
+#[tauri::command]
+async fn ws_read_all(root: String) -> Result<BTreeMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || shell::read_all(Path::new(&root)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ws_write(state: State<'_, AppState>, root: String, path: String, content: String) -> Result<(), String> {
+    let dirty = state.search_dirty.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        shell::write_file(Path::new(&root), &path, &content)?;
+        dirty.store(true, Ordering::SeqCst);
+        Ok(())
     })
-    .map_err(|e| e.to_string())?;
-    watcher.watch(Path::new(&root), RecursiveMode::Recursive).map_err(|e| e.to_string())?;
-    *state.watcher.lock().unwrap() = Some(watcher);
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ws_remove(state: State<'_, AppState>, root: String, path: String) -> Result<(), String> {
+    let dirty = state.search_dirty.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        shell::remove_file(Path::new(&root), &path)?;
+        dirty.store(true, Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ws_apply_changes(state: State<'_, AppState>, root: String, writes: BTreeMap<String, String>, removes: Vec<String>) -> Result<Vec<String>, String> {
+    let dirty = state.search_dirty.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let changed = shell::apply_changes(Path::new(&root), &writes, &removes)?;
+        if !changed.is_empty() {
+            dirty.store(true, Ordering::SeqCst);
+        }
+        Ok(changed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Watch the workspace folder and emit a trailing-debounced "ws-changed" event (git pull, external editors).
+#[tauri::command]
+async fn ws_watch(app: AppHandle, state: State<'_, AppState>, root: String) -> Result<(), String> {
+    let watcher_slot = state.watcher.clone();
+    let gen_counter = state.watcher_gen.clone();
+    let search_dirty = state.search_dirty.clone();
+    let gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+    // Drop any previous watcher before setting up the new one so stale events never overlap.
+    *lock_or_recover(&watcher_slot) = None;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let tx_watcher = tx.clone();
+        let stop_watcher = stop.clone();
+        let dirty_watcher = search_dirty.clone();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if stop_watcher.load(Ordering::SeqCst) {
+                return;
+            }
+            let Ok(event) = res else { return };
+            let relevant = event.paths.iter().any(|p| {
+                let s = p.to_string_lossy().replace('\\', "/");
+                !s.contains("/.git/") && !s.contains("/.vastitecture/cache") && !s.ends_with(".tmp")
+            });
+            if relevant {
+                dirty_watcher.store(true, Ordering::SeqCst);
+                let _ = tx_watcher.send(());
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        watcher.watch(Path::new(&root), RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+
+        let stop_thread = stop.clone();
+        let gen_thread = gen_counter.clone();
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                if stop_thread.load(Ordering::SeqCst) {
+                    return;
+                }
+                while rx.recv_timeout(Duration::from_millis(300)).is_ok() {
+                    if stop_thread.load(Ordering::SeqCst) {
+                        return;
+                    }
+                }
+                if stop_thread.load(Ordering::SeqCst) || gen_thread.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let _ = app.emit("ws-changed", ());
+            }
+        });
+
+        let mut guard = lock_or_recover(&watcher_slot);
+        if gen_counter.load(Ordering::SeqCst) == gen {
+            *guard = Some(WatcherHandle { _watcher: watcher, stop });
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ws_unwatch(state: State<'_, AppState>) -> Result<(), String> {
+    state.watcher_gen.fetch_add(1, Ordering::SeqCst);
+    *lock_or_recover(&state.watcher) = None;
     Ok(())
 }
 
+fn decode_hex_utf8(hex: &str, what: &str) -> Result<String, String> {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) {
+        return Err(format!("Invalid {what} header"));
+    }
+    let mut raw = Vec::with_capacity(hex.len() / 2);
+    for i in (0..hex.len()).step_by(2) {
+        let byte = u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| format!("Invalid {what} hex"))?;
+        raw.push(byte);
+    }
+    String::from_utf8(raw).map_err(|_| format!("Invalid UTF-8 in {what}"))
+}
+
+/// Only a bare file name is accepted as the suggested name: the folder always comes from the user.
+fn suggested_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let clean: String = base.chars().filter(|c| !c.is_control()).take(200).collect();
+    if clean.is_empty() || clean == "." || clean == ".." { "export".into() } else { clean }
+}
+
+/// Save bytes to a file the user picks in the native save dialog. The webview never supplies the
+/// destination path, so a compromised page cannot write anywhere on disk. Returns false if cancelled.
 #[tauri::command]
-fn ws_unwatch(state: State<AppState>) {
-    *state.watcher.lock().unwrap() = None;
+async fn save_binary(app: AppHandle, req: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let tauri::ipc::InvokeBody::Raw(bytes) = req.body() else {
+        return Err("save_binary expects raw bytes".into());
+    };
+    let bytes = bytes.clone();
+    let name = req
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|h| decode_hex_utf8(h, "x-file-name"))
+        .transpose()?
+        .map(|n| suggested_file_name(&n))
+        .unwrap_or_else(|| "export".into());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_file_name(&name);
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        let Some(picked) = dialog.blocking_save_file() else { return Ok(false) };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        shell::write_binary_atomic(&path, &bytes)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn write_binary(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+async fn git_status(root: String) -> shell::GitInfo {
+    tauri::async_runtime::spawn_blocking(move || shell::git_status(Path::new(&root)))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn git_status(root: String) -> shell::GitInfo {
-    shell::git_status(Path::new(&root))
+async fn git_diff(root: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || shell::git_diff(Path::new(&root), &path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn git_diff(root: String, path: String) -> Result<String, String> {
-    shell::git_diff(Path::new(&root), &path)
-}
-
-#[tauri::command]
-async fn git_files_at(root: String, rev: String) -> Result<std::collections::BTreeMap<String, String>, String> {
-    shell::git_files_at(Path::new(&root), &rev)
+async fn git_files_at(root: String, rev: String) -> Result<BTreeMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || shell::git_files_at(Path::new(&root), &rev))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn read_tree(root: String) -> Result<Vec<shell::TreeFile>, String> {
-    shell::read_tree(Path::new(&root), 20_000)
+    tauri::async_runtime::spawn_blocking(move || shell::read_tree(Path::new(&root), 20_000))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn git_log(root: String) -> Vec<shell::GitCommit> {
-    shell::git_log(Path::new(&root), 30)
+async fn git_log(root: String) -> Vec<shell::GitCommit> {
+    tauri::async_runtime::spawn_blocking(move || shell::git_log(Path::new(&root), 30))
+        .await
+        .unwrap_or_default()
 }
 
-/// Full-text search over the workspace files. The index is a cache in the app's cache folder.
+/// Full-text search over the workspace files. The index is a cache in the app's cache folder
+/// and re-syncs only when the workspace changed or switched.
 #[tauri::command]
-fn search(app: AppHandle, state: State<AppState>, root: String, query: String) -> Result<Vec<shell::SearchHit>, String> {
-    let root_path = PathBuf::from(&root);
-    let mut guard = state.search.lock().unwrap();
-    if guard.as_ref().map(|(r, _)| r != &root_path).unwrap_or(true) {
-        // The index lives in the app's own cache folder, keyed by the workspace path, so a workspace
-        // cannot ship a prepared database or point the index somewhere else with a link.
-        let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("search");
-        let db = dir.join(format!("{}.sqlite", shell::path_key(&root_path)));
-        *guard = Some((root_path.clone(), shell::SearchIndex::open(Some(&db))?));
-    }
-    let (_, index) = guard.as_mut().unwrap();
-    index.sync(&shell::read_all(&root_path)?)?;
-    index.search(&query, 50)
+async fn search(app: AppHandle, state: State<'_, AppState>, root: String, query: String) -> Result<Vec<shell::SearchHit>, String> {
+    let search_arc = state.search.clone();
+    let dirty_flag = state.search_dirty.clone();
+    let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("search");
+    tauri::async_runtime::spawn_blocking(move || {
+        let root_path = PathBuf::from(&root);
+        let mut guard = lock_or_recover(&search_arc);
+        let switched = guard.as_ref().map(|(r, _)| r != &root_path).unwrap_or(true);
+        if switched {
+            // The index lives in the app's own cache folder, keyed by the workspace path, so a workspace
+            // cannot ship a prepared database or point the index somewhere else with a link.
+            let db = cache_dir.join(format!("{}.sqlite", shell::path_key(&root_path)));
+            *guard = Some((root_path.clone(), shell::SearchIndex::open(Some(&db))?));
+        }
+        let dirty = dirty_flag.swap(false, Ordering::SeqCst);
+        let (_, index) = guard.as_mut().ok_or("Search index unavailable")?;
+        if switched || dirty {
+            // Keep the index marked stale if the sync fails, so the next search retries it.
+            let synced = shell::read_all(&root_path).and_then(|files| index.sync(&files));
+            if let Err(e) = synced {
+                dirty_flag.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+        }
+        index.search(&query, 50)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The AI agent skill, compiled into the app so only these exact files can be installed.
@@ -128,39 +346,49 @@ const SKILL_FILES: [(&str, &str); 8] = [
 /// Install the agent skill where Claude Code (~/.claude/skills) or Codex ($CODEX_HOME/skills) finds it.
 /// Returns the folder written.
 #[tauri::command]
-fn install_skill(app: AppHandle, target: String) -> Result<String, String> {
+async fn install_skill(app: AppHandle, target: String) -> Result<String, String> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let skills = match target.as_str() {
-        "claude" => home.join(".claude").join("skills"),
-        "codex" => std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("skills"),
-        _ => return Err(format!("Unknown agent {target}")),
-    };
-    let files: BTreeMap<String, String> = SKILL_FILES.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
-    shell::write_files(&skills.join("vastitecture-modeling"), &files)
+    tauri::async_runtime::spawn_blocking(move || {
+        let skills = match target.as_str() {
+            "claude" => home.join(".claude").join("skills"),
+            "codex" => std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("skills"),
+            _ => return Err(format!("Unknown agent {target}")),
+        };
+        let files: BTreeMap<String, String> = SKILL_FILES.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+        shell::write_files(&skills.join("vastitecture-modeling"), &files)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 const KEYCHAIN_SERVICE: &str = "vastitecture";
 
 #[tauri::command]
-fn secret_get(name: String) -> Result<Option<String>, String> {
-    match keyring::Entry::new(KEYCHAIN_SERVICE, &name).map_err(|e| e.to_string())?.get_password() {
+async fn secret_get(name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || match keyring::Entry::new(KEYCHAIN_SERVICE, &name).map_err(|e| e.to_string())?.get_password() {
         Ok(v) => Ok(Some(v)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn secret_set(name: String, value: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &name).map_err(|e| e.to_string())?;
-    if value.is_empty() {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
+async fn secret_set(name: String, value: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &name).map_err(|e| e.to_string())?;
+        if value.is_empty() {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            entry.set_password(&value).map_err(|e| e.to_string())
         }
-    } else {
-        entry.set_password(&value).map_err(|e| e.to_string())
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Serialize)]
@@ -173,17 +401,32 @@ struct HttpResponse {
 /// HTTP bridge for connectors, plugins and the AI assistant. The webview checks plugin
 /// permissions before calling; the app itself never calls this unless the user runs one of those.
 #[tauri::command]
-async fn http_fetch(url: String, method: Option<String>, headers: Option<HashMap<String, String>>, body: Option<String>, allow_hosts: Option<Vec<String>>) -> Result<HttpResponse, String> {
+async fn http_fetch(
+    state: State<'_, AppState>,
+    url: String,
+    method: Option<String>,
+    headers: Option<HashMap<String, String>>,
+    body: Option<String>,
+    allow_hosts: Option<Vec<String>>,
+) -> Result<HttpResponse, String> {
+    shell::validate_http_url(&url)?;
     let method = reqwest::Method::from_bytes(method.unwrap_or_else(|| "GET".into()).as_bytes()).map_err(|e| e.to_string())?;
     // For plugin calls the webview passes the plugin's approved hosts: every redirect must stay within them.
-    let policy = match allow_hosts {
-        Some(allowed) => reqwest::redirect::Policy::custom(move |attempt| {
-            let ok = attempt.previous().len() < 10 && attempt.url().host_str().map(|h| shell::host_allowed(&allowed, h)).unwrap_or(false);
-            if ok { attempt.follow() } else { attempt.stop() }
-        }),
-        None => reqwest::redirect::Policy::limited(10),
+    let client = match allow_hosts {
+        Some(allowed) => {
+            let policy = reqwest::redirect::Policy::custom(move |attempt| {
+                let ok = attempt.previous().len() < 10 && attempt.url().host_str().map(|h| shell::host_allowed(&allowed, h)).unwrap_or(false);
+                if ok { attempt.follow() } else { attempt.stop() }
+            });
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(60))
+                .redirect(policy)
+                .build()
+                .map_err(|e| e.to_string())?
+        }
+        None => state.http_client.clone(),
     };
-    let client = reqwest::Client::builder().redirect(policy).build().map_err(|e| e.to_string())?;
     let mut req = client.request(method, &url);
     for (k, v) in headers.unwrap_or_default() {
         req = req.header(k, v);
@@ -191,33 +434,49 @@ async fn http_fetch(url: String, method: Option<String>, headers: Option<HashMap
     if let Some(b) = body {
         req = req.body(b);
     }
-    let res = req.send().await.map_err(|e| e.to_string())?;
+    let mut res = req.send().await.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
     let headers = res.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string())).collect();
-    Ok(HttpResponse { status, headers, text: res.text().await.map_err(|e| e.to_string())? })
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > MAX_HTTP_BYTES {
+            return Err(format!("Response exceeded {MAX_HTTP_BYTES} byte limit"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(HttpResponse { status, headers, text: String::from_utf8_lossy(&buf).into_owned() })
 }
 
 /// Plugin folders from ~/.vastitecture/plugins and <workspace>/.vastitecture/plugins.
 #[tauri::command]
-fn plugins_list(app: AppHandle, workspace: Option<String>) -> Vec<shell::PluginFolder> {
-    let mut out = vec![];
-    if let Ok(home) = app.path().home_dir() {
-        out.extend(shell::list_plugins(&home.join(".vastitecture").join("plugins"), "user"));
-    }
-    if let Some(ws) = workspace {
-        out.extend(shell::list_plugins(&Path::new(&ws).join(".vastitecture").join("plugins"), "workspace"));
-    }
-    out
+async fn plugins_list(app: AppHandle, workspace: Option<String>) -> Vec<shell::PluginFolder> {
+    let home = app.path().home_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = vec![];
+        if let Some(h) = home {
+            out.extend(shell::list_plugins(&h.join(".vastitecture").join("plugins"), "user"));
+        }
+        if let Some(ws) = workspace {
+            out.extend(shell::list_plugins(&Path::new(&ws).join(".vastitecture").join("plugins"), "workspace"));
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-fn plugin_read(dir: String, file: String) -> Result<String, String> {
-    shell::read_plugin_file(Path::new(&dir), &file)
+async fn plugin_read(dir: String, file: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || shell::read_plugin_file(Path::new(&dir), &file))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn reveal_folder(path: String) -> Result<(), String> {
-    shell::reveal_folder(Path::new(&path))
+async fn reveal_folder(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || shell::reveal_folder(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Read-only cloud discovery through the user's own aws, gcloud or az CLI and local login.
@@ -228,25 +487,290 @@ async fn cloud_cli(tool: String, args: Vec<String>, flags: Vec<(String, String)>
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn launch_path(state: State<'_, AppState>) -> Option<String> {
+    state.launch_path.clone()
+}
+
+#[tauri::command]
+async fn log_event(state: State<'_, AppState>, level: String, message: String) -> Result<(), String> {
+    let dir = lock_or_recover(&state.log_dir).clone();
+    let Some(dir) = dir else { return Ok(()) };
+    let level = match level.as_str() {
+        "debug" | "info" | "warn" | "error" => level,
+        _ => "info".to_string(),
+    };
+    tauri::async_runtime::spawn_blocking(move || shell::append_log(&dir, &level, &message))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct NativeDiagnostics {
+    os: &'static str,
+    arch: &'static str,
+    version: String,
+    log_tail: String,
+}
+
+#[tauri::command]
+async fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> Result<NativeDiagnostics, String> {
+    let dir = lock_or_recover(&state.log_dir).clone();
+    let version = app.package_info().version.to_string();
+    let log_tail = match dir {
+        Some(d) => tauri::async_runtime::spawn_blocking(move || shell::read_recent_logs(&d, 32_768))
+            .await
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    Ok(NativeDiagnostics { os: std::env::consts::OS, arch: std::env::consts::ARCH, version, log_tail })
+}
+
+fn save_window_state(config_dir: &Path, ws: &WindowState) {
+    let Ok(json) = serde_json::to_string_pretty(&clamp_window_state(ws.clone())) else { return };
+    let _ = shell::write_binary_atomic(&config_dir.join("window-state.json"), json.as_bytes());
+}
+
+fn load_window_state(config_dir: &Path) -> Option<WindowState> {
+    let raw = std::fs::read_to_string(config_dir.join("window-state.json")).ok()?;
+    serde_json::from_str::<WindowState>(&raw).ok().map(clamp_window_state)
+}
+
+const MENU_QUIT: &str = "menu:quit";
+const QUIT_EVENT: &str = "app-quit-requested";
+
+fn persist_window_state(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let cfg = lock_or_recover(&state.config_dir).clone();
+    let ws = lock_or_recover(&state.window_state).clone();
+    if let (Some(cfg), Some(ws)) = (cfg, ws) {
+        save_window_state(&cfg, &ws);
+    }
+}
+
+/// If the webview has not answered a quit request in this long, it is presumed hung and the next quit goes through.
+const QUIT_UNANSWERED: Duration = Duration::from_secs(15);
+
+/// Ask the webview to flush its saves before quitting. It answers with `app_quit`, or with
+/// `app_quit_cancelled` when it keeps the app open to ask the user. Returns false when the exit
+/// should simply go ahead: already confirmed, no window to flush, or a webview that never answered.
+fn request_quit(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    if state.quit_confirmed.load(Ordering::SeqCst) || app.get_webview_window("main").is_none() {
+        return false;
+    }
+    {
+        let mut pending = lock_or_recover(&state.quit_requested_at);
+        match *pending {
+            Some(at) if at.elapsed() > QUIT_UNANSWERED => return false,
+            Some(_) => {}
+            None => *pending = Some(std::time::Instant::now()),
+        }
+    }
+    app.emit(QUIT_EVENT, ()).is_ok()
+}
+
+/// The webview kept the app open (a save failed and it is asking the user what to do).
+#[tauri::command]
+fn app_quit_cancelled(state: State<'_, AppState>) {
+    *lock_or_recover(&state.quit_requested_at) = None;
+}
+
+/// Called by the webview once every edit is saved (or the user chose to discard them).
+#[tauri::command]
+fn app_quit(app: AppHandle, state: State<'_, AppState>) {
+    state.quit_confirmed.store(true, Ordering::SeqCst);
+    persist_window_state(&app);
+    app.exit(0);
+}
+
+/// True if at least a usable strip (title bar sized) of the window is on one of the monitors.
+fn visible_on_monitors(ws: &WindowState, monitors: &[(i32, i32, u32, u32)]) -> bool {
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let left = ws.x.max(mx);
+        let right = (ws.x.saturating_add(ws.width as i32)).min(mx.saturating_add(mw as i32));
+        let top = ws.y.max(my);
+        let bottom = (ws.y.saturating_add(40)).min(my.saturating_add(mh as i32));
+        right - left >= 100 && bottom - top >= 20
+    })
+}
+
+#[cfg(desktop)]
+fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+    // Quit is our own item, not the predefined one: the predefined Quit ends the process without a
+    // close event, so the webview would never get to flush its last autosave.
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit Vastitecture").accelerator("CmdOrCtrl+Q").build(app)?;
+    let file = SubmenuBuilder::new(app, "File")
+        .item(&MenuItemBuilder::with_id("menu:new-workspace", "New or open workspace…").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:save", "Save now").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:versions", "Compare saved versions…").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("menu:import", "Import files…").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:paste-import", "Import from pasted text…").build(app)?);
+    #[cfg(not(target_os = "macos"))]
+    let file = file.separator().item(&quit);
+    let file = file.build()?;
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .build()?;
+    let view = SubmenuBuilder::new(app, "View")
+        .item(&MenuItemBuilder::with_id("menu:page:diagram", "Diagrams").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:command-palette", "Command palette").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:search", "Search").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("menu:code", "Toggle diagram as code").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:problems", "Toggle problems panel").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:theme", "Toggle theme").build(app)?)
+        .item(&MenuItemBuilder::with_id("menu:present", "Presentation mode").build(app)?)
+        .build()?;
+    #[cfg(target_os = "macos")]
+    {
+        // On macOS the first submenu is always shown as the application menu, so it must be one.
+        let app_menu = SubmenuBuilder::new(app, "Vastitecture")
+            .item(&MenuItemBuilder::with_id("menu:about", "About Vastitecture").build(app)?)
+            .separator()
+            .item(&MenuItemBuilder::with_id("menu:page:settings", "Settings…").accelerator("Cmd+,").build(app)?)
+            .separator()
+            .item(&PredefinedMenuItem::services(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .separator()
+            .item(&quit)
+            .build()?;
+        let window = SubmenuBuilder::new(app, "Window")
+            .item(&PredefinedMenuItem::minimize(app, None)?)
+            .item(&PredefinedMenuItem::maximize(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::close_window(app, None)?)
+            .build()?;
+        let help = SubmenuBuilder::new(app, "Help")
+            .item(&MenuItemBuilder::with_id("menu:diagnostics", "Copy diagnostics").build(app)?)
+            .build()?;
+        MenuBuilder::new(app).items(&[&app_menu, &file, &edit, &view, &window, &help]).build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let help = SubmenuBuilder::new(app, "Help")
+            .item(&MenuItemBuilder::with_id("menu:page:settings", "Settings").build(app)?)
+            .item(&MenuItemBuilder::with_id("menu:diagnostics", "Copy diagnostics").build(app)?)
+            .separator()
+            .item(&MenuItemBuilder::with_id("menu:about", "About Vastitecture").build(app)?)
+            .build()?;
+        MenuBuilder::new(app).items(&[&file, &edit, &view, &help]).build()
+    }
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = LOG_DIR.get() {
+            let _ = shell::append_log(dir, "panic", &format!("{info}"));
+        }
+        prev(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_hook();
+    let state = AppState::default();
+    let config_slot = state.config_dir.clone();
+    let win_slot = state.window_state.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::default())
+        .manage(state)
         .setup(|app| {
+            let state = app.state::<AppState>();
+            if let Ok(dir) = app.path().app_log_dir().or_else(|_| app.path().app_cache_dir().map(|c| c.join("logs"))) {
+                let _ = LOG_DIR.set(dir.clone());
+                *lock_or_recover(&state.log_dir) = Some(dir);
+            }
+            if let Ok(cfg) = app.path().app_config_dir() {
+                *lock_or_recover(&state.config_dir) = Some(cfg.clone());
+                if let Some(ws) = load_window_state(&cfg) {
+                    *lock_or_recover(&state.window_state) = Some(ws.clone());
+                    if let Some(win) = app.get_webview_window("main") {
+                        let monitors: Vec<(i32, i32, u32, u32)> = win
+                            .available_monitors()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+                            .collect();
+                        let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize { width: ws.width, height: ws.height }));
+                        // A monitor may have been unplugged since: only restore a position that is still on screen.
+                        if monitors.is_empty() || visible_on_monitors(&ws, &monitors) {
+                            let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x: ws.x, y: ws.y }));
+                        } else {
+                            let _ = win.center();
+                        }
+                        if ws.maximized {
+                            let _ = win.maximize();
+                        }
+                    }
+                }
+            }
             #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
-            let _ = app;
+            {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                if let Ok(menu) = build_menu(app.handle()) {
+                    let _ = app.set_menu(menu);
+                    app.on_menu_event(|handle, event| {
+                        if event.id().as_ref() == MENU_QUIT {
+                            if !request_quit(handle) {
+                                handle.exit(0);
+                            }
+                        } else {
+                            let _ = handle.emit("menu-action", event.id().as_ref());
+                        }
+                    });
+                }
+            }
             Ok(())
+        })
+        .on_window_event(move |win, event| {
+            if win.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    if win.is_minimized().unwrap_or(false) {
+                        return;
+                    }
+                    let maximized = win.is_maximized().unwrap_or(false);
+                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+                        let next = clamp_window_state(WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized });
+                        *lock_or_recover(&win_slot) = Some(next);
+                    }
+                }
+                WindowEvent::CloseRequested { .. } => {
+                    if let (Some(cfg), Some(ws)) = (lock_or_recover(&config_slot).clone(), lock_or_recover(&win_slot).clone()) {
+                        save_window_state(&cfg, &ws);
+                    }
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             install_skill,
             ws_read_all,
             ws_write,
             ws_remove,
+            ws_apply_changes,
             ws_watch,
             ws_unwatch,
-            write_binary,
+            save_binary,
+            app_quit,
+            app_quit_cancelled,
             git_files_at,
             read_tree,
             git_log,
@@ -259,8 +783,93 @@ pub fn run() {
             plugins_list,
             plugin_read,
             cloud_cli,
-            reveal_folder
+            reveal_folder,
+            launch_path,
+            log_event,
+            get_diagnostics
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Vastitecture");
+        .build(tauri::generate_context!())
+        .expect("error while building Vastitecture")
+        .run(|handle, event| match event {
+            // An exit that did not come from us (Dock > Quit on macOS, OS shutdown prompts): hold it
+            // until the webview has saved. Exits with a code come from app_quit, restart or the updater.
+            RunEvent::ExitRequested { code: None, api, .. } => {
+                if request_quit(handle) {
+                    api.prevent_exit();
+                }
+            }
+            RunEvent::Exit => persist_window_state(handle),
+            _ => {}
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_or_recover_survives_poisoned_mutex() {
+        let m = Arc::new(Mutex::new(41));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("poison intentionally");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        let mut guard = lock_or_recover(&m);
+        *guard += 1;
+        assert_eq!(*guard, 42);
+    }
+
+    #[test]
+    fn decode_hex_handles_unicode_and_rejects_bad_input() {
+        let orig = "Übersicht model.png";
+        let hex: String = orig.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(decode_hex_utf8(&hex, "x-file-name").unwrap(), orig);
+        assert!(decode_hex_utf8("", "x").is_err());
+        assert!(decode_hex_utf8("abc", "x").is_err());
+        assert!(decode_hex_utf8("zzzz", "x").is_err());
+    }
+
+    #[test]
+    fn suggested_file_name_drops_folders() {
+        assert_eq!(suggested_file_name("view.png"), "view.png");
+        assert_eq!(suggested_file_name("/etc/passwd"), "passwd");
+        assert_eq!(suggested_file_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(suggested_file_name(".."), "export");
+        assert_eq!(suggested_file_name(""), "export");
+    }
+
+    #[test]
+    fn window_state_round_trips_and_clamps_bounds() {
+        let dir = std::env::temp_dir().join(format!("vast-win-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let raw = WindowState { x: -32000, y: -32000, width: 200, height: 100, maximized: true };
+        save_window_state(&dir, &raw);
+        let loaded = load_window_state(&dir).unwrap();
+        assert_eq!(loaded, WindowState { x: 60, y: 60, width: 900, height: 600, maximized: true });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restored_window_must_overlap_a_monitor() {
+        let ws = WindowState { x: 100, y: 100, width: 1200, height: 800, maximized: false };
+        let primary = (0, 0, 1920, 1080);
+        assert!(visible_on_monitors(&ws, &[primary]));
+        // Was on a second monitor to the right that has been unplugged.
+        let gone = WindowState { x: 2500, y: 200, ..ws.clone() };
+        assert!(!visible_on_monitors(&gone, &[primary]));
+        assert!(visible_on_monitors(&gone, &[primary, (1920, 0, 2560, 1440)]));
+        // Title bar above the top of the screen is not reachable.
+        let above = WindowState { x: 100, y: -500, ..ws };
+        assert!(!visible_on_monitors(&above, &[primary]));
+    }
+
+    #[test]
+    fn http_fetch_url_validation_blocks_non_http_schemes() {
+        assert!(shell::validate_http_url("https://api.example.com/v1").is_ok());
+        assert!(shell::validate_http_url("file:///etc/passwd").is_err());
+        assert!(shell::validate_http_url("javascript:alert(1)").is_err());
+    }
 }

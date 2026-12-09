@@ -54,7 +54,7 @@ export function RulesPage() {
               <td>
                 <strong>{rule.description ?? rule.id}</strong> <span className="muted" style={{ fontSize: 11 }}>{rule.id}</span>
                 {open === rule.id && (
-                  <ul style={{ margin: "4px 0", paddingLeft: 18, fontSize: 12 }}>
+                  <ul className="prose-list" style={{ margin: "4px 0", fontSize: 12 }}>
                     {problems.slice(0, 100).map((p) => (
                       <li key={p.message}><a href="#" onClick={(e) => (e.preventDefault(), goToProblem(p))}>{p.message.slice(p.message.indexOf(": ") + 2)}</a></li>
                     ))}

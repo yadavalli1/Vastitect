@@ -27,11 +27,11 @@ export const pack: NotationPack = {
   description: "Objectives, risks and opportunities, SWOT signals, key results and risk indicators, and treatments in one model.",
   elementTypes: [
     {
-      id: T.Objective, name: "Objective", category: "Objectives", shape: "rounded", fill: "#ede9fe", icon: "◎", badge: "Objective", size: [200, 90],
+      id: T.Objective, name: "Objective", category: "Objectives", shape: "rounded", fill: "#ede9fe", icon: "path:M2 7A5 5 0 1 0 12 7A5 5 0 1 0 2 7M5 7A2 2 0 1 0 9 7A2 2 0 1 0 5 7", badge: "Objective", size: [200, 90],
       properties: [s("period", "Period (e.g. 2027-Q1)"), d("periodStart", "Period start"), d("periodEnd", "Period end"), n("appetite", "Risk appetite (largest residual downside)"), e("status", "Status", OBJECTIVE_STATUS), n("confidence", "Confidence (computed)"), e("health", "Health (computed)", HEALTH)],
     },
     {
-      id: T.KeyResult, name: "Key result", category: "Objectives", shape: "rounded", fill: "#ddd6fe", icon: "⚑", badge: "Key result", size: [190, 80],
+      id: T.KeyResult, name: "Key result", category: "Objectives", shape: "rounded", fill: "#ddd6fe", icon: "path:M3 2V12M3 2.5H11L9 5L11 7.5H3", badge: "Key result", size: [190, 80],
       properties: [s("metric", "Metric"), s("unit", "Unit"), n("baseline", "Baseline"), n("target", "Target"), n("current", "Current"), n("weight", "Weight"), s("source", "Source (connector:query)"), d("asOf", "As of"), n("progress", "Progress (computed)"), n("pace", "Pace (computed)")],
     },
     {
@@ -45,7 +45,7 @@ export const pack: NotationPack = {
       variants: [{ property: "direction", values: { upside: { fill: "#bbf7d0", badge: "Opportunity" }, downside: { fill: "#fecaca", badge: "Risk" } } }],
     },
     {
-      id: T.RiskIndicator, name: "Risk indicator", category: "Indicators", shape: "pill", fill: "#e0f2fe", icon: "▲", badge: "KRI", size: [190, 70],
+      id: T.RiskIndicator, name: "Risk indicator", category: "Indicators", shape: "pill", fill: "#e0f2fe", icon: "path:M7 2L12 11.5H2ZM7 5.5V8M7 9.8V10.1", badge: "KRI", size: [190, 70],
       properties: [s("metric", "Metric"), s("unit", "Unit"), n("current", "Current"), n("green", "Green (target)"), n("amber", "Amber from"), n("red", "Red from"), s("source", "Source (connector:query)"), d("asOf", "As of"), e("band", "Band (computed)", BANDS)],
     },
     {

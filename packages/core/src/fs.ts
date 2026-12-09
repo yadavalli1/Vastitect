@@ -1,6 +1,11 @@
 import type { Workspace } from "./model";
 import { fromFiles, isWorkspacePath, toFiles, type FileMap, type LoadIssue, type PathIndex } from "./serialize";
 
+export interface WorkspaceChanges {
+  writes: Record<string, string>;
+  removes: string[];
+}
+
 /** Minimal filesystem abstraction over a workspace folder. Paths are '/'-separated and relative to the root. */
 export interface WorkspaceFS {
   /** Human-readable location, shown in the title bar. */
@@ -9,6 +14,8 @@ export interface WorkspaceFS {
   readAll(): Promise<FileMap>;
   write(path: string, content: string): Promise<void>;
   remove(path: string): Promise<void>;
+  /** Optional atomic batch write/remove for native backends. */
+  applyChanges?(changes: WorkspaceChanges): Promise<void>;
   /** Notify when files change outside the app. Optional. */
   watch?(onChange: () => void): () => void;
 }
@@ -67,27 +74,56 @@ export class Persister {
     return { workspace, issues };
   }
 
-  /** Write the files that differ from disk. Returns the changed paths. */
-  async save(ws: Workspace): Promise<string[]> {
-    const { files, index } = toFiles(ws, this.index);
-    const changed: string[] = [];
+  private async commitFiles(files: FileMap, index: PathIndex): Promise<string[]> {
+    const writes: Record<string, string> = {};
+    const removes: string[] = [];
     for (const [path, content] of Object.entries(files)) {
       if (this.unreadable.has(path)) continue;
-      if (this.disk[path] !== content) {
-        await this.fs.write(path, content);
-        changed.push(path);
-      }
+      if (this.disk[path] !== content) writes[path] = content;
     }
     for (const path of Object.keys(this.disk)) {
-      if (!(path in files) && !this.unreadable.has(path)) {
-        await this.fs.remove(path);
-        changed.push(path);
+      if (!(path in files) && !this.unreadable.has(path)) removes.push(path);
+    }
+    const changed = [...Object.keys(writes), ...removes];
+    if (changed.length) {
+      if (this.fs.applyChanges) {
+        await this.fs.applyChanges({ writes, removes });
+        for (const [path, content] of Object.entries(writes)) this.disk[path] = content;
+        for (const path of removes) delete this.disk[path];
+      } else {
+        for (const [path, content] of Object.entries(writes)) {
+          await this.fs.write(path, content);
+          this.disk[path] = content;
+        }
+        for (const path of removes) {
+          await this.fs.remove(path);
+          delete this.disk[path];
+        }
       }
     }
     for (const path of this.unreadable) if (this.disk[path] !== undefined) files[path] = this.disk[path];
     this.disk = files;
     this.index = index;
     return changed;
+  }
+
+  /** Write the files that differ from disk. Returns the changed paths. */
+  async save(ws: Workspace): Promise<string[]> {
+    const { files, index } = toFiles(ws, this.index);
+    return this.commitFiles(files, index);
+  }
+
+  /** Rename workspace files to match current element/view/ADR names. */
+  async tidyPaths(ws: Workspace): Promise<{ moved: { from: string; to: string }[] }> {
+    const prev = { ...this.index };
+    const { files, index } = toFiles(ws, {});
+    const moved: { from: string; to: string }[] = [];
+    for (const [id, to] of Object.entries(index)) {
+      const from = prev[id];
+      if (from && from !== to) moved.push({ from, to });
+    }
+    await this.commitFiles(files, index);
+    return { moved };
   }
 
   /**

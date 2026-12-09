@@ -13,7 +13,7 @@ const cfg = { baseUrl: "http://llm.test/v1/", model: "m", apiKey: "k" };
 function endpoint(answer: string, status = 200) {
   const calls: { url: string; body: any; headers: Record<string, string> }[] = [];
   const f: Fetcher = async (url, init) => {
-    calls.push({ url, body: JSON.parse(init.body), headers: init.headers });
+    calls.push({ url, body: JSON.parse(init.body ?? "{}"), headers: init.headers });
     return { status, text: status === 200 ? JSON.stringify({ choices: [{ message: { content: answer } }] }) : "nope" };
   };
   return { f, calls };

@@ -1,7 +1,8 @@
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { Handle, NodeResizer, Position, useConnection, type Node, type NodeProps } from "@xyflow/react";
+import { Minus, Plus } from "lucide-react";
 import { presentationType, resolveLook, type Id } from "@vastitecture/core";
-import { shapeGeom } from "@vastitecture/render";
+import { contrastInk, parseIconPath, shapeGeom } from "@vastitecture/render";
 import { app, dispatch, model, registry, set, useApp, useModel } from "../state";
 import { renameElement, toggleCollapse } from "../ops";
 import { t } from "../i18n";
@@ -60,20 +61,27 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
   const look = resolveLook(def, el.properties);
   const g = shapeGeom(look.shape, w, h);
   const fill = data.fill ?? look.fill;
+  const ink = fill && !g.dashed ? contrastInk(fill, "#0f172a") : "var(--text)";
+  const iconD = parseIconPath(look.icon);
   const top = g.top || def?.container === true || data.hasKids;
   const tech = typeof el.properties.technology === "string" ? el.properties.technology : "";
   const dim = highlight && !highlight.has(id);
   const label = `${def?.name ?? el.type}: ${el.name}`;
   return (
-    <div className={`vnode${dim ? " dim" : ""}${overlay?.elements[id] ? ` tone-${overlay.elements[id].tone}` : ""}`} role="group" aria-label={label} title={el.description || label} data-element={id} data-type={type}>
+    <div className={`vnode${dim ? " dim" : ""}${overlay?.elements[id] ? ` tone-${overlay.elements[id].tone}` : ""}`} role="group" aria-label={label} data-element={id} data-type={type}>
       <NodeResizer
         isVisible={!!selected}
         minWidth={40}
         minHeight={30}
-        lineStyle={{ borderColor: "transparent" }}
-        handleStyle={{ width: 7, height: 7, borderRadius: 1 }}
         onResizeEnd={(_, p) =>
-          dispatch({ type: "updateNodes", view: data.viewId, nodes: [{ element: id, x: p.x, y: p.y, w: p.width, h: p.height }] }, t("Resize"))
+          dispatch(
+            {
+              type: "updateNodes",
+              view: data.viewId,
+              nodes: [{ element: id, x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) }],
+            },
+            t("Resize"),
+          )
         }
       />
       <svg width={w} height={h} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden>
@@ -95,7 +103,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
       </svg>
       <div
         className={`vnode-label${top ? " top" : ""}`}
-        style={{ left: g.label.x, top: g.label.y, width: g.label.w, height: g.label.h, color: fill && !g.dashed ? "#0f172a" : "var(--text)" }}
+        style={{ left: g.label.x, top: g.label.y, width: g.label.w, height: g.label.h, color: ink }}
       >
         {renaming ? (
           <RenameInput id={id} name={el.name} />
@@ -108,7 +116,13 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
         )}
       </div>
       {overlay?.elements[id]?.badge && <span className={`vnode-mark tone-${overlay.elements[id].tone}`}>{overlay.elements[id].badge}</span>}
-      {def?.icon && !def.icon.startsWith("path:") && <span className="vnode-icon" style={{ color: fill ? "#0f172a" : undefined }}>{def.icon}</span>}
+      {iconD && w >= 44 && h >= 28 && (
+        <span className="vnode-icon" style={{ color: ink }} aria-hidden>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+            <path d={iconD} />
+          </svg>
+        </span>
+      )}
       {(data.hasKids || data.canExpand) && (
         <button
           className="vnode-toggle nodrag"
@@ -118,7 +132,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
             toggleCollapse(data.viewId, id);
           }}
         >
-          {data.collapsed || !data.hasKids ? "+" : "−"}
+          {data.collapsed || !data.hasKids ? <Plus size={11} strokeWidth={2.2} aria-hidden /> : <Minus size={11} strokeWidth={2.2} aria-hidden />}
         </button>
       )}
       {[Position.Top, Position.Right, Position.Bottom, Position.Left].map((p) => (
@@ -133,19 +147,26 @@ export type NoteNodeType = Node<{ viewId: Id; kind: string; text: string }, "ann
 
 export const AnnotationNode = memo(function AnnotationNode({ id, data, selected, width, height }: NodeProps<NoteNodeType>) {
   const [editing, setEditing] = useState(false);
+  const annId = id.startsWith("ann:") ? id.slice(4) : id;
   const update = (patch: object) => {
-    const cur = model.state.views[data.viewId]?.annotations.find((a) => a.id === id);
+    const cur = model.state.views[data.viewId]?.annotations.find((a) => a.id === annId);
     if (cur) dispatch({ type: "putAnnotation", view: data.viewId, annotation: { ...cur, ...patch } }, t("Edit annotation"));
   };
+  const cls = data.kind === "note" ? "vnode-sticky" : undefined;
   const style: React.CSSProperties =
-    data.kind === "note"
-      ? { background: "#fde68a", color: "#1f2937", border: "1px solid #b45309" }
-      : data.kind === "group"
-        ? { border: "1.5px dashed var(--muted)", borderRadius: 6 }
+    data.kind === "group"
+      ? { border: "1.5px dashed var(--muted)", borderRadius: 6 }
+      : data.kind === "note"
+        ? { borderRadius: "var(--radius)", boxShadow: "var(--shadow-sm)" }
         : {};
   return (
-    <div style={{ width: width ?? 160, height: height ?? 60, padding: 6, fontSize: 12, whiteSpace: "pre-wrap", ...style }} onDoubleClick={() => setEditing(true)} aria-label={t("Annotation")}>
-      <NodeResizer isVisible={!!selected} minWidth={40} minHeight={20} onResizeEnd={(_, p) => update({ x: p.x, y: p.y, w: p.width, h: p.height })} />
+    <div className={cls} style={{ width: width ?? 160, height: height ?? 60, padding: 8, fontSize: 12, whiteSpace: "pre-wrap", ...style }} onDoubleClick={() => setEditing(true)} aria-label={t("Annotation")}>
+      <NodeResizer
+        isVisible={!!selected}
+        minWidth={40}
+        minHeight={20}
+        onResizeEnd={(_, p) => update({ x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}
+      />
       {editing ? (
         <textarea
           autoFocus
