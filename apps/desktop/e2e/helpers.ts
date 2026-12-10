@@ -67,7 +67,15 @@ export async function openView(page: Page, name: string) {
 }
 
 export async function downloadText(page: Page, action: () => Promise<unknown>): Promise<{ name: string; text: string; bytes: Buffer }> {
-  const [d] = await Promise.all([page.waitForEvent("download"), action()]);
+  // If no download comes, say why: an export that failed shows a toast, and plugin errors reach the console.
+  const errors: string[] = [];
+  const onConsole = (m: import("@playwright/test").ConsoleMessage) => void (m.type() === "error" && errors.push(m.text()));
+  page.on("console", onConsole);
+  const download = page.waitForEvent("download", { timeout: 30_000 }).catch(async (e) => {
+    const toast = await page.locator(".toast").textContent({ timeout: 500 }).catch(() => null);
+    throw new Error(`No download within 30 s. Toast: ${toast ?? "none"}. Console errors: ${errors.join(" | ") || "none"}. (${e instanceof Error ? e.message.split("\n")[0] : e})`);
+  });
+  const [d] = await Promise.all([download, action()]).finally(() => page.off("console", onConsole));
   const bytes = Buffer.concat(await (await d.createReadStream()).toArray());
   return { name: d.suggestedFilename(), text: bytes.toString("utf8"), bytes };
 }

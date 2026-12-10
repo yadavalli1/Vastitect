@@ -136,6 +136,7 @@ export class PluginHost {
   private waiters = new Map<string, { resolve(): void; reject(e: Error): void }>();
   onChange?: () => void;
   private callTimeout: CallTimeout;
+  private disposed = false;
 
   constructor(private port: Port, private registry: Registry, manifests: PluginManifest[], private services: HostServices = {}, opts?: { callTimeoutMs?: CallTimeout }) {
     this.callTimeout = opts?.callTimeoutMs ?? ((cap) => DEFAULT_CALL_TIMEOUTS_MS[cap] ?? 30_000);
@@ -165,6 +166,9 @@ export class PluginHost {
   }
 
   private call(capability: Capability, handle: number, method: string, args: unknown[]): Promise<unknown> {
+    // A definition kept from before an unload (or a built-in restart) must fail at once: its worker is
+    // gone, so a posted call would wait out the whole timeout with nothing to answer it.
+    if (this.disposed) return Promise.reject(new Error(`Plugin ${capability} "${method}" is no longer loaded`));
     return new Promise((resolve, reject) => {
       const id = this.nextCall++;
       const ms = this.timeoutFor(capability, method);
@@ -249,6 +253,7 @@ export class PluginHost {
 
   /** Remove everything the sandbox registered. The caller terminates the worker. */
   dispose() {
+    this.disposed = true;
     for (const d of this.disposers.splice(0)) d();
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
