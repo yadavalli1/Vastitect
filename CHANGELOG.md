@@ -59,6 +59,13 @@
 - **New rule kinds** for every workspace: `minIncoming`, `minOutgoing`, `when` (numeric conditions) and
   `maxAgeDays`.
 
+### Releases
+- Installers can now be signed: Developer ID and notarisation on macOS (App Store Connect API key or
+  Apple ID), Azure Artifact Signing on Windows, and a GPG signature in the Linux AppImage. Each switches
+  on when its secrets are added; see docs/RELEASE-SIGNING.md.
+- Every release gets SHA256SUMS.txt and a build provenance attestation for each file.
+- A release run fails if a platform that has signing secrets produces an unsigned installer.
+
 ### Industry samples
 - **Government** (Westmark Regional Government): digital public services with one sign-in (WestID),
   population and business registers shared through a data exchange layer that signs and logs every
