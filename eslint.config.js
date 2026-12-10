@@ -5,7 +5,7 @@ import globals from "globals";
 const NOTATION_LITERAL = "/^(c4|archimate|ddd|togaf|generic|wardley)(:|$)/";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "**/src-tauri/**", "**/target/**", "**/test-results/**", "packages/create-vastitecture-plugin/templates/**"] },
+  { ignores: ["website/**", "**/dist/**", "**/node_modules/**", "**/src-tauri/**", "**/target/**", "**/test-results/**", "packages/create-vastitecture-plugin/templates/**"] },
   ...tseslint.configs.recommended,
   {
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
