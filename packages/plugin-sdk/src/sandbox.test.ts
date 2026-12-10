@@ -155,6 +155,30 @@ describe("plugin sandbox", () => {
     port2.close();
   });
 
+  it("rejects calls on a definition kept after its plugin was unloaded, instead of waiting out the timeout", async () => {
+    const { port1, port2 } = new MessageChannel();
+    const wrap = (p: typeof port1): Port => {
+      const port: Port = { postMessage: (m) => p.postMessage(m), onmessage: null };
+      p.on("message", (data) => port.onmessage?.({ data }));
+      return port;
+    };
+    const registry = new Registry();
+    const host = new PluginHost(wrap(port1), registry, [manifest({ capabilities: ["exporter"] })], {}, { callTimeoutMs: 60_000 });
+    const fromSource = new Function(`return (${guestMain.toString()})`)() as typeof guestMain;
+    void fromSource(wrap(port2), [
+      { manifest: manifest({ capabilities: ["exporter"] }), plugin: { activate(ctx: any) { ctx.exporters.register({ id: "x", name: "X", extension: "txt", run: () => "ok" }); } } },
+    ]);
+    await host.ready("test.plugin");
+    const stale = registry.exporters.get("x") as any;
+    await expect(stale.run()).resolves.toBe("ok");
+    host.dispose();
+    port2.close();
+    const started = Date.now();
+    await expect(stale.run()).rejects.toThrow(/no longer loaded/);
+    expect(Date.now() - started).toBeLessThan(1000);
+    port1.close();
+  });
+
   it("chooses the call timeout per capability, and treats 0 as no limit", async () => {
     expect(DEFAULT_CALL_TIMEOUTS_MS.connector).toBeGreaterThan(DEFAULT_CALL_TIMEOUTS_MS.validator);
     const { port1, port2 } = new MessageChannel();

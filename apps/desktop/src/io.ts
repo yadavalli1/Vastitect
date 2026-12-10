@@ -66,7 +66,10 @@ export async function saveExport(result: ExportResult, base: string, extension: 
   await saveFile(`${base}.zip`, zip(result), MIME.zip);
 }
 
-export async function runExporter(exp: Exporter) {
+export async function runExporter(chosen: Exporter) {
+  // Menus and commands hold the definition they were built with. If the plugin was reloaded since (a
+  // built-in worker restart, developer mode), use the one registered now rather than a dead one.
+  const exp = registry.exporters.get(chosen.id) ?? chosen;
   const s = app.getState();
   if (exp.scope === "view" && !s.activeView) return toast(t("Open a view first"));
   const view = exp.scope === "view" ? model.state.views[s.activeView!] : undefined;
