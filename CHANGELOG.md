@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- ArchiMate exchange import reads the older 2.x format (labels as names, its views and renamed concepts),
+  keeps a node's fill colour and maps the view's viewpoint; export writes both back. Elements without a
+  name are saved so they read back on reopen (#27, #28, #20).
+- Relationship multiplicities are drawn at the ends of the line on the canvas and in SVG/PDF exports, and
+  an impossible range such as `2..1` is flagged in Problems in every validity mode (#22, #23).
+- Discovery: Kubernetes proposes nothing (and says why) when no resource is recognised; LeanIX/Ardoq
+  views only hold what their viewpoint allows; OpenAPI keeps operation summaries (#32, #33, #37).
+- C4-to-ArchiMate translation no longer puts a source-worded verb on a reversed arrow; the sentence is
+  kept as documentation (#31).
+- The canvas chat shows when its proposal was applied, and the review lists view changes in words
+  rather than raw JSON (#36).
+- Radial layout no longer stacks unconnected elements in the middle (#29).
+- Palette clicks and reusing an element from the Model pane place the node in a free, visible spot;
+  a palette filter no longer carries over to another notation's palette (#21, #24, #25).
+- Undo and redo never leave a deleted element or relationship selected, and redoing an import shows its
+  view again (#20, #26).
+- Excel exports size columns to their content; fact sheet lifecycle values are readable; the roadmap
+  tells "no matches for these filters" apart from "no lifecycle dates" (#30, #34, #35).
+
 ## 0.6.0
 
 ### Never lose work

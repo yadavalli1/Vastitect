@@ -143,8 +143,8 @@ export function FactSheetsPage() {
                   <button className="btn ghost sm" style={{ padding: "0 6px", marginLeft: -6, color: "var(--muted)", fontWeight: 400 }} title={t("Show in diagrams")} onClick={() => (select([e.id]), set({ page: "diagram" }))}>{registry.elementType(e.type)?.name ?? e.type}</button>
                 </td>
                 <td style={{ minWidth: 150 }}><Cell label={t("Owner of {name}", { name: e.name })} value={e.owner ?? ""} onCommit={(v) => up(e, { owner: v || undefined })} /></td>
-                <td>
-                  <select aria-label={t("Lifecycle of {name}", { name: e.name })} value={e.lifecycle?.phase ?? ""} onChange={(ev) => up(e, { lifecycle: { ...e.lifecycle, phase: (ev.target.value || undefined) as never } })}>
+                <td style={{ minWidth: 130 }}>
+                  <select aria-label={t("Lifecycle of {name}", { name: e.name })} title={e.lifecycle?.phase ? phaseLabel(e.lifecycle.phase) : undefined} value={e.lifecycle?.phase ?? ""} onChange={(ev) => up(e, { lifecycle: { ...e.lifecycle, phase: (ev.target.value || undefined) as never } })}>
                     <option value="">—</option>
                     {LIFECYCLE_PHASES.map((p) => <option key={p} value={p}>{phaseLabel(p)}</option>)}
                   </select>

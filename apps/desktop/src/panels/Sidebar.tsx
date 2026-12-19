@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import { searchElements } from "@vastitecture/core";
+import { presentationType, searchElements } from "@vastitecture/core";
 import { shapeGeom } from "@vastitecture/render";
-import { closeViewTab, dispatch, openViewTab, registry, select, useApp, useModel, useRegistryVersion } from "../state";
-import { createElementInView, createView, duplicateView, placeElement, sizeOf } from "../ops";
+import { closeViewTab, dispatch, model, openViewTab, registry, select, useApp, useModel, useRegistryVersion } from "../state";
+import { createElementInView, createView, duplicateView, placeElement, sizeOf, visibleFreeSpot } from "../ops";
 import { DND_ELEMENT, DND_TYPE } from "../canvas/Canvas";
 import { focusCanvas } from "../canvas/nodes";
 import { t } from "../i18n";
@@ -55,7 +55,7 @@ export function Sidebar({ width = 264 }: { width?: number }) {
   const selectedEls = useApp((s) => s.selection.elements);
   const [adding, setAdding] = useState(false);
   const [q, setQ] = useState("");
-  const [pq, setPq] = useState("");
+  const [paletteFilter, setPaletteFilter] = useState({ key: "", q: "" });
   const [tab, setTab] = useState<"palette" | "model">("palette");
   const [viewMenu, setViewMenu] = useState<{ x: number; y: number; viewId: string; name: string } | null>(null);
   const view = activeView ? views[activeView] : undefined;
@@ -67,6 +67,11 @@ export function Sidebar({ width = 264 }: { width?: number }) {
   }, [views]);
 
   const palette = view ? registry.paletteFor(view.notation, view.viewpoint) : [];
+  // The palette filter belongs to the palette it was typed in: another notation or viewpoint starts unfiltered,
+  // so a filter that is no longer visible can never hide every shape.
+  const paletteKey = view ? `${view.notation}|${view.viewpoint ?? ""}` : "";
+  const pq = paletteFilter.key === paletteKey ? paletteFilter.q : "";
+  const setPq = (q: string) => setPaletteFilter({ key: paletteKey, q });
   const filteredPalette = useMemo(() => {
     const needle = pq.trim().toLowerCase();
     return needle ? palette.filter((p) => p.name.toLowerCase().includes(needle) || (p.category ?? "").toLowerCase().includes(needle)) : palette;
@@ -78,8 +83,7 @@ export function Sidebar({ width = 264 }: { width?: number }) {
   const addAtCentre = (type: string) => {
     if (!view) return;
     const [w, h] = sizeOf(type);
-    const n = view.nodes.filter((x) => !x.parent).length;
-    createElementInView(view.id, type, { x: 80 + (n % 5) * (w + 40), y: 80 + Math.floor(n / 5) * (h + 50) });
+    createElementInView(view.id, type, visibleFreeSpot(view.id, w, h));
     focusCanvas();
   };
 
@@ -130,7 +134,7 @@ export function Sidebar({ width = 264 }: { width?: number }) {
       </div>
       {tab === "palette" ? (
         <div className="flex flex-col flex-1" style={{ minHeight: 0 }} data-testid="palette">
-          {palette.length > 6 && (
+          {(palette.length > 6 || !!pq) && (
             <div style={{ padding: "0 10px 6px", position: "relative" }}>
               <Search size={13} strokeWidth={1.8} className="faint" style={{ position: "absolute", left: 19, top: 8 }} aria-hidden />
               <input
@@ -224,7 +228,12 @@ export function Sidebar({ width = 264 }: { width?: number }) {
                 title={t("Drag into a view to show this element there")}
                 onDragStart={(ev) => ev.dataTransfer.setData(DND_ELEMENT, e.id)}
                 onClick={() => select([e.id])}
-                onDoubleClick={() => view && placeElement(view.id, e.id, { x: 60, y: 60 })}
+                onDoubleClick={() => {
+                  if (!view) return;
+                  const type = presentationType(model.state, e, view.notation, registry);
+                  const [w, h] = type ? sizeOf(type) : [150, 80];
+                  placeElement(view.id, e.id, visibleFreeSpot(view.id, w, h));
+                }}
               >
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: inView.has(e.id) ? 1 : 0.7 }}>{e.name}</span>
                 <span className="faint" style={{ marginLeft: "auto", fontSize: 11, whiteSpace: "nowrap" }}>{registry.elementType(e.type)?.name ?? e.type}</span>

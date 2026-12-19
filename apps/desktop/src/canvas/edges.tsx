@@ -1,7 +1,7 @@
 import { memo, useContext, useState } from "react";
 import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeProps } from "@xyflow/react";
 import type { Id } from "@vastitecture/core";
-import { dashArray, edgePoints, markerGeom, midPoint, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
+import { dashArray, edgePoints, endLabelPoint, markerGeom, midPoint, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
 import { dispatch, model, registry, useModel } from "../state";
 import { t } from "../i18n";
 import { CanvasContext } from "./context";
@@ -152,6 +152,17 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
               }}
             />
           ))}
+        {!data?.implied &&
+          (["source", "target"] as const).map((end) => {
+            const m = rel?.multiplicity?.[end];
+            if (!m) return null;
+            const p = endLabelPoint(pts, end, ends ? 34 : 18);
+            return (
+              <div key={end} className="vedge-label vedge-multiplicity nodrag nopan" data-testid={`multiplicity-${end}`} style={{ transform: `translate(-50%,-50%) translate(${p.x}px,${p.y}px)`, opacity: dim ? 0.15 : 1 }}>
+                {m}
+              </div>
+            );
+          })}
         {ends &&
           [0, 1].map((i) => {
             const a = i ? pts[pts.length - 1] : pts[0];

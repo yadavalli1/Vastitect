@@ -27,9 +27,13 @@ export function discoverApis(files: ImportInput[], config: { system?: string } =
         });
         d.relate("archimate:Composition", system, api);
         const paths = Object.entries((doc.paths ?? {}) as J);
-        const verbs = paths.flatMap(([p, item]) => Object.keys(item ?? {}).filter((m) => ["get", "put", "post", "delete", "patch", "head", "options"].includes(m)).map((m) => `${m.toUpperCase()} ${p}`));
+        const methods = paths.flatMap(([p, item]) => Object.keys(item ?? {}).filter((m) => ["get", "put", "post", "delete", "patch", "head", "options"].includes(m)).map((m) => ({ verb: `${m.toUpperCase()} ${p}`, op: (item as J)[m] as J })));
+        const verbs = methods.map((m) => m.verb);
         ops += verbs.length;
         api.properties.operations = verbs;
+        // Summaries are kept beside the method/path list, so editing one shows up as a change on the next discovery.
+        const summaries = methods.filter((m) => m.op?.summary || m.op?.operationId).map((m) => `${m.verb}: ${String(m.op.summary ?? m.op.operationId).trim()}`);
+        if (summaries.length) api.properties.operationSummaries = summaries;
         const servers: string[] = doc.servers ? doc.servers.map((s: J) => String(s.url)) : doc.host ? [`${(doc.schemes ?? ["https"])[0]}://${doc.host}${doc.basePath ?? ""}`] : [];
         if (servers.length) api.properties.servers = servers;
         const tags = (doc.tags ?? []).map((t: J) => String(t.name)).filter(Boolean);

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { diffPatch, type Command } from "@vastitecture/core";
+import { describeFieldChange, diffPatch, type Command } from "@vastitecture/core";
 import { app, blankWorkspace, model, openViewTab, openWorkspace, quitNow, resolveConflict, saveNow, set, toast, useApp } from "../state";
 import { LocalStorageFS, TauriFS, canPickFolder, explainFsError, isTauri, lastWorkspace, pickFolder, revealFolder } from "../platform";
 import type { WorkspaceFS } from "@vastitecture/core";
@@ -187,8 +187,6 @@ export function WorkspaceDialog() {
   );
 }
 
-const show = (v: unknown) => (v === undefined ? "∅" : typeof v === "string" ? v : JSON.stringify(v));
-
 /** Every imported, discovered or AI-generated change arrives here as a diff. Nothing is applied silently. */
 export function ReviewDialog() {
   const review = useApp((s) => s.review)!;
@@ -209,6 +207,7 @@ export function ReviewDialog() {
             if (review.settings) cmds.push({ type: "setSettings", patch: review.settings });
             model.dispatch(cmds, { label: review.title, context: { view: app.getState().activeView } });
             close();
+            review.onApplied?.();
             const open = review.openView ?? review.patch.views?.[0]?.id;
             if (open && model.state.views[open]) openViewTab(open);
             for (const v of review.layoutViews ?? []) await runLayout(v, undefined, { silent: true, appendToLastUndo: true });
@@ -242,7 +241,7 @@ export function ReviewDialog() {
           {diff.changed.map((c) => (
             <div key={c.kind + c.id} className="diff-row change">
               <span className="diff-sign">~</span> {c.kind}: {c.label}
-              {c.fields.map((f) => <div key={f.field} className="muted" style={{ paddingLeft: 22, fontSize: 11.5 }}>{f.field}: {show(f.before)} → {show(f.after)}</div>)}
+              {c.fields.map((f) => <div key={f.field} className="muted" style={{ paddingLeft: 22, fontSize: 11.5 }}>{f.field}: {describeFieldChange(model.state, review.patch, f.field, f.before, f.after)}</div>)}
             </div>
           ))}
           {diff.removed.map((a) => <div key={a.kind + a.id} className="diff-row remove"><span className="diff-sign">−</span> {a.kind}: {a.label}</div>)}

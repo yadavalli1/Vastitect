@@ -16,6 +16,16 @@ describe("layout", () => {
     for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) expect(overlap(placed[i], placed[j])).toBe(false);
   });
 
+  it("radial keeps unconnected elements and other components apart instead of stacking them", async () => {
+    // The shape of the Retail "Application landscape": a small chain, an element only pointed at, and four with no edges.
+    const nodes = ["shop", "placement", "customer", "order", "wms", "pay", "mail", "crm"].map((id) => ({ id, w: 180, h: 70 }));
+    const edges = [["shop", "placement"], ["placement", "customer"], ["shop", "order"], ["wms", "order"]].map(([source, target], i) => ({ id: `e${i}`, source, target }));
+    const r = await engines.find((e) => e.id === "radial")!.layout({ nodes, edges });
+    expect(Object.keys(r).sort()).toEqual(nodes.map((n) => n.id).sort());
+    const placed = Object.values(r);
+    for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) expect(overlap(placed[i], placed[j])).toBe(false);
+  });
+
   it("nests children inside their container and sizes the container", async () => {
     const r = await engines[0].layout({
       nodes: [

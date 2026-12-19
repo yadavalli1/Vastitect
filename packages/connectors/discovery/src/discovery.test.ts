@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ModelStore, diffPatch, emptyWorkspace, reconcilePatch, type ImportInput, type ModelPatch, type Workspace } from "@vastitecture/core";
+import { pack as archimatePack } from "@vastitecture/notation-archimate";
+import { ModelStore, Registry, diffPatch, emptyWorkspace, reconcilePatch, validate, type ImportInput, type ModelPatch, type Workspace } from "@vastitecture/core";
 import { discoverApis, discoverBackstage, discoverCompose, discoverKubernetes, discoverTerraform } from "./index";
 
 const require = createRequire(import.meta.url);
@@ -44,6 +45,15 @@ describe("OpenAPI / AsyncAPI", () => {
     expect(rels(ws)).toEqual(expect.arrayContaining(["Order Events -> orders.placed (Publishes to)", "orders.cancel-requests -> Order Events (Delivers to)", "Shipping Events -> shipping.shipped (Sends to)"]));
   });
 
+  it("keeps operation summaries, so editing only a summary is a change on rediscovery", () => {
+    const spec = (summary: string) => ({ name: "pets.yaml", text: `openapi: 3.0.3\ninfo: {title: Pets, version: "1"}\npaths:\n  /pet:\n    post:\n      summary: ${summary}\n      responses: {"200": {description: ok}}\n` });
+    const first = apply(discoverApis([spec("Add a new pet to the store.")]));
+    const api = Object.values(first.elements).find((e) => e.type === "archimate:ApplicationInterface")!;
+    expect(api.properties.operationSummaries).toEqual(["POST /pet: Add a new pet to the store."]);
+    const diff = diffPatch(first, reconcilePatch(first, discoverApis([spec("QA changed add pet summary")])));
+    expect(diff.changed.map((c) => c.label)).toContain("Pets");
+  });
+
   it("reports files it cannot use", () => {
     expect(discoverApis([{ name: "x.yaml", text: "foo: bar" }]).report!.join()).toMatch(/not an OpenAPI or AsyncAPI document/);
     expect(discoverApis([{ name: "x.yaml", text: "a: [" }]).report!.join()).toMatch(/could not be read/);
@@ -65,6 +75,16 @@ describe("docker-compose", () => {
 });
 
 describe("Kubernetes / Helm", () => {
+  it("proposes nothing, and says why, when no Kubernetes resource is recognised", () => {
+    const patch = discoverKubernetes([{ name: "orders.yaml", text: "openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    get: {}\n    post: {}\n" }]);
+    expect(patch.elements).toEqual([]);
+    expect(patch.views).toEqual([]);
+    expect(patch.report![0]).toMatch(/nothing recognised.*orders\.yaml contains no Kubernetes objects/);
+    const cm = discoverKubernetes([{ name: "cm.yaml", text: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n" }]);
+    expect(cm.elements).toEqual([]);
+    expect(cm.report![0]).toMatch(/found only ConfigMap/);
+  });
+
   it("turns workloads into containers in namespace nodes and wires Services and Ingresses", () => {
     const ws = apply(discoverKubernetes([fixture("k8s.yaml"), fixture("chart/Chart.yaml")], { cluster: "prod-eu" }));
     valid(ws);
@@ -424,6 +444,12 @@ describe("Enterprise architecture tools", () => {
     expect(by("Legacy Billing").lifecycle?.phase).toBe("endOfLife");
     expect(by("Online Shop").properties.criticality).toBe("missionCritical");
     expect(patch.report).toContain("Fact sheet types not imported: CustomThing (1)");
+    // generated views only hold what their viewpoint allows
+    const reg = new Registry();
+    reg.registerPack(archimatePack);
+    expect(validate(ws, reg).filter((p) => p.code === "not-in-viewpoint")).toEqual([]);
+    const caps = Object.values(ws.views).find((v) => v.viewpoint === "archimate:capability-map")!;
+    expect(caps.nodes.map((n) => ws.elements[n.element].name).sort()).toEqual(["Order Capture", "Order Management"]);
   });
 
   it("imports Ardoq components and references, mapping types by name", () => {

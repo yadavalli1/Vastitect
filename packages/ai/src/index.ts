@@ -313,6 +313,7 @@ export function translateView(ws: Workspace, reg: Registry, viewId: Id, notation
   }
   for (const n of view.nodes) if (n.parent && !placed.has(n.parent)) delete n.parent;
   const relationships: Relationship[] = [];
+  let reworded = 0;
   const pick = (source: Element, target: Element, preferred: string[]) => {
     const st = presentationType(ws, source, notation, reg)!, tt = presentationType(ws, target, notation, reg)!;
     const { types, strict } = reg.validRelationships(notation, st, tt, viewpoint);
@@ -336,10 +337,20 @@ export function translateView(ws: Workspace, reg: Registry, viewId: Id, notation
       continue;
     }
     const existing = Object.values(ws.relationships).find((x) => x.type === type && x.source === a.id && x.target === b.id);
-    const rel = existing ?? makeRelationship(type, a.id, b.id, { ...(r.label ? { label: r.label } : {}), ...(r.technology ? { technology: r.technology } : {}), properties: { translatedFrom: r.id } });
-    if (!existing) relationships.push(rel);
+    // A verb phrase written for "source … target" reads backwards on a reversed arrow ("Web App → Customer:
+    // Browses and places orders using"), so a reversed relationship keeps the original sentence as documentation instead of a label.
+    const wording: Partial<Relationship> =
+      r.label && reverse
+        ? { properties: { translatedFrom: r.id, originalLabel: r.label, documentation: `${s.name} ${r.label} ${t.name}` } }
+        : { ...(r.label ? { label: r.label } : {}), properties: { translatedFrom: r.id } };
+    const rel = existing ?? makeRelationship(type, a.id, b.id, { ...wording, ...(r.technology ? { technology: r.technology } : {}) });
+    if (!existing) {
+      relationships.push(rel);
+      if (reverse && r.label) reworded++;
+    }
     view.edges.push({ relationship: rel.id });
   }
+  if (reworded) report.push(`${reworded} relationship(s) point the other way in ${reg.packs.get(notation)?.name ?? notation} (the provider serves the user), so their original wording is kept as documentation rather than shown on the reversed arrow`);
   report.unshift(`${view.nodes.length} element(s) and ${view.edges.length} relationship(s) in the translated view; ${relationships.length} new ${notation} relationship(s).`);
   return { relationships, views: [view], report };
 }

@@ -1,5 +1,5 @@
 import { impliedRelationships, presentationType, resolveLook, type Registry, type View, type ViewNode, type Workspace } from "@vastitecture/core";
-import { contrastInk, dashArray, edgePoints, markerGeom, midPoint, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
+import { contrastInk, dashArray, edgePoints, endLabelPoint, markerGeom, midPoint, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -111,7 +111,7 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
   }
 
   const visible = new Set(nodes.map((n) => n.element));
-  const drawEdge = (s: string, t: string, label: string | undefined, typeId: string | undefined, waypoints?: { x: number; y: number }[], implied = false) => {
+  const drawEdge = (s: string, t: string, label: string | undefined, typeId: string | undefined, waypoints?: { x: number; y: number }[], implied = false, ends?: { source?: string; target?: string }) => {
     const sr = rects.get(s);
     const tr = rects.get(t);
     if (!sr || !tr || !visible.has(s) || !visible.has(t)) return;
@@ -132,18 +132,24 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
       body.push(`<rect x="${m.x - w / 2}" y="${m.y - 9}" width="${w}" height="16" fill="${theme.background}" fill-opacity="0.85"/>`);
       body.push(`<text x="${m.x}" y="${m.y + 3}" text-anchor="middle" font-size="11" fill="${theme.text}">${esc(label)}</text>`);
     }
+    for (const end of ["source", "target"] as const) {
+      const txt = ends?.[end];
+      if (!txt) continue;
+      const p = endLabelPoint(pts, end);
+      body.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" font-size="10" fill="${theme.text}">${esc(txt)}</text>`);
+    }
   };
   const inside = (c: string, a: string) => {
     for (let p = view.nodes.find((n) => n.element === c)?.parent, i = 0; p && i < 50; p = view.nodes.find((n) => n.element === p)?.parent, i++) if (p === a) return true;
     return false;
   };
-  const drawnEdges: { source: string; target: string; label?: string; typeId?: string; waypoints?: { x: number; y: number }[]; implied: boolean }[] = [];
+  const drawnEdges: { source: string; target: string; label?: string; typeId?: string; waypoints?: { x: number; y: number }[]; implied: boolean; ends?: { source?: string; target?: string } }[] = [];
   for (const e of view.edges) {
     const r = ws.relationships[e.relationship];
     if (!r || e.hidden || !visible.has(r.source) || !visible.has(r.target)) continue;
     if (inside(r.source, r.target) || inside(r.target, r.source)) continue;
     const text = [e.order !== undefined ? `${e.order}.` : "", r.label ?? "", r.technology ? `[${r.technology}]` : ""].filter(Boolean).join(" ");
-    drawnEdges.push({ source: r.source, target: r.target, label: text || undefined, typeId: r.type, waypoints: e.waypoints, implied: false });
+    drawnEdges.push({ source: r.source, target: r.target, label: text || undefined, typeId: r.type, waypoints: e.waypoints, implied: false, ends: r.multiplicity });
   }
   if (view.properties.showImplied !== false)
     for (const i of impliedRelationships(ws, view, reg, visible)) drawnEdges.push({ source: i.source, target: i.target, implied: true });
@@ -156,7 +162,7 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
       const p = sr && tr ? parallelWaypoint(sr, tr, groups[idx].index, groups[idx].total) : undefined;
       if (p) wps = [p];
     }
-    drawEdge(ed.source, ed.target, ed.label, ed.typeId, wps, ed.implied);
+    drawEdge(ed.source, ed.target, ed.label, ed.typeId, wps, ed.implied, ed.ends);
   });
 
   if (minX === Infinity) [minX, minY, maxX, maxY] = [0, 0, 200, 100];

@@ -10,6 +10,8 @@ import { EmptyState, IconButton } from "../ui";
 
 interface Entry extends ChatTurn {
   patch?: ModelPatch;
+  /** Set once the proposed change was applied from the review dialog. */
+  applied?: boolean;
   error?: boolean;
 }
 
@@ -43,7 +45,13 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
   }, [log]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const review = openReview;
+  // Mark the entry that proposed a patch as applied, wherever the log has moved on to by then.
+  const markApplied = (patch: ModelPatch) => {
+    const mark = (entries: Entry[]) => entries.map((e) => (e.patch === patch ? { ...e, applied: true } : e));
+    memory = mark(memory); // the panel may have been closed while the review was open
+    setLog(mark);
+  };
+  const review = (title: string, patch: ModelPatch) => openReview(title, patch, () => markApplied(patch));
   const send = async (message: string) => {
     if (!message.trim() || busy) return;
     const next = [...log, { role: "user" as const, content: message }];
@@ -111,7 +119,8 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
             {log.map((e, i) => (
               <div key={i} data-testid={`chat-${e.role}`} style={{ margin: "6px 0", padding: "8px 10px", borderRadius: "var(--radius)", background: e.role === "user" ? "var(--panel-2)" : "var(--panel)", border: "1px solid var(--border)" }}>
                 {e.role === "assistant" ? <div className={e.error ? "sev-error" : "adr-body"} style={{ fontSize: 13 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(e.content) }} /> : <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{e.content}</div>}
-                {e.patch && <button className="btn sm" style={{ marginTop: 6 }} onClick={() => review(t("Assistant: proposed changes"), e.patch!)}>{t("Review changes")}</button>}
+                {e.patch && !e.applied && <button className="btn sm" style={{ marginTop: 6 }} onClick={() => review(t("Assistant: proposed changes"), e.patch!)}>{t("Review changes")}</button>}
+                {e.patch && e.applied && <div className="badge ok" style={{ marginTop: 6 }} data-testid="chat-applied">{t("Applied to the model. Undo reverts it.")}</div>}
               </div>
             ))}
             {busy && (
