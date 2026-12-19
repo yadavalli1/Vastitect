@@ -105,7 +105,7 @@ pnpm tauri dev      # the desktop app
 pnpm lint && pnpm typecheck && pnpm test && pnpm e2e
 ```
 
-Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Plan: [docs/PLAN.md](docs/PLAN.md) ·
+Website and docs site: [website/](website/README.md) · Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Plan: [docs/PLAN.md](docs/PLAN.md) ·
 Decisions: [docs/DECISIONS.md](docs/DECISIONS.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Trademarks

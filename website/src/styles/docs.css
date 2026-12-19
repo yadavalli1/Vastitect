@@ -1,0 +1,11 @@
+/* Starlight theme: match the landing page's colours. */
+:root {
+  --sl-color-accent-low: #1b2550;
+  --sl-color-accent: #6c8cff;
+  --sl-color-accent-high: #c9d4ff;
+}
+:root[data-theme="light"] {
+  --sl-color-accent-low: #dfe6ff;
+  --sl-color-accent: #3d5fe0;
+  --sl-color-accent-high: #1b2a6b;
+}

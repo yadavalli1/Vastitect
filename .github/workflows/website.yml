@@ -1,0 +1,100 @@
+name: Website
+
+# Builds the marketing site and docs (website/) on every change to them or to the docs they copy,
+# and deploys to Cloudflare Workers (static assets) from main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - website/**
+      - docs/**
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - skills/vastitecture-modeling/reference/**
+      - .github/workflows/website.yml
+  pull_request:
+    paths:
+      - website/**
+      - docs/**
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - skills/vastitecture-modeling/reference/**
+      - .github/workflows/website.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    env:
+      # The public address, used for canonical links and the sitemap. Set it under
+      # Settings → Secrets and variables → Actions → Variables.
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: website/dist
+          retention-days: 7
+
+  deploy:
+    name: Deploy to Cloudflare Workers
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - name: Cloudflare secrets are missing
+        if: env.HAS_CLOUDFLARE != 'true'
+        run: |
+          echo "::warning::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as repository secrets to deploy. The site was built but not deployed."
+      - uses: actions/checkout@v4
+        if: env.HAS_CLOUDFLARE == 'true'
+      - uses: pnpm/action-setup@v4
+        if: env.HAS_CLOUDFLARE == 'true'
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        if: env.HAS_CLOUDFLARE == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - name: Install (for wrangler)
+        if: env.HAS_CLOUDFLARE == 'true'
+        working-directory: website
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        if: env.HAS_CLOUDFLARE == 'true'
+        with:
+          name: website
+          path: website/dist
+      - name: Deploy
+        if: env.HAS_CLOUDFLARE == 'true'
+        working-directory: website
+        run: pnpm exec wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

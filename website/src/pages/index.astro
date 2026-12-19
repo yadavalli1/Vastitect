@@ -1,0 +1,230 @@
+---
+import { Image } from "astro:assets";
+import Landing from "../layouts/Landing.astro";
+import logo from "../assets/logo.png";
+import screenshot from "../assets/screenshot-desktop.png";
+
+const REPO = "https://github.com/yadavalli1/Vastitect";
+const RELEASES = `${REPO}/releases`;
+
+const pillars = [
+  {
+    title: "Model once, view many",
+    body: "Every box on every diagram is a view of one element. Rename a system on a C4 container view and it changes on the ArchiMate view, the DDD context map and the fact sheet.",
+  },
+  {
+    title: "Built for AI agents",
+    body: "A skill, a CLI and an MCP server let Claude Code, Codex, Cursor and Claude Desktop create and change models from a short spec. Bad specs are refused with the valid choices named.",
+  },
+  {
+    title: "Connects to what you run",
+    body: "Discover from OpenAPI, Kubernetes, Terraform, AWS, Azure, Google Cloud, ServiceNow, Backstage, GitHub and runtime traces. Import from LeanIX, Ardoq, Sparx EA, Archi and Structurizr.",
+  },
+  {
+    title: "Git is the database",
+    body: "A workspace is a folder of small, sorted YAML files. Architecture changes go through pull requests, and CI enforces your rules.",
+  },
+  {
+    title: "Strategy in the same model",
+    body: "ORBIT joins OKRs, SWOT and risk to the capabilities and systems they land on, with five agents that keep it current and propose every change as a diff.",
+  },
+  {
+    title: "Private by default",
+    body: "No account, no server, no telemetry. Nothing leaves your machine unless you run a connector or switch on the optional AI assistant with your own endpoint.",
+  },
+];
+
+const notations = ["ArchiMate 4", "C4", "Domain-Driven Design", "TOGAF", "ORBIT", "Your own, as a plugin"];
+
+const integrations = {
+  "Discover": ["OpenAPI", "AsyncAPI", "Kubernetes", "Helm", "docker-compose", "Terraform", "AWS", "Azure", "Google Cloud", "ServiceNow CMDB", "Backstage", "GitHub", "OpenTelemetry", "Jaeger", "Zipkin", "Datadog"],
+  "Import from EA tools": ["LeanIX", "Ardoq", "Sparx EA (XMI)", "Archi", "ArchiMate exchange", "Structurizr", "Context Mapper", "Mermaid", "C4-PlantUML", "draw.io", "Excel", "CSV"],
+  "Work with": ["Claude Code", "Codex", "Cursor", "Claude Desktop", "Gemini CLI", "Jira", "Azure DevOps", "Ollama", "Any OpenAI-compatible endpoint"],
+};
+
+const agents = [
+  ["Scout", "Senses new signals from connectors, traces, cost and incidents"],
+  ["Analyst", "Scores each signal against the objectives it touches"],
+  ["Strategist", "Drafts treatments and TOWS plays"],
+  ["Tracker", "Reads key results and risk indicators"],
+  ["Auditor", "Flags stale evidence and untreated risk, and never edits"],
+];
+---
+<Landing
+  title="Vastitecture: architecture modelling for people and AI agents"
+  description="Open-source, local-first enterprise architecture modelling. ArchiMate, C4, DDD and TOGAF in one model that AI agents can read and change, connected to the tools you already run."
+>
+  <header class="nav">
+    <a class="brand" href="/"><Image src={logo} alt="" width={32} height={32} /> Vastitecture</a>
+    <nav>
+      <a href="/docs/">Docs</a>
+      <a href="/docs/reference/agents/">AI agents</a>
+      <a href="/docs/reference/orbit/">ORBIT</a>
+      <a href="/docs/reference/changelog/">Changelog</a>
+      <a href={REPO} class="gh">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow">Open source · Local first · Agent first</p>
+      <h1>Enterprise architecture that <span>your AI agents can model</span></h1>
+      <p class="lede">
+        Vastitecture keeps ArchiMate, C4, Domain-Driven Design and TOGAF in one model, connects it to the
+        systems and EA tools you already run, and lets Claude Code, Codex or Cursor build and change it,
+        with every change reviewed as a diff.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href={RELEASES}>Download for macOS, Windows, Linux</a>
+        <a class="btn" href="/docs/quick-start/">Quick start</a>
+      </div>
+      <p class="fine">MIT licensed. Free. No account.</p>
+      <div class="shot">
+        <Image src={screenshot} alt="The Vastitecture desktop app showing an ArchiMate application landscape with the views list, palette and properties panel" widths={[720, 1080, 1440]} sizes="(max-width: 1200px) 100vw, 1140px" loading="eager" />
+      </div>
+    </section>
+
+    <section class="strip">
+      <p>One model, every notation</p>
+      <ul>{notations.map((n) => <li>{n}</li>)}</ul>
+    </section>
+
+    <section class="grid">
+      {pillars.map((p) => (
+        <article>
+          <h3>{p.title}</h3>
+          <p>{p.body}</p>
+        </article>
+      ))}
+    </section>
+
+    <section class="split">
+      <div>
+        <p class="eyebrow">Agent first</p>
+        <h2>Describe it. Your agent models it.</h2>
+        <p>
+          Agents never hand-write diagram files. They write a short, name-based <strong>model spec</strong>.
+          <code>vastitecture apply</code> checks it against the notation packs, merges it, lays out the views
+          and runs your architecture rules. A spec with mistakes is refused and the error lists the valid
+          choices, so the agent corrects itself.
+        </p>
+        <ul class="ticks">
+          <li>One-click skill install for Claude Code and Codex</li>
+          <li>MCP server for Claude Desktop, Cursor and others, confined to one folder</li>
+          <li>Every agent change lands as a reviewable diff, undone in one step</li>
+        </ul>
+        <a class="link" href="/docs/reference/agents/">Set up your agent →</a>
+      </div>
+      <pre class="term"><code><span class="c"># teach your agent once</span>
+<span class="p">$</span> vastitecture skill install
+
+<span class="c"># then just ask it</span>
+<span class="u">&gt; Read this repo and model its services as
+  C4 containers in architecture/.</span>
+
+<span class="p">$</span> vastitecture apply architecture spec.yaml --dry-run
+<span class="e">The spec was not applied (1 problem(s)):
+- elements[0] "Web App": unknown type "c4:Servise".
+  Did you mean: archimate:Service, c4:InfrastructureNode, ...?</span>
+
+<span class="c"># the agent fixes the type and applies</span>
+<span class="p">$</span> vastitecture apply architecture spec.yaml
+<span class="ok">+3 element(s), +1 relationship(s), +1 view(s)
+Wrote 5 file(s) in architecture.</span>
+<span class="p">$</span> vastitecture check architecture
+<span class="ok">3 elements, 1 relationships, 1 views · 0 error(s), 0 warning(s)</span></code></pre>
+    </section>
+
+    <section class="integrations">
+      <p class="eyebrow">Connected</p>
+      <h2>Works with the products already in your landscape</h2>
+      <p class="sub">Read-only discovery with a diff preview. Run it again and only what changed shows up.</p>
+      {Object.entries(integrations).map(([group, items]) => (
+        <div class="group">
+          <h4>{group}</h4>
+          <ul class="chips">{items.map((i) => <li>{i}</li>)}</ul>
+        </div>
+      ))}
+      <a class="link" href="/docs/guides/discovery/">All connectors →</a>
+    </section>
+
+    <section class="split reverse">
+      <div>
+        <p class="eyebrow">Strategy · ORBIT</p>
+        <h2>OKRs, SWOT and risk, wired to the architecture</h2>
+        <p>
+          ORBIT makes the objective the anchor. Signals are evidence, a risk is that evidence scored against
+          one objective, and every risk shows where it lands in your systems and capabilities. Five agents
+          keep it current and propose each change for review.
+        </p>
+        <a class="link" href="/docs/reference/orbit/">Read about ORBIT →</a>
+      </div>
+      <ol class="agents">
+        {agents.map(([name, what]) => (
+          <li><strong>{name}</strong><span>{what}</span></li>
+        ))}
+      </ol>
+    </section>
+
+    <section class="features">
+      <h2>Everything an architecture practice needs</h2>
+      <div class="cols">
+        <div>
+          <h4>Model</h4>
+          <ul>
+            <li>Smart connectors offer only valid relationships</li>
+            <li>Live validation with quick fixes</li>
+            <li>Drill-down, impact highlighting, keyboard-first</li>
+            <li>Diagrams as code, synced both ways</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Analyse</h4>
+          <ul>
+            <li>Fact sheets, heat maps and roadmaps</li>
+            <li>"What breaks if we retire X"</li>
+            <li>Hotspots, cycles, single points of failure</li>
+            <li>Cloud cost rolled up through the model</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Govern</h4>
+          <ul>
+            <li>Architecture rules as data, enforced in CI</li>
+            <li>Pull-request diffs of model changes</li>
+            <li>Decision records and review comments in Git</li>
+            <li>Seven industry samples to start from</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Publish</h4>
+          <ul>
+            <li>SVG, PNG, PDF</li>
+            <li>A static HTML site and Markdown docs</li>
+            <li>Structurizr, Mermaid, PlantUML, draw.io</li>
+            <li>ArchiMate exchange format, CSV, Excel</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="final">
+      <h2>Start modelling in minutes</h2>
+      <p>Open a banking, healthcare, government or retail sample and see one model drawn four ways.</p>
+      <div class="cta">
+        <a class="btn primary" href={RELEASES}>Download</a>
+        <a class="btn" href="/docs/">Read the docs</a>
+        <a class="btn" href={REPO}>Star on GitHub</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>Vastitecture is MIT licensed. © 2026 Nanda Yadavalli.</p>
+    <p class="tm">
+      ArchiMate® and TOGAF® are registered trademarks of The Open Group. Vastitecture is not affiliated with
+      or endorsed by The Open Group. Other product names are the property of their respective owners and are
+      listed only to describe compatibility.
+    </p>
+  </footer>
+</Landing>
