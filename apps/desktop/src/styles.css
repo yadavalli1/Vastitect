@@ -244,6 +244,9 @@ table.data-table td select:hover, table.data-table td select:focus { background-
 .toast.danger { border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
 .toast-close { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: 0.7; cursor: pointer; margin-left: 2px; }
 .toast-close:hover { opacity: 1; background: rgb(255 255 255 / 0.12); }
+/* Show-only animations: a popup that is closing must not keep one, or Radix waits for an animationend that
+   may never come and leaves the closed menu mounted, where it still swallows the next click or Escape. */
+.overlay[data-state="closed"], .dialog[data-state="closed"], .menu[data-state="closed"], .tooltip[data-state="closed"] { animation: none; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: translateX(var(--tx, 0)) translateY(4px) scale(0.98); } }
 @keyframes splashPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.96); opacity: 0.88; } }

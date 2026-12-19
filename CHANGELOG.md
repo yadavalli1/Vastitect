@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- A menu reopened soon after choosing from it no longer closes at once, and a dialog opened from a menu
+  closes on Escape every time: a closed menu could stay invisibly on screen and take the next click or key.
+
 ## 0.7.0
 
 ### Fixes
