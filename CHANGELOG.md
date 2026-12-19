@@ -15,6 +15,8 @@
   multiplicities through a round trip, and a Role or other Common Domain element with no domain
   comes back grey instead of in the Business domain (#42, #43).
 - Duplicate and paste place the copy beside the original, clear of other nodes, instead of on top of it (#44).
+- A menu reopened soon after choosing from it no longer closes at once, and a dialog opened from a menu
+  closes on Escape every time: a closed menu could stay invisibly on screen and take the next click or key.
 
 ## 0.7.0
 
