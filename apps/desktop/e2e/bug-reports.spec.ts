@@ -97,3 +97,20 @@ test("redoing an import into an empty workspace shows its view again, with nothi
   await expect(page.getByText("No views yet")).toHaveCount(0);
   await expect(node(page, "Clerk")).toBeVisible();
 });
+
+test("a duplicate lands clear of its original and its neighbours (#44)", async ({ page }) => {
+  await page.goto("/");
+  await newWorkspace(page, "bug-duplicate");
+  await newView(page, "Generic", "Sketch");
+  for (let i = 0; i < 2; i++) await page.locator('[data-palette="generic:Box"]').click();
+  await expect(page.locator(".react-flow__node")).toHaveCount(2);
+  await node(page, "Box").click();
+  await page.keyboard.press("Control+d");
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+  const boxes = await Promise.all((await page.locator(".react-flow__node").all()).map(async (n) => (await n.boundingBox())!));
+  for (let i = 0; i < boxes.length; i++)
+    for (let j = i + 1; j < boxes.length; j++) {
+      const [a, b] = [boxes[i], boxes[j]];
+      expect(a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height, `boxes ${i} and ${j} overlap`).toBe(false);
+    }
+});

@@ -228,10 +228,35 @@ export function describeFieldChange(ws: Workspace, patch: ModelPatch, field: str
   if (field === "nodes") return keyed("element", elName, "node");
   if (field === "edges") return keyed("relationship", relName, "edge");
   if (field === "annotations") return keyed("id", (id) => id, "annotation");
-  const show = (v: unknown) => {
-    const s = v === undefined ? "∅" : typeof v === "string" ? v : JSON.stringify(v);
-    return s.length > 160 ? s.slice(0, 157) + "…" : s;
-  };
+  return describeValueChange(before, after);
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isScalarList = (v: unknown): v is unknown[] => Array.isArray(v) && v.every((x) => x === null || typeof x !== "object");
+
+/**
+ * A changed value in words: objects (properties, style, multiplicity…) name only the keys that
+ * changed, and lists of plain values name only the items added or removed, so a one-line edit
+ * deep in a discovered element is not hidden inside a cut-off JSON blob.
+ */
+function describeValueChange(before: unknown, after: unknown): string {
+  const cut = (s: string) => (s.length > 160 ? s.slice(0, 157) + "…" : s);
+  const show = (v: unknown) => cut(v === undefined ? "∅" : typeof v === "string" ? v : JSON.stringify(v));
+  if ((isPlainObject(before) || before === undefined) && (isPlainObject(after) || after === undefined) && (before || after)) {
+    const a = before ?? {}, b = after ?? {};
+    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+    if (keys.length) return keys.map((k) => `${k}: ${describeValueChange(a[k], b[k])}`).join("; ");
+  }
+  if ((isScalarList(before) || before === undefined) && (isScalarList(after) || after === undefined) && (before || after)) {
+    const a = (before ?? []).map(String), b = (after ?? []).map(String);
+    const quote = (x: string) => `"${cut(x)}"`;
+    const removed = a.filter((x) => !b.includes(x)), added = b.filter((x) => !a.includes(x));
+    if (removed.length + added.length) {
+      const items = (xs: string[]) => (xs.length > 4 ? `${xs.slice(0, 4).map(quote).join(", ")} and ${xs.length - 4} more` : xs.map(quote).join(", "));
+      return [removed.length ? `removed ${items(removed)}` : "", added.length ? `added ${items(added)}` : ""].filter(Boolean).join("; ");
+    }
+    return "reordered";
+  }
   return `${show(before)} → ${show(after)}`;
 }
 

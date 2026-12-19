@@ -53,8 +53,14 @@ export async function importInputs(inputs: ImportInput[], importerId?: string) {
 
 export async function importFiles() {
   const accept = [...new Set([...registry.importers.values()].flatMap((i) => i.extensions.map((e) => "." + e)))].join(",");
-  const files = await pickFiles(accept);
-  if (files.length) await importInputs(files);
+  try {
+    const files = await pickFiles(accept);
+    if (files.length) await importInputs(files);
+  } catch (e) {
+    // Never return to the workspace silently: say why nothing was imported.
+    console.error(e);
+    toast(t("Could not open the file: {error}", { error: e instanceof Error ? e.message : String(e) }));
+  }
 }
 
 const MIME: Record<string, string> = { svg: "image/svg+xml", png: "image/png", pdf: "application/pdf", json: "application/json", csv: "text/csv", xml: "application/xml", html: "text/html", md: "text/markdown", zip: "application/zip" };

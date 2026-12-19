@@ -34,8 +34,8 @@ export interface Review {
   layoutViews?: Id[];
   /** Settings changed with the patch (a model spec can rename the workspace or change its rules). */
   settings?: { name?: string; rules?: unknown[] };
-  /** Called once the user applies the change (so a chat can show it as applied). */
-  onApplied?: () => void;
+  /** Called once the user applies the change (so a chat can show it as applied), with its undo entry. */
+  onApplied?: (entry: object | undefined) => void;
 }
 
 export interface Viewport {
@@ -155,7 +155,7 @@ export const onWorkspaceReset = (fn: () => void) => {
 };
 
 /** Show proposed changes for review. Nothing reaches the model until the user presses Apply. */
-export const openReview = (title: string, patch: ModelPatch, onApplied?: () => void) => set({ review: { title, patch, layoutViews: patch.layout, onApplied } });
+export const openReview = (title: string, patch: ModelPatch, onApplied?: (entry: object | undefined) => void) => set({ review: { title, patch, layoutViews: patch.layout, onApplied } });
 
 /** Today's date as YYYY-MM-DD (the format lifecycle dates, ADRs and comments use). */
 export const today = () => new Date().toISOString().slice(0, 10);

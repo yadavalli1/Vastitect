@@ -43,6 +43,15 @@ test("assistant chat answers from the model, proposes reviewable changes and dra
   // the chat now says the change was applied, instead of offering to review it again
   await expect(chat.getByTestId("chat-assistant").last().getByTestId("chat-applied")).toBeVisible();
   await expect(chat.getByTestId("chat-assistant").last().getByRole("button", { name: "Review changes" })).toHaveCount(0);
+  // #36: after toolbar Undo the chat no longer claims the change is applied, and offers it again
+  await page.getByRole("button", { name: "Undo" }).click();
+  expect(Object.keys((await state(page)).elements)).toHaveLength(before);
+  await expect(chat.getByTestId("chat-assistant").last().getByTestId("chat-applied")).toHaveCount(0);
+  await expect(chat.getByTestId("chat-assistant").last().getByTestId("chat-undone")).toBeVisible();
+  await expect(chat.getByTestId("chat-assistant").last().getByRole("button", { name: "Review changes" })).toBeVisible();
+  await page.getByRole("button", { name: "Redo" }).click();
+  expect(Object.keys((await state(page)).elements)).toHaveLength(before + 1);
+  await expect(chat.getByTestId("chat-assistant").last().getByTestId("chat-applied")).toBeVisible();
 
   await chat.getByLabel("Message").fill("cache order lookups");
   await chat.getByRole("button", { name: "Draft a decision record" }).click();

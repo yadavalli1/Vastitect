@@ -16,7 +16,7 @@ import {
   type View,
   type ViewNode,
 } from "@vastitecture/core";
-import { DARK, LIGHT, findFreeSpot, hiddenNodes, viewToSvg } from "@vastitecture/render";
+import { DARK, LIGHT, clearOffset, findFreeSpot, hiddenNodes, viewToSvg, type FramedRect } from "@vastitecture/render";
 import { createElkEngines } from "@vastitecture/layout";
 import ELK from "elkjs/lib/elk-api.js";
 import ElkWorker from "elkjs/lib/elk-worker.min.js?worker";
@@ -239,7 +239,7 @@ export function cutSelection(selectedAnnotationIds: Id[] = []) {
   if (kept) toast(t("Removed from this view. Still used in other views (Shift+Delete removes from the model)."));
 }
 
-function cloneItemsIntoView(view: View, data: ClipboardData, label: string, offset = 30) {
+function cloneItemsIntoView(view: View, data: ClipboardData, label: string) {
   const cmds: Command[] = [];
   const usedNames = new Set<string>();
   const idMap = new Map<Id, Id>();
@@ -259,16 +259,24 @@ function cloneItemsIntoView(view: View, data: ClipboardData, label: string, offs
     newEls.push(id);
   }
   const presentNodes = new Set(view.nodes.map((n) => n.element));
+  // Copies land clear of what is already there, so both the original and the copy can be read (#44).
+  const frameOf = (n: { parent?: Id }) => (n.parent && presentNodes.has(n.parent) ? n.parent : undefined);
+  const moving: FramedRect[] = [
+    ...data.nodes.filter((n) => idMap.has(n.element) && !(n.parent && idMap.has(n.parent))).map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, frame: frameOf(n) })),
+    ...data.annotations.map((a) => ({ x: a.x, y: a.y, w: a.w, h: a.h })),
+  ];
+  const obstacles: FramedRect[] = [...view.nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, frame: n.parent })), ...view.annotations.map((a) => ({ x: a.x, y: a.y, w: a.w, h: a.h }))];
+  const offset = clearOffset(moving, obstacles, 30, data.sourceView !== view.id);
   for (const n of data.nodes) {
     const element = idMap.get(n.element);
     if (!element) continue;
     const mappedParent = n.parent && idMap.get(n.parent);
     const parent = mappedParent ? mappedParent : n.parent && presentNodes.has(n.parent) ? n.parent : undefined;
-    const shift = parent && mappedParent ? 0 : offset;
+    const shift = parent && mappedParent ? { x: 0, y: 0 } : offset;
     cmds.push({
       type: "putNode",
       view: view.id,
-      node: { ...structuredClone(n), element, x: Math.round(n.x + shift), y: Math.round(n.y + shift), ...(parent ? { parent } : { parent: undefined }) },
+      node: { ...structuredClone(n), element, x: Math.round(n.x + shift.x), y: Math.round(n.y + shift.y), ...(parent ? { parent } : { parent: undefined }) },
     });
   }
   for (const r of data.relationships) {
@@ -282,7 +290,7 @@ function cloneItemsIntoView(view: View, data: ClipboardData, label: string, offs
     cmds.push({
       type: "putAnnotation",
       view: view.id,
-      annotation: { ...structuredClone(a), id: newId(), x: Math.round(a.x + offset), y: Math.round(a.y + offset) },
+      annotation: { ...structuredClone(a), id: newId(), x: Math.round(a.x + offset.x), y: Math.round(a.y + offset.y) },
     });
   }
   if (!cmds.length) return;
@@ -290,7 +298,7 @@ function cloneItemsIntoView(view: View, data: ClipboardData, label: string, offs
   if (newEls.length) select(newEls);
 }
 
-/** Duplicate the current selection in place (offset +30, +30) as a single undo step. */
+/** Duplicate the current selection beside itself, clear of other nodes, as a single undo step. */
 export function duplicateSelection(selectedAnnotationIds: Id[] = []) {
   const { activeView, selection } = app.getState();
   const ws = model.state;

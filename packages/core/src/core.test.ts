@@ -223,6 +223,18 @@ describe("queries", () => {
     expect(describeFieldChange(store.state, patch, f.field, f.before, f.after)).toBe("2 → 3 node(s): added Orders Cache; 1 node(s) moved or resized");
     expect(describeFieldChange(store.state, patch, "name", "A", "x".repeat(400)).length).toBeLessThan(170);
   });
+
+  it("names the property that changed instead of showing the whole properties object (#37)", () => {
+    const { store } = sample();
+    const ops = Array.from({ length: 19 }, (_, i) => `GET /path/${i}: Operation number ${i}`);
+    const before = { servers: ["https://petstore3.swagger.io/api/v3"], operations: ops.map((o) => o.split(":")[0]), operationSummaries: [...ops, "POST /pet: Add a new pet to the store."] };
+    const after = { ...before, operationSummaries: [...ops, "POST /pet: QA changed add pet summary"] };
+    expect(describeFieldChange(store.state, {}, "properties", before, after)).toBe(
+      'operationSummaries: removed "POST /pet: Add a new pet to the store."; added "POST /pet: QA changed add pet summary"',
+    );
+    expect(describeFieldChange(store.state, {}, "properties", { owner: "A", tier: 1 }, { owner: "B", tier: 1, team: "X" })).toBe("owner: A → B; team: ∅ → X");
+    expect(describeFieldChange(store.state, {}, "owner", "Team Fulfilment", "Team Logistics")).toBe("Team Fulfilment → Team Logistics");
+  });
 });
 
 describe("validation", () => {
@@ -404,6 +416,21 @@ describe("store history, appendToLastUndo and cycle guards", () => {
     store.dispatch({ type: "updateElement", id: web.id, patch: { description: "again" } }, { label: "Auto-layout 2", appendTo: top });
     expect(store.history.undo.length).toBe(depth + 2);
     expect(store.history.undo.slice(0, 3).map((e) => e.label)).toEqual(["Auto-layout", "Rename", "Open child view"]);
+  });
+
+  it("tells whether an applied change has been undone (#36)", () => {
+    const { store, sysA, web } = sample();
+    store.dispatch({ type: "updateElement", id: web.id, patch: { name: "Applied" } }, { label: "Apply proposal" });
+    const token = store.lastUndoEntry!;
+    expect(store.isUndone(token)).toBe(false);
+    store.undo();
+    expect(store.isUndone(token)).toBe(true);
+    store.redo();
+    expect(store.isUndone(token)).toBe(false);
+    store.undo();
+    // A new edit drops it from the redo stack: it stays undone.
+    store.dispatch({ type: "updateElement", id: sysA.id, patch: { name: "Other" } }, { label: "Rename" });
+    expect(store.isUndone(token)).toBe(true);
   });
 });
 

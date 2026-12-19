@@ -228,17 +228,70 @@ export function findFreeSpot(taken: Rect[], visible: Rect, w: number, h: number,
   return spots.find((p) => free(p.x, p.y)) ?? { x: snap(cx), y: snap(cy) };
 }
 
+/** A box on a diagram and the container it is positioned in (undefined: the view itself). */
+export interface FramedRect extends Rect {
+  frame?: string;
+}
+
 /**
- * Where to write a label at one end of an edge (a multiplicity or role): a little way along the
- * line from the end, and off to one side so it does not sit on the line or the marker.
+ * How far to move a copy of `moving` (a duplicate or paste) so that it covers nothing already in its
+ * container. Beside the originals is tried first, then below, diagonally, left and above; when all
+ * are taken the copy goes to the right of everything. `allowInPlace` tries no move at all first
+ * (pasting into another view, where the same spot may be free).
  */
-export function endLabelPoint(pts: Point[], end: "source" | "target", along = 18, side = 10): Point {
+export function clearOffset(moving: FramedRect[], obstacles: FramedRect[], gap = 30, allowInPlace = false): Point {
+  if (!moving.length) return { x: gap, y: gap };
+  const minX = Math.min(...moving.map((r) => r.x)), minY = Math.min(...moving.map((r) => r.y));
+  const w = Math.max(...moving.map((r) => r.x + r.w)) - minX, h = Math.max(...moving.map((r) => r.y + r.h)) - minY;
+  const dx = w + gap, dy = h + gap;
+  const free = (o: Point) =>
+    moving.every((m) =>
+      obstacles.every((r) => r.frame !== m.frame || m.x + o.x + m.w + gap / 2 <= r.x || r.x + r.w + gap / 2 <= m.x + o.x || m.y + o.y + m.h + gap / 2 <= r.y || r.y + r.h + gap / 2 <= m.y + o.y),
+    );
+  const candidates: Point[] = [...(allowInPlace ? [{ x: 0, y: 0 }] : []), { x: dx, y: 0 }, { x: 0, y: dy }, { x: dx, y: dy }, { x: -dx, y: 0 }, { x: 0, y: -dy }];
+  const hit = candidates.find(free);
+  if (hit) return hit;
+  const right = Math.max(...[...moving, ...obstacles].map((r) => r.x + r.w));
+  return { x: right + gap - minX, y: 0 };
+}
+
+/**
+ * Where to centre a w×h label at one end of an edge (a multiplicity or role). The label sits beside
+ * the line, clear of it and of the end marker, and is slid along the line until it no longer covers
+ * any of `avoid` (the nodes the edge joins). Both sides of the line are tried and the one that lets
+ * the label sit nearest its end wins, so on a diagonal it does not hug the node border.
+ */
+export function endLabelPoint(
+  pts: Point[],
+  end: "source" | "target",
+  box: { w: number; h: number },
+  opts: { avoid?: Rect[]; from?: number; gap?: number } = {},
+): Point {
   const a = end === "source" ? pts[0] : pts[pts.length - 1];
   const b = end === "source" ? pts[1] : pts[pts.length - 2];
   if (!b) return a;
+  const gap = opts.gap ?? 4;
   const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
   const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
-  return { x: a.x + ux * along - uy * side, y: a.y + uy * along + ux * side };
+  // Half the label's extent along the line and across it.
+  const along = (Math.abs(ux) * box.w + Math.abs(uy) * box.h) / 2;
+  const across = (Math.abs(uy) * box.w + Math.abs(ux) * box.h) / 2;
+  // Markers are at most 6 either side of the line.
+  const side = across + Math.max(gap, 7);
+  const t0 = Math.max(opts.from ?? 0, along + gap);
+  const tMax = Math.max(t0, len / 2 - along);
+  const hits = (c: Point) =>
+    (opts.avoid ?? []).some((r) => c.x + box.w / 2 + gap > r.x && c.x - box.w / 2 - gap < r.x + r.w && c.y + box.h / 2 + gap > r.y && c.y - box.h / 2 - gap < r.y + r.h);
+  let best: { t: number; p: Point } | undefined;
+  for (const dir of [1, -1]) {
+    for (let t = t0; t <= tMax + 0.01; t += 2) {
+      const p = { x: a.x + ux * t - uy * side * dir, y: a.y + uy * t + ux * side * dir };
+      if (hits(p)) continue;
+      if (!best || t < best.t) best = { t, p };
+      break;
+    }
+  }
+  return best?.p ?? { x: a.x + ux * t0 - uy * side, y: a.y + uy * t0 + ux * side };
 }
 
 export interface MarkerGeom {

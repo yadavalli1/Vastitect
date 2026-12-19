@@ -235,4 +235,52 @@ describe("exchange format details", () => {
     expect(v.viewpoint).toBe("archimate:application-cooperation");
     expect(v.nodes.find((n) => n.element === "id-3")!.style).toEqual({ fill: "#df7b7b" });
   });
+
+  it("keeps owner, tags, lifecycle, links, technology and multiplicities through a 3.x round trip (#42)", () => {
+    const ws = emptyWorkspace("QA", ["archimate"]);
+    const actor = makeElement("archimate:BusinessActor", "QA Customer", {
+      description: "Fictional customer for workflow testing.",
+      owner: "QA Team",
+      tags: ["qa", "synthetic"],
+      lifecycle: { phase: "active", dates: { active: "2026-01-01" } },
+      links: [{ kind: "doc", label: "Wiki", href: "https://example.com/qa" }],
+      properties: { criticality: "High" },
+    });
+    const role = makeElement("archimate:Role", "QA Buyer");
+    const rel = makeRelationship("archimate:Assignment", actor.id, role.id, { technology: "SSO", multiplicity: { source: "1..*", target: "0..1" } });
+    Object.assign(ws.elements, { [actor.id]: actor, [role.id]: role });
+    ws.relationships[rel.id] = rel;
+    const xml = writeExchange(ws, { typeOf: archimateTypeOf(ws) });
+    expect(xml).toContain("QA Team");
+    expect(xml).toContain("qa; synthetic");
+    const back = apply(parseExchange(xml));
+    const a = Object.values(back.elements).find((e) => e.name === "QA Customer")!;
+    expect(a.owner).toBe("QA Team");
+    expect(a.tags).toEqual(["qa", "synthetic"]);
+    expect(a.lifecycle).toEqual({ phase: "active", dates: { active: "2026-01-01" } });
+    expect(a.links).toEqual([{ kind: "doc", label: "Wiki", href: "https://example.com/qa" }]);
+    expect(a.properties).toEqual({ criticality: "High" });
+    const r = Object.values(back.relationships)[0];
+    expect(r.technology).toBe("SSO");
+    expect(r.multiplicity).toEqual({ source: "1..*", target: "0..1" });
+    expect(Object.keys(r.properties).filter((k) => k.startsWith("vastitecture:"))).toEqual([]);
+  });
+
+  it("keeps a Common Domain element with no domain out of the Business domain through a 3.x round trip (#43)", () => {
+    const ws = emptyWorkspace("QA", ["archimate"]);
+    const plain = makeElement("archimate:Role", "QA Buyer");
+    const business = makeElement("archimate:Role", "Clerk", { properties: { domain: "Business" } });
+    Object.assign(ws.elements, { [plain.id]: plain, [business.id]: business });
+    const xml = writeExchange(ws, { typeOf: archimateTypeOf(ws) });
+    expect(count(/xsi:type="BusinessRole"/g, xml)).toBe(2);
+    const back = apply(parseExchange(xml));
+    const byName = (n: string) => Object.values(back.elements).find((e) => e.name === n)!;
+    expect(byName("QA Buyer").type).toBe("archimate:Role");
+    expect(byName("QA Buyer").properties.domain).toBeUndefined();
+    expect(byName("QA Buyer").properties).toEqual({});
+    expect(byName("Clerk").properties.domain).toBe("Business");
+    // Files from other tools carry no marker and still land in the domain their 3.x type names.
+    const foreign = apply(parseExchange(xml.replace(/<property propertyDefinitionRef="[^"]+">\s*<value xml:lang="en">none<\/value>\s*<\/property>/g, "")));
+    expect(Object.values(foreign.elements).find((e) => e.name === "QA Buyer")!.properties.domain).toBe("Business");
+  });
 });

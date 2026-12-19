@@ -14,6 +14,72 @@ const LEGACY_TYPES: Record<string, string> = {
   SpecialisationRelationship: "SpecializationRelationship",
 };
 
+/**
+ * Model fields the exchange format has no place for, written as properties under these names so
+ * they survive a round trip through Vastitecture (other tools show them as ordinary properties).
+ */
+const FIELD_PROPS = {
+  owner: "vastitecture:owner",
+  tags: "vastitecture:tags",
+  lifecycle: "vastitecture:lifecycle",
+  lifecycleDates: "vastitecture:lifecycleDates",
+  links: "vastitecture:links",
+  technology: "vastitecture:technology",
+  sourceMultiplicity: "vastitecture:sourceMultiplicity",
+  targetMultiplicity: "vastitecture:targetMultiplicity",
+  /** "none" for a Common Domain element (Role, Process…) used in no particular domain. */
+  domain: "vastitecture:domain",
+} as const;
+const splitTags = (s: string) => s.split(/[;,]/).map((x) => x.trim()).filter(Boolean);
+const json = <T>(s: string | undefined): T | undefined => {
+  try {
+    return s ? (JSON.parse(s) as T) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Move the round-trip properties of an imported element back into the fields they came from. */
+function restoreElementFields(el: Element) {
+  const p = el.properties as Record<string, unknown>;
+  const take = (k: string) => {
+    const v = p[k];
+    delete p[k];
+    return typeof v === "string" && v !== "" ? v : undefined;
+  };
+  const owner = take(FIELD_PROPS.owner);
+  if (owner) el.owner = owner;
+  const tags = take(FIELD_PROPS.tags);
+  if (tags) el.tags = splitTags(tags);
+  const phase = take(FIELD_PROPS.lifecycle);
+  const dates = json<Record<string, string>>(take(FIELD_PROPS.lifecycleDates));
+  if (phase || dates) el.lifecycle = { ...(phase ? { phase: phase as NonNullable<Element["lifecycle"]>["phase"] } : {}), ...(dates && typeof dates === "object" ? { dates } : {}) };
+  const links = json<Element["links"]>(take(FIELD_PROPS.links));
+  if (Array.isArray(links)) el.links = links.filter((l) => l && typeof l.href === "string");
+}
+
+/**
+ * ArchiMate 3.x has no Common Domain, so a Role used in no particular domain is written as a
+ * BusinessRole, which reads back as a Role in the Business domain (and is drawn yellow, not grey).
+ * The marker written on export takes that domain back off (#43).
+ */
+function restoreCommonDomain(el: Element, marker: unknown) {
+  if (marker === "none") delete (el.properties as Record<string, unknown>).domain;
+}
+
+function restoreRelationshipFields(rel: Relationship) {
+  const p = rel.properties as Record<string, unknown>;
+  const take = (k: string) => {
+    const v = p[k];
+    delete p[k];
+    return typeof v === "string" && v !== "" ? v : undefined;
+  };
+  const technology = take(FIELD_PROPS.technology);
+  if (technology) rel.technology = technology;
+  const source = take(FIELD_PROPS.sourceMultiplicity), target = take(FIELD_PROPS.targetMultiplicity);
+  if (source || target) rel.multiplicity = { ...(source ? { source } : {}), ...(target ? { target } : {}) };
+}
+
 const vpKey = (s: string) => s.toLowerCase().replace(/co-?operation/g, "cooperation").replace(/[^a-z]/g, "");
 /** ArchiMate viewpoint name (as written in the exchange format) -> ArchiMate 4 viewpoint id. */
 const VIEWPOINT_BY_NAME = new Map(pack.viewpoints.map((v) => [vpKey(v.name), v.id] as const));
@@ -63,7 +129,11 @@ export function parseExchange(xml: string): ModelPatch {
     const el = makeElement("", nameOf(e) ?? "", { id: e["@identifier"], properties: props(e) });
     const doc = text(e.documentation);
     if (doc) el.description = doc;
+    const domainMarker = el.properties[FIELD_PROPS.domain];
+    delete el.properties[FIELD_PROPS.domain];
+    restoreElementFields(el);
     mig.element(el, legacyType(e["@xsi:type"]));
+    restoreCommonDomain(el, domainMarker);
     elements.push(el);
     ids.add(el.id);
   }
@@ -78,6 +148,7 @@ export function parseExchange(xml: string): ModelPatch {
       continue;
     }
     const rel = makeRelationship(type, r["@source"], r["@target"], { id: r["@identifier"], properties: props(r) });
+    restoreRelationshipFields(rel);
     const name = nameOf(r);
     if (name) rel.label = name;
     if (r["@accessType"]) rel.properties.accessType = r["@accessType"];
@@ -178,9 +249,23 @@ export function writeExchange(ws: Workspace, opts: ExchangeOptions): string {
   emit(() => {
     out.push("  <elements>");
     for (const e of els) {
-      out.push(`    <element identifier="${esc(xid(e.id))}" xsi:type="${esc(toArchimate3Type(type.get(e.id)!, e.properties))}">`, `      <name xml:lang="en">${esc(e.name)}</name>`);
+      const type3 = toArchimate3Type(type.get(e.id)!, e.properties);
+      // A Common Domain type with no domain is written with a domain's 3.x type: note that it had none.
+      const noDomain = typeof e.properties.domain !== "string" && typeof e.properties.archimate3Type !== "string" && type3 !== type.get(e.id)!.replace(/^archimate:/, "") && !/Junction$/.test(type3);
+      out.push(`    <element identifier="${esc(xid(e.id))}" xsi:type="${esc(type3)}">`, `      <name xml:lang="en">${esc(e.name)}</name>`);
       if (e.description) out.push(`      <documentation xml:lang="en">${esc(e.description)}</documentation>`);
-      props(e.properties, "      ");
+      props(
+        {
+          ...e.properties,
+          ...(e.owner ? { [FIELD_PROPS.owner]: e.owner } : {}),
+          ...(e.tags?.length ? { [FIELD_PROPS.tags]: e.tags.join("; ") } : {}),
+          ...(e.lifecycle?.phase ? { [FIELD_PROPS.lifecycle]: e.lifecycle.phase } : {}),
+          ...(e.lifecycle?.dates && Object.keys(e.lifecycle.dates).length ? { [FIELD_PROPS.lifecycleDates]: JSON.stringify(e.lifecycle.dates) } : {}),
+          ...(e.links?.length ? { [FIELD_PROPS.links]: JSON.stringify(e.links) } : {}),
+          ...(noDomain ? { [FIELD_PROPS.domain]: "none" } : {}),
+        },
+        "      ",
+      );
       out.push("    </element>");
     }
     out.push("  </elements>");
@@ -198,7 +283,15 @@ export function writeExchange(ws: Workspace, opts: ExchangeOptions): string {
         out.push(`    <relationship ${attrs.join(" ")}>`);
         if (r.label) out.push(`      <name xml:lang="en">${esc(r.label)}</name>`);
         if (r.properties.documentation) out.push(`      <documentation xml:lang="en">${esc(r.properties.documentation)}</documentation>`);
-        props(r.properties, "      ");
+        props(
+          {
+            ...r.properties,
+            ...(r.technology ? { [FIELD_PROPS.technology]: r.technology } : {}),
+            ...(r.multiplicity?.source ? { [FIELD_PROPS.sourceMultiplicity]: r.multiplicity.source } : {}),
+            ...(r.multiplicity?.target ? { [FIELD_PROPS.targetMultiplicity]: r.multiplicity.target } : {}),
+          },
+          "      ",
+        );
         if (out.length === inner + 1) out[inner] = `    <relationship ${attrs.join(" ")} />`;
         else out.push("    </relationship>");
       }
