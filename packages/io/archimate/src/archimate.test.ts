@@ -181,3 +181,58 @@ describe("Model Exchange File Format sample (ArchiSurance)", () => {
     expect(out).toContain("<name xml:lang=\"en\">Billing</name>");
   });
 });
+
+describe("exchange format details", () => {
+  // Shape of the 2.x exchange format (schema 1.x, ArchiMate 2.1), as Archi wrote it before 3.x.
+  const legacy = `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.opengroup.org/xsd/archimate" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" identifier="id-m">
+  <name xml:lang="en">Legacy</name>
+  <elements>
+    <element identifier="id-1" xsi:type="BusinessInterface"><label xml:lang="en">mail</label></element>
+    <element identifier="id-2" xsi:type="InfrastructureService"><label xml:lang="en">Hosting</label><properties><property identifierref="propid-1"><value>gold</value></property></properties></element>
+    <element identifier="id-3" xsi:type="ApplicationComponent"><label xml:lang="en">CRM</label></element>
+  </elements>
+  <relationships>
+    <relationship identifier="id-r1" source="id-2" target="id-3" xsi:type="UsedByRelationship" />
+    <relationship identifier="id-r2" source="id-3" target="id-1" xsi:type="RealisationRelationship" />
+  </relationships>
+  <propertydefs><propertydef identifier="propid-1" name="Tier" type="string" /></propertydefs>
+  <views>
+    <view identifier="id-v" viewpoint="Application Co-operation">
+      <label xml:lang="en">Apps</label>
+      <node identifier="id-g" x="0" y="0" w="400" h="200" type="group">
+        <label xml:lang="en">Group</label>
+        <node identifier="id-n3" elementref="id-3" x="20" y="40" w="120" h="55"><style><fillColor r="223" g="123" b="123" /></style></node>
+      </node>
+      <node identifier="id-n2" elementref="id-2" x="300" y="300" w="120" h="55" />
+      <connection identifier="id-c" relationshipref="id-r1" source="id-n2" target="id-n3" />
+    </view>
+  </views>
+</model>`;
+
+  it("reads the older 2.x exchange format: labels as names, renamed types, views and properties", () => {
+    const patch = parseExchange(legacy);
+    expect(patch.elements!.map((e) => e.name)).toEqual(["mail", "Hosting", "CRM"]);
+    expect(patch.elements![1]).toMatchObject({ type: "archimate:Service", properties: { domain: "Technology", Tier: "gold" } });
+    expect(patch.relationships!.map((r) => r.type)).toEqual(["archimate:Serving", "archimate:Realization"]);
+    expect(patch.views).toHaveLength(1);
+    const v = patch.views![0];
+    expect(v).toMatchObject({ name: "Apps", viewpoint: "archimate:application-cooperation" });
+    expect(v.nodes.map((n) => n.element).sort()).toEqual(["id-2", "id-3"]);
+    expect(v.nodes.find((n) => n.element === "id-3")!.style).toEqual({ fill: "#df7b7b" });
+    expect(v.edges).toEqual([{ relationship: "id-r1" }]);
+    expect(v.annotations[0]).toMatchObject({ kind: "group", text: "Group" });
+    expect(patch.report!.join("\n")).toMatch(/Older exchange format/);
+  });
+
+  it("keeps a node's fill colour and the view's viewpoint through a 3.x round trip", () => {
+    const first = apply(parseExchange(legacy));
+    const xml = writeExchange(first, { typeOf: archimateTypeOf(first) });
+    expect(xml).toContain('viewpoint="Application Cooperation"');
+    expect(xml).toContain('<fillColor r="223" g="123" b="123" />');
+    const second = apply(parseExchange(xml));
+    const v = Object.values(second.views)[0];
+    expect(v.viewpoint).toBe("archimate:application-cooperation");
+    expect(v.nodes.find((n) => n.element === "id-3")!.style).toEqual({ fill: "#df7b7b" });
+  });
+});

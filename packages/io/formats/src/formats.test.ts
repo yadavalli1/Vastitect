@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ModelStore, emptyWorkspace, DEFAULT_MAPPINGS, makeElement, type ModelPatch, type Workspace } from "@vastitecture/core";
-import { inventoryTable, parseC4Text, parseCsv, parseDrawio, parseInventoryCsv, parseInventoryXlsx, parseMermaidFlowchart, readXlsx, tableToCsv, tableToXlsx, unzip, writeC4Text, writeDrawio, writeMermaidFlowchart, zip } from "./index";
+import { columnWidths, inventoryTable, parseC4Text, parseCsv, parseDrawio, parseInventoryCsv, parseInventoryXlsx, parseMermaidFlowchart, readXlsx, tableToCsv, tableToXlsx, unzip, writeC4Text, writeDrawio, writeMermaidFlowchart, zip } from "./index";
 
 const require = createRequire(import.meta.url);
 /** The official Mermaid examples, read as text from the published @mermaid-js/examples package (never executed). */
@@ -176,6 +176,15 @@ describe("CSV and Excel inventory", () => {
     expect(rows.slice(1).map((r) => r.map(String))).toEqual(table.rows.map((r) => r.map(String)));
     const patch = await parseInventoryXlsx(bytes, ws);
     expect(patch.report![0]).toBe("2 element(s) updated, 0 created");
+  });
+
+  it("sizes .xlsx columns so headings and labels are readable on first open", async () => {
+    expect(columnWidths([["Application", "Fulfilment Platform"], ["Order Management", "X"]])).toEqual([20, 23]);
+    expect(columnWidths([["a"], ["x".repeat(500)]])).toEqual([60]);
+    const bytes = tableToXlsx({ title: "M", columns: ["", "Fulfilment Platform"], rows: [["Order Management", "X"]] });
+    const sheet = new TextDecoder().decode((await unzip(bytes))["xl/worksheets/sheet1.xml"]);
+    expect(sheet).toMatch(/<cols><col min="1" max="1" width="20" customWidth="1"\/><col min="2" max="2" width="23" customWidth="1"\/><\/cols><sheetData>/);
+    expect(await readXlsx(bytes)).toEqual([["", "Fulfilment Platform"], ["Order Management", "X"]]);
   });
 
   it("reads deflated ZIP entries and shared strings as written by spreadsheet programs", async () => {

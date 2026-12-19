@@ -61,7 +61,16 @@ export function RoadmapPage() {
           ))}
         </span>
       </div>
-      {!rows.length && <EmptyState icon={GanttChart} title={t("Nothing on the roadmap yet")}>{t("No element has lifecycle dates yet. Add them in an element's properties or the fact sheets.")}</EmptyState>}
+      {!rows.length && (owner || type) && types.length > 0 && (
+        <EmptyState
+          icon={GanttChart}
+          title={t("No elements match these filters")}
+          action={<button className="btn" onClick={() => { setOwner(""); setType(""); }}>{t("Clear filters")}</button>}
+        >
+          {t("Other elements have lifecycle dates, but none with this owner and type.")}
+        </EmptyState>
+      )}
+      {!rows.length && !((owner || type) && types.length > 0) && <EmptyState icon={GanttChart} title={t("Nothing on the roadmap yet")}>{t("No element has lifecycle dates yet. Add them in an element's properties or the fact sheets.")}</EmptyState>}
       {!!rows.length && (
         <div className="card card-pad" style={{ display: "grid", gridTemplateColumns: "220px 1fr", rowGap: 6 }} role="table" aria-label={t("Lifecycle roadmap")}>
           <div />

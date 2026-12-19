@@ -24,6 +24,17 @@ export function discoverKubernetes(files: ImportInput[], config: { cluster?: str
     if (/(^|\/)Chart\.ya?ml$/.test(f.name)) charts.push(...docs(f, d.report));
     else for (const o of docs(f, d.report)) (o.kind === "List" ? o.items ?? [] : [o]).forEach((x: J) => x?.kind && objects.push(x));
   }
+  const recognised = objects.filter((x) => WORKLOADS.has(x.kind) || x.kind === "Service" || x.kind === "Ingress");
+  if (!recognised.length && !charts.length) {
+    // Nothing to describe: proposing a bare cluster and application would look like discovered resources.
+    const seen = [...new Set(objects.map((o) => String(o.kind)))];
+    const why = objects.length
+      ? `found only ${seen.join(", ")} object(s), none of them a workload, Service or Ingress`
+      : files.length
+        ? `${files.map((f) => f.name).join(", ")} ${files.length > 1 ? "contain" : "contains"} no Kubernetes objects (each needs apiVersion and kind) or Helm Chart.yaml`
+        : "no files were given";
+    return { elements: [], relationships: [], views: [], report: [`Kubernetes: nothing recognised, so no changes are proposed: ${why}. Choose Kubernetes manifests, \`helm template\` output or a chart folder.`, ...d.report] };
+  }
   const systemName = config.system || charts[0]?.name || "Application";
   const system = d.element(`k8s-system:${String(systemName).toLowerCase()}`, "c4:SoftwareSystem", titleCase(String(systemName)), charts[0]?.description ? { description: String(charts[0].description) } : {});
   for (const c of charts) {

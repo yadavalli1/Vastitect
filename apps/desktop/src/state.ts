@@ -34,6 +34,8 @@ export interface Review {
   layoutViews?: Id[];
   /** Settings changed with the patch (a model spec can rename the workspace or change its rules). */
   settings?: { name?: string; rules?: unknown[] };
+  /** Called once the user applies the change (so a chat can show it as applied). */
+  onApplied?: () => void;
 }
 
 export interface Viewport {
@@ -153,7 +155,7 @@ export const onWorkspaceReset = (fn: () => void) => {
 };
 
 /** Show proposed changes for review. Nothing reaches the model until the user presses Apply. */
-export const openReview = (title: string, patch: ModelPatch) => set({ review: { title, patch, layoutViews: patch.layout } });
+export const openReview = (title: string, patch: ModelPatch, onApplied?: () => void) => set({ review: { title, patch, layoutViews: patch.layout, onApplied } });
 
 /** Today's date as YYYY-MM-DD (the format lifecycle dates, ADRs and comments use). */
 export const today = () => new Date().toISOString().slice(0, 10);
@@ -284,6 +286,9 @@ function restore(ctx: unknown) {
   if (s.activeView && !model.state.views[s.activeView]) {
     const next = validTabs[0] ?? Object.keys(model.state.views)[0];
     set({ activeView: next, openTabs: next && !validTabs.length ? [next] : validTabs });
+  } else if (!s.activeView && s.page === "diagram" && Object.keys(model.state.views).length) {
+    // e.g. redoing an import made in an empty workspace: show the view it brings back
+    openViewTab(validTabs[0] ?? Object.keys(model.state.views)[0]);
   } else if (validTabs.length !== s.openTabs.length) {
     set({ openTabs: validTabs });
   }
@@ -348,6 +353,14 @@ export function saveNow(): Promise<boolean> {
   saving = run;
   return run;
 }
+
+// Nothing that no longer exists stays selected (undoing a creation or an import, a deletion, a reload from disk).
+model.subscribe(() => {
+  const cur = app.getState().selection;
+  const elements = cur.elements.filter((id) => model.state.elements[id]);
+  const relationships = cur.relationships.filter((id) => model.state.relationships[id]);
+  if (elements.length !== cur.elements.length || relationships.length !== cur.relationships.length) set({ selection: { elements, relationships } });
+});
 
 model.subscribe((_, change) => {
   if (change.origin === "external" || !persister) return;

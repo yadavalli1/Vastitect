@@ -1,29 +1,69 @@
 import { makeElement, makeRelationship, makeView, type Annotation, type Element, type Id, type ModelPatch, type Relationship, type View, type Workspace } from "@vastitecture/plugin-sdk";
-import { toArchimate3Type } from "@vastitecture/notation-archimate";
+import { pack, toArchimate3Type } from "@vastitecture/notation-archimate";
 import { Migration, esc, parseXml, text, type X } from "./common";
 
-/** Import an ArchiMate Model Exchange File Format document (3.x), migrating it to ArchiMate 4. */
+/** Element and relationship type names of the 2.x exchange format (schema 1.x) that were renamed in 3.x. */
+const LEGACY_TYPES: Record<string, string> = {
+  InfrastructureService: "TechnologyService",
+  InfrastructureInterface: "TechnologyInterface",
+  InfrastructureFunction: "TechnologyFunction",
+  Network: "CommunicationNetwork",
+  UsedByRelationship: "ServingRelationship",
+  UsedBy: "ServingRelationship",
+  RealisationRelationship: "RealizationRelationship",
+  SpecialisationRelationship: "SpecializationRelationship",
+};
+
+const vpKey = (s: string) => s.toLowerCase().replace(/co-?operation/g, "cooperation").replace(/[^a-z]/g, "");
+/** ArchiMate viewpoint name (as written in the exchange format) -> ArchiMate 4 viewpoint id. */
+const VIEWPOINT_BY_NAME = new Map(pack.viewpoints.map((v) => [vpKey(v.name), v.id] as const));
+/** Viewpoint names that the 3.1 exchange schema's ViewpointsEnum accepts. */
+const EXCHANGE_VIEWPOINTS = new Set([
+  "Application Cooperation", "Application Usage", "Business Process Cooperation", "Capability Map", "Goal Realization", "Implementation and Deployment",
+  "Implementation and Migration", "Information Structure", "Layered", "Migration", "Motivation", "Organization", "Outcome Realization", "Physical", "Product",
+  "Project", "Requirements Realization", "Resource Map", "Service Realization", "Stakeholder", "Strategy", "Technology", "Technology Usage", "Value Stream",
+]);
+
+const hex = (c: X | undefined): string | undefined => {
+  if (!c || c["@r"] === undefined || c["@g"] === undefined || c["@b"] === undefined) return undefined;
+  return "#" + [c["@r"], c["@g"], c["@b"]].map((v) => Math.max(0, Math.min(255, Number(v) || 0)).toString(16).padStart(2, "0")).join("");
+};
+const rgb = (h: unknown): string | undefined => {
+  const m = typeof h === "string" ? /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(h) : null;
+  return m ? `r="${parseInt(m[1], 16)}" g="${parseInt(m[2], 16)}" b="${parseInt(m[3], 16)}"` : undefined;
+};
+
+/** Import an ArchiMate Model Exchange File Format document (3.x, or the older 2.x schema), migrating it to ArchiMate 4. */
 export function parseExchange(xml: string): ModelPatch {
-  const doc = parseXml(xml, ["element", "relationship", "view", "node", "connection", "property", "propertyDefinition", "bendpoint", "item"]);
+  const doc = parseXml(xml, ["element", "relationship", "view", "node", "connection", "property", "propertyDefinition", "propertydef", "bendpoint", "item"]);
   const model: X = doc.model;
   if (!model) throw new Error("Not an ArchiMate exchange file: no <model> root element");
   const mig = new Migration();
   const extra: string[] = [];
+  // The 2.x exchange format (ArchiMate 2.1) names things with <label>, lower-case reference attributes and older type names.
+  const legacy = !model.views?.diagrams && (model.propertydefs !== undefined || /\/xsd\/archimate\/?$/.test(String(model["@xmlns"] ?? "")) || (model.elements?.element ?? []).some((e: X) => e.label !== undefined && e.name === undefined));
+  if (legacy) extra.push("Older exchange format (ArchiMate 2.x) was converted: labels became names and renamed concepts (Used By, Realisation, Infrastructure…) were mapped to their 3.x equivalents");
+  const nameOf = (x: X) => text(x.name) ?? text(x.label);
+  const legacyType = (t: string | undefined) => (t && LEGACY_TYPES[t]) ?? t ?? "";
   const propNames = new Map<string, string>();
   for (const d of model.propertyDefinitions?.propertyDefinition ?? []) propNames.set(d["@identifier"], text(d.name) ?? d["@identifier"]);
+  for (const d of model.propertydefs?.propertydef ?? []) propNames.set(d["@identifier"], d["@name"] ?? text(d.name) ?? d["@identifier"]);
   const props = (x: X): Record<string, string> => {
     const out: Record<string, string> = {};
-    for (const p of x.properties?.property ?? []) out[propNames.get(p["@propertyDefinitionRef"]) ?? p["@propertyDefinitionRef"]] = text(p.value) ?? "";
+    for (const p of x.properties?.property ?? []) {
+      const ref = p["@propertyDefinitionRef"] ?? p["@identifierref"];
+      out[propNames.get(ref) ?? ref] = text(p.value) ?? "";
+    }
     return out;
   };
 
   const elements: Element[] = [];
   const ids = new Set<Id>();
   for (const e of model.elements?.element ?? []) {
-    const el = makeElement("", text(e.name) ?? "", { id: e["@identifier"], properties: props(e) });
+    const el = makeElement("", nameOf(e) ?? "", { id: e["@identifier"], properties: props(e) });
     const doc = text(e.documentation);
     if (doc) el.description = doc;
-    mig.element(el, e["@xsi:type"]);
+    mig.element(el, legacyType(e["@xsi:type"]));
     elements.push(el);
     ids.add(el.id);
   }
@@ -32,13 +72,13 @@ export function parseExchange(xml: string): ModelPatch {
   const relIds = new Set<Id>();
   let skippedRels = 0;
   for (const r of model.relationships?.relationship ?? []) {
-    const type = mig.relationshipType(r["@xsi:type"]);
+    const type = mig.relationshipType(legacyType(r["@xsi:type"]));
     if (!type || !ids.has(r["@source"]) || !ids.has(r["@target"])) {
       skippedRels++;
       continue;
     }
     const rel = makeRelationship(type, r["@source"], r["@target"], { id: r["@identifier"], properties: props(r) });
-    const name = text(r.name);
+    const name = nameOf(r);
     if (name) rel.label = name;
     if (r["@accessType"]) rel.properties.accessType = r["@accessType"];
     if (r["@modifier"]) rel.properties.modifier = r["@modifier"];
@@ -52,26 +92,33 @@ export function parseExchange(xml: string): ModelPatch {
 
   const views: View[] = [];
   let duplicates = 0;
-  for (const v of model.views?.diagrams?.view ?? []) {
-    const view = makeView("archimate", text(v.name) ?? "View", { id: v["@identifier"], properties: props(v) });
+  for (const v of model.views?.diagrams?.view ?? model.views?.view ?? []) {
+    const view = makeView("archimate", nameOf(v) ?? "View", { id: v["@identifier"], properties: props(v) });
     const doc = text(v.documentation);
     if (doc) view.description = doc;
-    if (v["@viewpoint"]) view.properties.viewpointName = v["@viewpoint"];
+    if (v["@viewpoint"]) {
+      view.properties.viewpointName = v["@viewpoint"];
+      const vp = VIEWPOINT_BY_NAME.get(vpKey(v["@viewpoint"]));
+      if (vp) view.viewpoint = vp;
+    }
     const nodeElement = new Map<string, Id>();
     const walk = (nodes: X[], parent: { el?: Id; x: number; y: number }) => {
       for (const n of nodes) {
         const x = Number(n["@x"] ?? 0), y = Number(n["@y"] ?? 0), w = Number(n["@w"] ?? 120), h = Number(n["@h"] ?? 55);
-        const kind = n["@xsi:type"];
-        if (kind === "Element" && ids.has(n["@elementRef"])) {
-          const el = n["@elementRef"] as Id;
+        const ref = n["@elementRef"] ?? n["@elementref"];
+        const kind = n["@xsi:type"] ?? (ref ? "Element" : n["@type"] === "group" ? "Container" : "Label");
+        const fill = hex(n.style?.fillColor);
+        if (kind === "Element" && ids.has(ref)) {
+          const el = ref as Id;
           nodeElement.set(n["@identifier"], el);
           if (view.nodes.some((k) => k.element === el)) duplicates++;
-          else view.nodes.push({ element: el, x: x - parent.x, y: y - parent.y, w, h, ...(parent.el ? { parent: parent.el } : {}) });
+          else view.nodes.push({ element: el, x: x - parent.x, y: y - parent.y, w, h, ...(parent.el ? { parent: parent.el } : {}), ...(fill ? { style: { fill } } : {}) });
           walk(n.node ?? [], { el, x, y });
         } else {
           const ann: Annotation = { id: n["@identifier"], kind: kind === "Container" ? "group" : "note", x, y, w, h };
           const label = text(n.label);
           if (label) ann.text = label;
+          if (fill) ann.style = { fill };
           view.annotations.push(ann);
           // annotations cannot be parents, so their children keep absolute positions
           walk(n.node ?? [], { el: undefined, x: 0, y: 0 });
@@ -80,7 +127,7 @@ export function parseExchange(xml: string): ModelPatch {
     };
     walk(v.node ?? [], { x: 0, y: 0 });
     for (const c of v.connection ?? []) {
-      const rel = c["@relationshipRef"];
+      const rel = c["@relationshipRef"] ?? c["@relationshipref"];
       if (!rel || !relIds.has(rel) || view.edges.some((e) => e.relationship === rel)) continue;
       const waypoints = (c.bendpoint ?? []).map((b: X) => ({ x: Number(b["@x"]), y: Number(b["@y"]) }));
       view.edges.push({ relationship: rel, ...(waypoints.length ? { waypoints } : {}) });
@@ -163,7 +210,9 @@ export function writeExchange(ws: Workspace, opts: ExchangeOptions): string {
     emit(() => {
       out.push("  <views>", "    <diagrams>");
       for (const v of views) {
-        out.push(`      <view identifier="${esc(xid(v.id))}" xsi:type="Diagram">`, `        <name xml:lang="en">${esc(v.name)}</name>`);
+        const vpName = v.viewpoint ? pack.viewpoints.find((p) => p.id === v.viewpoint)?.name : typeof v.properties.viewpointName === "string" ? v.properties.viewpointName : undefined;
+        const vpAttr = vpName && EXCHANGE_VIEWPOINTS.has(vpName) ? ` viewpoint="${esc(vpName)}"` : "";
+        out.push(`      <view identifier="${esc(xid(v.id))}" xsi:type="Diagram"${vpAttr}>`, `        <name xml:lang="en">${esc(v.name)}</name>`);
         if (v.description) out.push(`        <documentation xml:lang="en">${esc(v.description)}</documentation>`);
         props(Object.fromEntries(Object.entries(v.properties).filter(([k]) => k !== "viewpointName" && k !== "showImplied")), "        ");
         const nodeId = (el: Id) => `n-${xid(v.id)}-${xid(el)}`.replace(/[^\w.-]/g, "_");
@@ -177,8 +226,10 @@ export function writeExchange(ws: Workspace, opts: ExchangeOptions): string {
           for (const n of (kids.get(parent) ?? []).sort((a, b) => a.element.localeCompare(b.element))) {
             const x = Math.round(ox + n.x), y = Math.round(oy + n.y);
             const head = `${indent}<node identifier="${esc(nodeId(n.element))}" elementRef="${esc(xid(n.element))}" xsi:type="Element" x="${x}" y="${y}" w="${Math.round(n.w)}" h="${Math.round(n.h)}"`;
-            if (kids.has(n.element)) {
+            const fill = rgb(n.style?.fill);
+            if (kids.has(n.element) || fill) {
               out.push(head + ">");
+              if (fill) out.push(`${indent}  <style>`, `${indent}    <fillColor ${fill} />`, `${indent}  </style>`);
               write(n.element, x, y, indent + "  ");
               out.push(`${indent}</node>`);
             } else out.push(head + " />");
@@ -187,6 +238,8 @@ export function writeExchange(ws: Workspace, opts: ExchangeOptions): string {
         for (const a of [...v.annotations].sort((x, y) => x.id.localeCompare(y.id))) {
           out.push(`        <node identifier="${esc(xid(a.id))}" xsi:type="${a.kind === "group" ? "Container" : "Label"}" x="${Math.round(a.x)}" y="${Math.round(a.y)}" w="${Math.round(a.w)}" h="${Math.round(a.h)}">`);
           if (a.text) out.push(`          <label xml:lang="en">${esc(a.text)}</label>`);
+          const fill = rgb(a.style?.fill);
+          if (fill) out.push("          <style>", `            <fillColor ${fill} />`, "          </style>");
           out.push("        </node>");
         }
         write(undefined, 0, 0, "        ");

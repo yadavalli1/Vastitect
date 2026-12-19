@@ -4,6 +4,19 @@ import type { Problem, Registry } from "./registry";
 import { ruleProblems } from "./rules";
 
 /**
+ * Why a multiplicity such as "1", "0..1", "1..*" or "*" cannot describe a count, or undefined when it can.
+ * Checked in every mode: it is about the range itself, not whether the relationship is allowed.
+ */
+export function multiplicityProblem(m: string): string | undefined {
+  const s = m.trim();
+  if (!s || s === "*") return undefined;
+  const range = /^(\d+)(?:\s*\.\.\s*(\d+|\*))?$/.exec(s);
+  if (!range) return `"${s}" is not a multiplicity: use a number, "*", or a range such as 0..1 or 1..*`;
+  if (range[2] !== undefined && range[2] !== "*" && Number(range[1]) > Number(range[2])) return `"${s}" has a lower bound greater than its upper bound`;
+  return undefined;
+}
+
+/**
  * Notation-agnostic validation. Pack-specific rules arrive as data (validity, viewpoints)
  * or as registered validators; nothing here names a notation.
  */
@@ -31,6 +44,19 @@ export function validate(ws: Workspace, reg: Registry): Problem[] {
       continue;
     }
     connected.add(r.source).add(r.target);
+    for (const end of ["source", "target"] as const) {
+      const m = r.multiplicity?.[end];
+      const why = m ? multiplicityProblem(m) : undefined;
+      if (why)
+        problems.push({
+          code: "invalid-multiplicity",
+          severity: "warning",
+          message: `${end === "source" ? "Source" : "Target"} multiplicity of the relationship from "${s.name}" to "${t.name}": ${why}`,
+          target: { kind: "relationship", id: r.id },
+          view: viewsOfRel.get(r.id)?.[0],
+          fixes: [{ label: "Clear multiplicity", commands: [{ type: "updateRelationship", id: r.id, patch: { multiplicity: { ...r.multiplicity, [end]: undefined } } }] }],
+        });
+    }
     const notation = r.type.slice(0, r.type.indexOf(":"));
     const pack = reg.packs.get(notation);
     if (!pack) continue;

@@ -258,6 +258,9 @@ function views(d: Draft, source: string) {
   const els = [...d.elements.values()];
   const has = (re: RegExp) => els.some((e) => re.test(e.type));
   if (has(/ApplicationComponent|ApplicationInterface|DataObject/)) d.view("archimate", "archimate:application", `${source} – applications (imported)`, (e) => /Application|DataObject|Grouping/.test(e.type));
-  if (has(/Capability/)) d.view("archimate", "archimate:capability-map", `${source} – capabilities (imported)`, (e) => /Capability|ApplicationComponent/.test(e.type));
-  if (has(/Node|Device|SystemSoftware|Artifact/)) d.view("archimate", "archimate:technology", `${source} – technology (imported)`, (e) => /Node|Device|SystemSoftware|Artifact|ApplicationComponent/.test(e.type));
+  // Each view holds only what its viewpoint allows, so an import never starts with viewpoint warnings.
+  // Which applications realise a capability stays in the model (and the applications view).
+  if (has(/Capability/)) d.view("archimate", "archimate:capability-map", `${source} – capabilities (imported)`, (e) => e.type === "archimate:Capability");
+  // Applications appear beside the technology they run on, which the Implementation and Deployment viewpoint allows.
+  if (has(/Node|Device|SystemSoftware|Artifact/)) d.view("archimate", "archimate:implementation-deployment", `${source} – technology (imported)`, (e) => /Node|Device|SystemSoftware|Artifact|ApplicationComponent/.test(e.type));
 }

@@ -4,6 +4,7 @@ import {
   ModelStore,
   Persister,
   Registry,
+  describeFieldChange,
   diffPatch,
   emptyWorkspace,
   fromFiles,
@@ -12,6 +13,7 @@ import {
   makeElement,
   makeRelationship,
   makeView,
+  multiplicityProblem,
   presentationType,
   reconcilePatch,
   toFiles,
@@ -105,6 +107,15 @@ describe("serialisation", () => {
     expect(b.files).toEqual(a.files);
     expect(Object.keys(a.files).some((p) => p.startsWith("model/elements/x/system/"))).toBe(true);
     expect(a.files["adrs/0001-use-yaml.md"]).toContain("Because diffs.");
+  });
+
+  it("an unnamed element is written with an empty name and reads back", () => {
+    const store = new ModelStore(emptyWorkspace("Shop", ["generic"]));
+    const el = makeElement("x:System", "");
+    store.dispatch({ type: "addElement", element: el });
+    const loaded = fromFiles(toFiles(store.state).files);
+    expect(loaded.issues).toEqual([]);
+    expect(loaded.workspace.elements[el.id].name).toBe("");
   });
 
   it("a rename is a one-line diff and does not move the file", () => {
@@ -201,6 +212,17 @@ describe("queries", () => {
     expect(d.added.map((a) => a.kind)).toEqual(["element", "relationship"]);
     expect(d.changed[0].fields.map((f) => f.field)).toEqual(["properties"]);
   });
+
+  it("describes a changed view's nodes in words, not raw JSON", () => {
+    const { store, view } = sample();
+    const cache = makeElement("x:Container", "Orders Cache");
+    const cur = store.state.views[view.id];
+    const next = { ...cur, nodes: [{ ...cur.nodes[0], x: 500 }, cur.nodes[1], { element: cache.id, x: 0, y: 200, w: 120, h: 60 }] };
+    const patch = { elements: [cache], views: [next] };
+    const f = diffPatch(store.state, patch).changed.find((c) => c.kind === "view")!.fields.find((x) => x.field === "nodes")!;
+    expect(describeFieldChange(store.state, patch, f.field, f.before, f.after)).toBe("2 → 3 node(s): added Orders Cache; 1 node(s) moved or resized");
+    expect(describeFieldChange(store.state, patch, "name", "A", "x".repeat(400)).length).toBeLessThan(170);
+  });
 });
 
 describe("validation", () => {
@@ -222,6 +244,23 @@ describe("validation", () => {
     expect(reg.validRelationships("x", "x:System", "x:Container").types).toEqual(["x:Owns"]);
     expect(reg.validRelationships("x", "x:Container", "x:System").types).toEqual([]);
     expect(reg.paletteFor("x", "x:systems").map((t) => t.id)).toEqual(["x:System"]);
+  });
+
+  it("flags a multiplicity range that cannot describe a count, in every validity mode", () => {
+    expect(multiplicityProblem("2..1")).toMatch(/lower bound greater/);
+    expect(multiplicityProblem("many")).toMatch(/not a multiplicity/);
+    for (const ok of ["1", "*", "0..1", "1..*", "2..2", " 0 .. 5 "]) expect(multiplicityProblem(ok), ok).toBeUndefined();
+    const store = new ModelStore(emptyWorkspace("M", ["generic"]));
+    const a = makeElement("y:Thing", "A"), b = makeElement("y:Thing", "B");
+    const r = makeRelationship("y:Link", a.id, b.id, { multiplicity: { source: "2..1", target: "0..1" } });
+    store.dispatch([{ type: "addElement", element: a }, { type: "addElement", element: b }, { type: "addRelationship", relationship: r }]);
+    const permissive = new Registry();
+    permissive.registerPack({ id: "y", name: "Y", elementTypes: [{ id: "y:Thing", name: "Thing", shape: "rect" }], relationshipTypes: [{ id: "y:Link", name: "Link" }], viewpoints: [], validity: { mode: "permissive" } });
+    const found = validate(store.state, permissive).filter((p) => p.code === "invalid-multiplicity");
+    expect(found).toHaveLength(1);
+    expect(found[0].message).toMatch(/Source multiplicity.*2\.\.1/);
+    store.dispatch(found[0].fixes![0].commands);
+    expect(store.state.relationships[r.id].multiplicity).toEqual({ target: "0..1" });
   });
 
   it("flags invalid relationships, duplicates, viewpoint violations and dangling refs with fixes", () => {

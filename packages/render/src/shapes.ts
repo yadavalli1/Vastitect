@@ -209,6 +209,38 @@ export function midPoint(pts: Point[]): Point {
   return pts[0];
 }
 
+/**
+ * A spot for a new w×h box inside `visible` (the part of the diagram on screen) that overlaps none of
+ * `taken`, keeping a gap. Spots nearest the middle of the screen win. When the screen is full, the
+ * middle of the screen is returned, so the box is at least visible.
+ */
+export function findFreeSpot(taken: Rect[], visible: Rect, w: number, h: number, gap = 24, step = 20): Point {
+  const inset = 16;
+  const minX = visible.x + inset, minY = visible.y + inset;
+  const maxX = visible.x + visible.w - inset - w, maxY = visible.y + visible.h - inset - h;
+  const cx = visible.x + visible.w / 2 - w / 2, cy = visible.y + visible.h / 2 - h / 2;
+  const snap = (v: number) => Math.round(v / step) * step;
+  if (maxX < minX || maxY < minY) return { x: snap(cx), y: snap(cy) };
+  const free = (x: number, y: number) => taken.every((r) => x + w + gap <= r.x || r.x + r.w + gap <= x || y + h + gap <= r.y || r.y + r.h + gap <= y);
+  const spots: Point[] = [];
+  for (let y = snap(minY); y <= maxY; y += step) for (let x = snap(minX); x <= maxX; x += step) if (x >= minX && y >= minY) spots.push({ x, y });
+  spots.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy));
+  return spots.find((p) => free(p.x, p.y)) ?? { x: snap(cx), y: snap(cy) };
+}
+
+/**
+ * Where to write a label at one end of an edge (a multiplicity or role): a little way along the
+ * line from the end, and off to one side so it does not sit on the line or the marker.
+ */
+export function endLabelPoint(pts: Point[], end: "source" | "target", along = 18, side = 10): Point {
+  const a = end === "source" ? pts[0] : pts[pts.length - 1];
+  const b = end === "source" ? pts[1] : pts[pts.length - 2];
+  if (!b) return a;
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+  return { x: a.x + ux * along - uy * side, y: a.y + uy * along + ux * side };
+}
+
 export interface MarkerGeom {
   d: string;
   /** stroke: filled with the line colour. bg: filled with the background. none: open. */

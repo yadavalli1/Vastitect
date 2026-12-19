@@ -115,6 +115,11 @@ describe("translate a view", () => {
     // "Customer uses Shop" becomes "Shop serves Customer"
     expect(rels.map((r) => `${store.state.elements[r.source].name} ${r.type} ${store.state.elements[r.target].name}`).sort()).toEqual(["Payments archimate:Serving Shop", "Shop archimate:Serving Customer"]);
     expect(rels.find((r) => r.technology === "HTTPS")).toBeTruthy();
+    // a verb written for "Shop … Payments" would read backwards on "Payments → Shop": it is kept as documentation instead
+    const pay = rels.find((r) => store.state.elements[r.source].name === "Payments")!;
+    expect(pay.label).toBeUndefined();
+    expect(pay.properties).toMatchObject({ originalLabel: "charges", documentation: "Shop charges Payments" });
+    expect(patch.report!.join("\n")).toMatch(/original wording is kept as documentation/);
     // translating again reuses the relationships it created
     const again = translateView(store.state, reg, Object.keys(ws.views)[0], "archimate", "archimate:application");
     expect(again.relationships).toEqual([]);

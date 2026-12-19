@@ -575,7 +575,7 @@ export function App() {
                         {extensions.viewRenderer(s.activeView) ?? <Canvas viewId={s.activeView} />}
                       </ErrorBoundary>
                     ) : (
-                      <div className="page"><EmptyState icon={Shapes} title={t("No views yet")}>{t("Create a view from the panel on the left to start drawing.")}</EmptyState></div>
+                      <NoActiveView />
                     )}
                   </div>
                   {s.codeOpen && s.activeView && CodePane && !s.presenting && (
@@ -716,5 +716,18 @@ export function App() {
         )}
       </div>
     </TooltipProvider>
+  );
+}
+
+/** Shown when no view is open: says whether there are views to open or none at all. */
+function NoActiveView() {
+  const first = useModel((ws) => Object.values(ws.views).sort((a, b) => a.name.localeCompare(b.name))[0]);
+  if (!first) return <div className="page"><EmptyState icon={Shapes} title={t("No views yet")}>{t("Create a view from the panel on the left to start drawing.")}</EmptyState></div>;
+  return (
+    <div className="page">
+      <EmptyState icon={Shapes} title={t("No view is open")} action={<button className="btn primary" onClick={() => openViewTab(first.id)}>{t("Open {name}", { name: first.name })}</button>}>
+        {t("Pick a view from the panel on the left.")}
+      </EmptyState>
+    </div>
   );
 }

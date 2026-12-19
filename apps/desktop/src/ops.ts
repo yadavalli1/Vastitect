@@ -16,7 +16,7 @@ import {
   type View,
   type ViewNode,
 } from "@vastitecture/core";
-import { DARK, LIGHT, hiddenNodes, viewToSvg } from "@vastitecture/render";
+import { DARK, LIGHT, findFreeSpot, hiddenNodes, viewToSvg } from "@vastitecture/render";
 import { createElkEngines } from "@vastitecture/layout";
 import ELK from "elkjs/lib/elk-api.js";
 import ElkWorker from "elkjs/lib/elk-worker.min.js?worker";
@@ -48,6 +48,30 @@ function edgesFor(view: View, element: Id, alsoPresent: Id[] = []): Command[] {
     // Only the view's own notation is shown automatically; other relationships can be switched on per element.
     .filter((r) => r.type.startsWith(view.notation + ":"))
     .map((r) => ({ type: "putEdge" as const, view: view.id, edge: { relationship: r.id } }));
+}
+
+/**
+ * Where a node added by clicking (not dropping) goes: a free spot in the part of the view on screen,
+ * so the new node is visible and covers nothing already drawn.
+ */
+export function visibleFreeSpot(viewId: Id, w: number, h: number): { x: number; y: number } {
+  const view = model.state.views[viewId];
+  const vp = app.getState().viewports[viewId] ?? { x: 0, y: 0, zoom: 1 };
+  const box = typeof document !== "undefined" ? document.querySelector<HTMLElement>('[data-testid="canvas"]') : null;
+  const zoom = vp.zoom || 1;
+  const visible = { x: -vp.x / zoom, y: -vp.y / zoom, w: (box?.clientWidth || 900) / zoom, h: (box?.clientHeight || 600) / zoom };
+  const byEl = new Map(view?.nodes.map((n) => [n.element, n]));
+  const origin = (n: { parent?: Id } | undefined, depth = 0): { x: number; y: number } => {
+    const p = n?.parent ? byEl.get(n.parent) : undefined;
+    if (!p || depth > 50) return { x: 0, y: 0 };
+    const o = origin(p, depth + 1);
+    return { x: o.x + p.x, y: o.y + p.y };
+  };
+  const taken = [
+    ...(view?.nodes ?? []).map((n) => ({ ...n, ...((o) => ({ x: o.x + n.x, y: o.y + n.y }))(origin(n)) })),
+    ...(view?.annotations ?? []).filter((a) => a.kind !== "group"),
+  ].map(({ x, y, w, h }) => ({ x, y, w, h }));
+  return findFreeSpot(taken, visible, w, h);
 }
 
 export function createElementInView(viewId: Id, type: TypeId, pos: { x: number; y: number }, name?: string, parentNode?: Id): Id {

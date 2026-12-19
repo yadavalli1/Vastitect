@@ -48,10 +48,13 @@ const isEmpty = (v: unknown) =>
 const sortKeys = (o: Record<string, unknown> | undefined): Record<string, unknown> | undefined =>
   o ? Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : o;
 
+/** Keys the schemas require: written even when empty so the file reads back (an unnamed element has name ""). */
+const REQUIRED = new Set(["name", "title"]);
+
 /** Build an object with keys in canonical order, dropping empty values. */
 function ordered(obj: Record<string, unknown>, keys: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const k of keys) if (!isEmpty(obj[k])) out[k] = obj[k];
+  for (const k of keys) if (!isEmpty(obj[k]) || (REQUIRED.has(k) && typeof obj[k] === "string")) out[k] = obj[k];
   return out;
 }
 

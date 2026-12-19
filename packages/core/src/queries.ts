@@ -198,6 +198,44 @@ export function diffPatch(ws: Workspace, patch: ModelPatch): PatchDiff {
 }
 
 /**
+ * One changed field of a review diff, in words a person can check: a view's nodes, edges and
+ * annotations are summarised by what was added, removed or moved instead of shown as raw JSON.
+ */
+export function describeFieldChange(ws: Workspace, patch: ModelPatch, field: string, before: unknown, after: unknown): string {
+  const incoming = Object.fromEntries((patch.elements ?? []).map((e) => [e.id, e]));
+  const incomingRels = Object.fromEntries((patch.relationships ?? []).map((r) => [r.id, r]));
+  const elName = (id: Id) => (ws.elements[id] ?? incoming[id])?.name || id;
+  const relName = (id: Id) => {
+    const r = ws.relationships[id] ?? incomingRels[id];
+    return r ? relLabel(ws, r, incoming) : id;
+  };
+  const list = (xs: string[]) => (xs.length > 4 ? `${xs.slice(0, 4).join(", ")} and ${xs.length - 4} more` : xs.join(", "));
+  const keyed = (key: string, name: (id: Id) => string, noun: string) => {
+    const a = new Map(((before as Record<string, unknown>[] | undefined) ?? []).map((x) => [String(x[key]), x]));
+    const b = new Map(((after as Record<string, unknown>[] | undefined) ?? []).map((x) => [String(x[key]), x]));
+    const added = [...b.keys()].filter((k) => !a.has(k)).map(name);
+    const removed = [...a.keys()].filter((k) => !b.has(k)).map(name);
+    const changed = [...b.keys()].filter((k) => a.has(k) && JSON.stringify(a.get(k)) !== JSON.stringify(b.get(k)));
+    const moved = noun === "node" ? changed.filter((k) => { const x = a.get(k)!, y = b.get(k)!; return x.x !== y.x || x.y !== y.y || x.w !== y.w || x.h !== y.h; }).length : 0;
+    const parts = [
+      added.length ? `added ${list(added)}` : "",
+      removed.length ? `removed ${list(removed)}` : "",
+      moved ? `${moved} ${noun}(s) moved or resized` : "",
+      changed.length - moved ? `${changed.length - moved} ${noun}(s) restyled` : "",
+    ].filter(Boolean);
+    return `${a.size} → ${b.size} ${noun}(s)${parts.length ? `: ${parts.join("; ")}` : ""}`;
+  };
+  if (field === "nodes") return keyed("element", elName, "node");
+  if (field === "edges") return keyed("relationship", relName, "edge");
+  if (field === "annotations") return keyed("id", (id) => id, "annotation");
+  const show = (v: unknown) => {
+    const s = v === undefined ? "∅" : typeof v === "string" ? v : JSON.stringify(v);
+    return s.length > 160 ? s.slice(0, 157) + "…" : s;
+  };
+  return `${show(before)} → ${show(after)}`;
+}
+
+/**
  * Re-key a freshly discovered patch onto existing model ids so re-running a connector updates
  * instead of duplicating. Elements match on `properties.externalId`, else on type + name;
  * relationships on type + source + target. User-edited fields the patch leaves empty are kept.

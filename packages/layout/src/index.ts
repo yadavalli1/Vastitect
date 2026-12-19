@@ -31,6 +31,46 @@ const ALGORITHMS: Record<string, { label: string; options: Record<string, string
 };
 
 const PADDING = "[top=46,left=24,bottom=24,right=24]";
+const HUB = "\u0000hub:";
+
+/**
+ * ELK's radial algorithm lays out one tree, grown along edge direction from a root with no incoming
+ * edge. Anything it cannot reach (another component, an element with no edges, a node only pointed
+ * at) is left stacked in the middle. So give it a tree it can lay out: an invisible hub at the centre,
+ * linked to one node of each connected component, and a breadth-first spanning tree of each component
+ * with edges pointing away from the hub. The hub is dropped from the result.
+ */
+function radialTree(owner: ElkNode) {
+  const kids = owner.children!;
+  const adj = new Map<string, string[]>(kids.map((k) => [k.id, []]));
+  for (const e of owner.edges ?? []) {
+    const [a, b] = [e.sources[0], e.targets[0]];
+    if (!adj.has(a) || !adj.has(b)) continue;
+    adj.get(a)!.push(b);
+    adj.get(b)!.push(a);
+  }
+  const hub = HUB + owner.id;
+  const tree: NonNullable<ElkNode["edges"]> = [];
+  const seen = new Set<string>();
+  // Start each component from its best-connected node, so hubs of the model sit nearest the centre.
+  const order = [...kids].sort((a, b) => adj.get(b.id)!.length - adj.get(a.id)!.length);
+  for (const start of order) {
+    if (seen.has(start.id)) continue;
+    seen.add(start.id);
+    tree.push({ id: `${hub}>${start.id}`, sources: [hub], targets: [start.id] });
+    for (let queue = [start.id]; queue.length; ) {
+      const cur = queue.shift()!;
+      for (const next of adj.get(cur)!) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        tree.push({ id: `${cur}>${next}`, sources: [cur], targets: [next] });
+        queue.push(next);
+      }
+    }
+  }
+  owner.children = [{ id: hub, width: 1, height: 1 }, ...kids];
+  owner.edges = tree;
+}
 
 async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise<LayoutResult> {
   const alg = ALGORITHMS[algorithm];
@@ -69,9 +109,11 @@ async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise
       (owner.edges ??= []).push({ id: e.id, sources: [e.source], targets: [e.target] });
     }
   }
+  if (algorithm === "radial") for (const owner of [root, ...nodes.values()]) if (owner.children?.length) radialTree(owner);
   const out: LayoutResult = {};
   const collect = (n: ElkNode) => {
     for (const c of n.children ?? []) {
+      if (c.id.startsWith(HUB)) continue;
       out[c.id] = { x: Math.round(c.x ?? 0), y: Math.round(c.y ?? 0), w: Math.round(c.width ?? 0), h: Math.round(c.height ?? 0) };
       collect(c);
     }

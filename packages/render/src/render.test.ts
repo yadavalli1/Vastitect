@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, makeElement, makeRelationship, makeView } from "@vastitecture/core";
 import { markdownToHtml } from "./markdown";
-import { contrastInk, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
+import { contrastInk, findFreeSpot, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
 import { viewToSvg } from "./svg";
 
 describe("markdown", () => {
@@ -32,6 +32,23 @@ describe("svg export", () => {
     expect(svg).toContain('aria-label="Box: A &amp; B"');
     expect(svg).toContain("calls &lt;api&gt;");
     expect(svg.match(/<path d="M/g)!.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("writes relationship multiplicities at the ends they belong to", () => {
+    const reg = new Registry();
+    reg.registerPack({ id: "x", name: "X", elementTypes: [{ id: "x:Box", name: "Box", shape: "rect" }], relationshipTypes: [{ id: "x:Uses", name: "Uses" }], viewpoints: [] });
+    const ws = emptyWorkspace();
+    const a = makeElement("x:Box", "A"), b = makeElement("x:Box", "B");
+    const r = makeRelationship("x:Uses", a.id, b.id, { multiplicity: { source: "1..*", target: "0..1" } });
+    Object.assign(ws.elements, { [a.id]: a, [b.id]: b });
+    ws.relationships[r.id] = r;
+    const v = makeView("x", "V", { nodes: [{ element: a.id, x: 0, y: 0, w: 100, h: 50 }, { element: b.id, x: 300, y: 0, w: 100, h: 50 }], edges: [{ relationship: r.id }] });
+    const svg = viewToSvg(ws, v, reg);
+    const at = (s: string) => Number(new RegExp(`<text x="([\\d.-]+)"[^>]*>${s.replace(/[.*]/g, "\\$&")}</text>`).exec(svg)?.[1]);
+    expect(at("1..*")).toBeGreaterThan(100);
+    expect(at("1..*")).toBeLessThan(150);
+    expect(at("0..1")).toBeLessThan(300);
+    expect(at("0..1")).toBeGreaterThan(250);
   });
 
   it("never lets a style fill break out of its attribute", () => {
@@ -100,4 +117,21 @@ describe("svg export", () => {
   });
 });
 
-
+describe("placing a new box", () => {
+  const visible = { x: 400, y: 100, w: 800, h: 500 };
+  const overlaps = (p: { x: number; y: number }, r: { x: number; y: number; w: number; h: number }, w: number, h: number) => p.x < r.x + r.w && r.x < p.x + w && p.y < r.y + r.h && r.y < p.y + h;
+  it("picks a visible spot that covers nothing, near the middle of the screen", () => {
+    const centre = { x: 710, y: 310, w: 180, h: 80 };
+    const p = findFreeSpot([centre], visible, 150, 65);
+    expect(overlaps(p, centre, 150, 65)).toBe(false);
+    expect(p.x).toBeGreaterThanOrEqual(visible.x);
+    expect(p.y).toBeGreaterThanOrEqual(visible.y);
+    expect(p.x + 150).toBeLessThanOrEqual(visible.x + visible.w);
+    expect(p.y + 65).toBeLessThanOrEqual(visible.y + visible.h);
+  });
+  it("still lands on screen when the screen is full", () => {
+    const p = findFreeSpot([visible], visible, 150, 65);
+    expect(p.x).toBeGreaterThan(visible.x);
+    expect(p.x + 150).toBeLessThan(visible.x + visible.w);
+  });
+});
