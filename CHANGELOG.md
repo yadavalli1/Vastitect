@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 ### Fixes
 - Multiplicities sit beside the line, clear of the nodes and end markers, so they stay readable on
