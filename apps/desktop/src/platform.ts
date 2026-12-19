@@ -200,21 +200,60 @@ export async function pickWorkspaceFolder(): Promise<FileMap | undefined> {
   return Object.fromEntries(files.filter((f) => f.text !== undefined).map((f) => [f.path.slice(f.path.indexOf("/") + 1), f.text!]));
 }
 
-export function pickFiles(accept = "", multiple = true): Promise<ImportInput[]> {
-  return new Promise((resolve) => {
+/** Split the native picker's answer: per file, name length, name, content length, content (lengths u32 little-endian). */
+export function decodePickedFiles(buf: Uint8Array): ImportInput[] {
+  const out: ImportInput[] = [];
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const dec = new TextDecoder();
+  for (let at = 0; at + 4 <= buf.length; ) {
+    const nameLen = dv.getUint32(at, true);
+    const name = dec.decode(buf.subarray(at + 4, at + 4 + nameLen));
+    at += 4 + nameLen;
+    const len = dv.getUint32(at, true);
+    const bytes = buf.slice(at + 4, at + 4 + len);
+    at += 4 + len;
+    out.push({ name, bytes, text: dec.decode(bytes) });
+  }
+  return out;
+}
+
+/**
+ * Ask the user for files to read. The desktop app uses the native open dialog: in its webview an
+ * <input type="file"> could close on Open without ever reporting the selection (#41).
+ */
+export async function pickFiles(accept = "", multiple = true): Promise<ImportInput[]> {
+  if (isTauri) {
+    const extensions = accept.split(",").map((s) => s.trim().replace(/^\./, "")).filter(Boolean);
+    const raw = await invoke<ArrayBuffer | number[]>("pick_files", { extensions, multiple });
+    return decodePickedFiles(raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw));
+  }
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = accept;
     input.multiple = multiple;
+    // Kept in the document while the picker is open: a detached input can be collected before it reports the choice.
+    input.hidden = true;
+    document.body.appendChild(input);
+    const done = () => input.remove();
     input.onchange = async () => {
-      const out: ImportInput[] = [];
-      for (const f of Array.from(input.files ?? [])) {
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        out.push({ name: f.name, bytes, text: new TextDecoder().decode(bytes) });
+      try {
+        const out: ImportInput[] = [];
+        for (const f of Array.from(input.files ?? [])) {
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          out.push({ name: f.name, bytes, text: new TextDecoder().decode(bytes) });
+        }
+        resolve(out);
+      } catch (e) {
+        reject(e);
+      } finally {
+        done();
       }
-      resolve(out);
     };
-    input.oncancel = () => resolve([]);
+    input.oncancel = () => {
+      done();
+      resolve([]);
+    };
     input.click();
   });
 }

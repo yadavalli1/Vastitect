@@ -206,8 +206,9 @@ export function ReviewDialog() {
             const cmds: Command[] = [{ type: "applyPatch", patch: review.patch }];
             if (review.settings) cmds.push({ type: "setSettings", patch: review.settings });
             model.dispatch(cmds, { label: review.title, context: { view: app.getState().activeView } });
+            const entry = model.lastUndoEntry;
             close();
-            review.onApplied?.();
+            review.onApplied?.(entry);
             const open = review.openView ?? review.patch.views?.[0]?.id;
             if (open && model.state.views[open]) openViewTab(open);
             for (const v of review.layoutViews ?? []) await runLayout(v, undefined, { silent: true, appendToLastUndo: true });

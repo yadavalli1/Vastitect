@@ -263,6 +263,48 @@ async fn save_binary(app: AppHandle, req: tauri::ipc::Request<'_>) -> Result<boo
     .map_err(|e| e.to_string())?
 }
 
+/// Let the user pick files in the native open dialog and return their names and contents. The
+/// native dialog is used instead of an <input type="file"> because WebKit can drop that input's
+/// change event, so clicking Open sometimes did nothing (#41). The webview never names a path to
+/// read. Framing, per file: name length (u32 LE), UTF-8 name, content length (u32 LE), content.
+#[tauri::command]
+async fn pick_files(app: AppHandle, extensions: Vec<String>, multiple: bool) -> Result<tauri::ipc::Response, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let exts: Vec<&str> = extensions
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.'))
+            .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .collect();
+        let mut dialog = app.dialog().file();
+        if !exts.is_empty() {
+            dialog = dialog.add_filter("Supported files", &exts);
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        let picked = if multiple {
+            dialog.blocking_pick_files().unwrap_or_default()
+        } else {
+            dialog.blocking_pick_file().map(|f| vec![f]).unwrap_or_default()
+        };
+        let mut out = Vec::new();
+        for f in picked {
+            let path = f.into_path().map_err(|e| e.to_string())?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {name}: {e}"))?;
+            let len = u32::try_from(bytes.len()).map_err(|_| format!("{name} is too large to import"))?;
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&bytes);
+        }
+        Ok(tauri::ipc::Response::new(out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn git_status(root: String) -> shell::GitInfo {
     tauri::async_runtime::spawn_blocking(move || shell::git_status(Path::new(&root)))
@@ -769,6 +811,7 @@ pub fn run() {
             ws_watch,
             ws_unwatch,
             save_binary,
+            pick_files,
             app_quit,
             app_quit_cancelled,
             git_files_at,

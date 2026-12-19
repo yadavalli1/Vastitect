@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- Multiplicities sit beside the line, clear of the nodes and end markers, so they stay readable on
+  diagonal relationships on the canvas and in SVG/PDF (#22).
+- After Undo, the chat no longer says a proposal is applied: it says it was undone and offers the
+  review again (#36).
+- The review names the property that changed (for example an OpenAPI operation summary, old and new)
+  instead of showing a cut-off JSON blob (#37).
+- Import files, Discover and plugin install use the native open dialog in the desktop app, so clicking
+  Open always delivers the file; a failure to read it is shown instead of nothing happening (#41).
+- ArchiMate exchange export keeps owner, tags, lifecycle, links, relationship technology and
+  multiplicities through a round trip, and a Role or other Common Domain element with no domain
+  comes back grey instead of in the Business domain (#42, #43).
+- Duplicate and paste place the copy beside the original, clear of other nodes, instead of on top of it (#44).
+
 ## 0.7.0
 
 ### Fixes

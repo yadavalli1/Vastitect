@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { chatTurn, draftAdr, type ChatTurn } from "@vastitecture/ai";
 import type { ModelPatch } from "@vastitecture/core";
 import { markdownToHtml } from "@vastitecture/render";
@@ -10,8 +10,8 @@ import { EmptyState, IconButton } from "../ui";
 
 interface Entry extends ChatTurn {
   patch?: ModelPatch;
-  /** Set once the proposed change was applied from the review dialog. */
-  applied?: boolean;
+  /** The undo entry of the change, once it was applied from the review dialog. Undo can take it back out. */
+  applied?: object;
   error?: boolean;
 }
 
@@ -44,14 +44,16 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
     end.current?.scrollIntoView?.({ block: "end" });
   }, [log]);
   useEffect(() => () => abortRef.current?.abort(), []);
+  // Re-render on undo/redo so an applied change that was undone stops saying it is applied.
+  useSyncExternalStore(model.subscribe, () => model.version);
 
   // Mark the entry that proposed a patch as applied, wherever the log has moved on to by then.
-  const markApplied = (patch: ModelPatch) => {
-    const mark = (entries: Entry[]) => entries.map((e) => (e.patch === patch ? { ...e, applied: true } : e));
+  const markApplied = (patch: ModelPatch, entry: object | undefined) => {
+    const mark = (entries: Entry[]) => entries.map((e) => (e.patch === patch ? { ...e, applied: entry ?? {} } : e));
     memory = mark(memory); // the panel may have been closed while the review was open
     setLog(mark);
   };
-  const review = (title: string, patch: ModelPatch) => openReview(title, patch, () => markApplied(patch));
+  const review = (title: string, patch: ModelPatch) => openReview(title, patch, (entry) => markApplied(patch, entry));
   const send = async (message: string) => {
     if (!message.trim() || busy) return;
     const next = [...log, { role: "user" as const, content: message }];
@@ -119,8 +121,9 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
             {log.map((e, i) => (
               <div key={i} data-testid={`chat-${e.role}`} style={{ margin: "6px 0", padding: "8px 10px", borderRadius: "var(--radius)", background: e.role === "user" ? "var(--panel-2)" : "var(--panel)", border: "1px solid var(--border)" }}>
                 {e.role === "assistant" ? <div className={e.error ? "sev-error" : "adr-body"} style={{ fontSize: 13 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(e.content) }} /> : <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{e.content}</div>}
-                {e.patch && !e.applied && <button className="btn sm" style={{ marginTop: 6 }} onClick={() => review(t("Assistant: proposed changes"), e.patch!)}>{t("Review changes")}</button>}
-                {e.patch && e.applied && <div className="badge ok" style={{ marginTop: 6 }} data-testid="chat-applied">{t("Applied to the model. Undo reverts it.")}</div>}
+                {e.patch && e.applied && !model.isUndone(e.applied) && <div className="badge ok" style={{ marginTop: 6 }} data-testid="chat-applied">{t("Applied to the model. Undo reverts it.")}</div>}
+                {e.patch && e.applied && model.isUndone(e.applied) && <div className="badge" style={{ marginTop: 6 }} data-testid="chat-undone">{t("Applied, then undone. It is no longer in the model.")}</div>}
+                {e.patch && (!e.applied || model.isUndone(e.applied)) && <button className="btn sm" style={{ marginTop: 6, marginLeft: e.applied ? 6 : 0 }} onClick={() => review(t("Assistant: proposed changes"), e.patch!)}>{t("Review changes")}</button>}
               </div>
             ))}
             {busy && (

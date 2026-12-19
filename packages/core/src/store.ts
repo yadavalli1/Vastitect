@@ -215,6 +215,8 @@ interface HistoryEntry {
   patches: Patch[];
   inverse: Patch[];
   context?: unknown;
+  /** Set while the entry is undone (on the redo stack, or dropped from it by a later edit). */
+  undone?: boolean;
 }
 
 export interface DispatchOptions {
@@ -295,6 +297,11 @@ export class ModelStore {
     return this.redoStack.length > 0;
   }
 
+  /** Whether the change behind a `lastUndoEntry` token has been undone (and not redone since). */
+  isUndone(entry: object): boolean {
+    return (entry as HistoryEntry).undone === true;
+  }
+
   /** Ordered undo (most recent first) and redo (next to redo first) entry labels. */
   get history(): { undo: { label: string }[]; redo: { label: string }[] } {
     return {
@@ -307,6 +314,7 @@ export class ModelStore {
     const e = this.undoStack.pop();
     if (!e) return undefined;
     this.state = applyPatches(this.state, e.inverse);
+    e.undone = true;
     this.redoStack.push(e);
     this.emit(e.inverse, "undo");
     return e.context;
@@ -316,6 +324,7 @@ export class ModelStore {
     const e = this.redoStack.pop();
     if (!e) return undefined;
     this.state = applyPatches(this.state, e.patches);
+    e.undone = false;
     this.undoStack.push(e);
     this.emit(e.patches, "redo");
     return e.context;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, makeElement, makeRelationship, makeView } from "@vastitecture/core";
 import { markdownToHtml } from "./markdown";
-import { contrastInk, findFreeSpot, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
+import { clearOffset, contrastInk, edgePoints, endLabelPoint, findFreeSpot, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
 import { viewToSvg } from "./svg";
 
 describe("markdown", () => {
@@ -49,6 +49,48 @@ describe("svg export", () => {
     expect(at("1..*")).toBeLessThan(150);
     expect(at("0..1")).toBeLessThan(300);
     expect(at("0..1")).toBeGreaterThan(250);
+  });
+
+  it("keeps end labels clear of the nodes and the line on a diagonal edge (#22)", () => {
+    const src = { x: 0, y: 0, w: 120, h: 55 }, tgt = { x: 190, y: 110, w: 120, h: 55 };
+    const pts = edgePoints(src, tgt);
+    const box = { w: 30, h: 17 };
+    const len = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const ux = (pts[1].x - pts[0].x) / len, uy = (pts[1].y - pts[0].y) / len;
+    for (const end of ["source", "target"] as const) {
+      const p = endLabelPoint(pts, end, box, { avoid: [src, tgt] });
+      for (const r of [src, tgt]) {
+        const overlaps = p.x + box.w / 2 > r.x && p.x - box.w / 2 < r.x + r.w && p.y + box.h / 2 > r.y && p.y - box.h / 2 < r.y + r.h;
+        expect(overlaps).toBe(false);
+      }
+      // Distance from the label's centre to the line is more than half its extent across the line.
+      const dist = Math.abs((p.x - pts[0].x) * -uy + (p.y - pts[0].y) * ux);
+      expect(dist).toBeGreaterThan((Math.abs(uy) * box.w + Math.abs(ux) * box.h) / 2 + 5);
+      // And it stays at its own end of the edge.
+      const tAlong = (p.x - pts[0].x) * ux + (p.y - pts[0].y) * uy;
+      if (end === "source") expect(tAlong).toBeLessThan(len / 2);
+      else expect(tAlong).toBeGreaterThan(len / 2);
+    }
+  });
+
+  it("moves a duplicate clear of its original and of its neighbours (#44)", () => {
+    const actor = { x: 100, y: 100, w: 120, h: 55 }, role = { x: 300, y: 100, w: 120, h: 55 };
+    const overlaps = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    const o = clearOffset([actor], [actor, role]);
+    const copy = { ...actor, x: actor.x + o.x, y: actor.y + o.y };
+    expect(overlaps(copy, actor)).toBe(false);
+    expect(overlaps(copy, role)).toBe(false);
+    // Beside the original is taken by the role, so the copy goes below.
+    expect(o).toEqual({ x: 0, y: 85 });
+    // With room to the right, it goes there.
+    expect(clearOffset([actor], [actor])).toEqual({ x: 150, y: 0 });
+    // Nodes inside another container do not count.
+    expect(clearOffset([actor], [actor, { ...role, frame: "group" }])).toEqual({ x: 150, y: 0 });
+    // Pasting into another view keeps the spot when it is free.
+    expect(clearOffset([actor], [role], 30, true)).toEqual({ x: 0, y: 0 });
+    // Boxed in on every side: to the right of everything.
+    const ring = [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => ({ x: 100 + i * 150, y: 100 + j * 85, w: 120, h: 55 })));
+    expect(clearOffset([actor], ring)).toEqual({ x: 370 - 100 + 30, y: 0 });
   });
 
   it("never lets a style fill break out of its attribute", () => {

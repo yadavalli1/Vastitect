@@ -135,8 +135,8 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     for (const end of ["source", "target"] as const) {
       const txt = ends?.[end];
       if (!txt) continue;
-      const p = endLabelPoint(pts, end);
-      body.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" font-size="10" fill="${theme.text}">${esc(txt)}</text>`);
+      const p = endLabelPoint(pts, end, { w: txt.length * 6 + 4, h: 12 }, { avoid: [sr, tr] });
+      body.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" fill="${theme.text}">${esc(txt)}</text>`);
     }
   };
   const inside = (c: string, a: string) => {

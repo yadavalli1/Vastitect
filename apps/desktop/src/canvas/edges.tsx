@@ -156,7 +156,8 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
           (["source", "target"] as const).map((end) => {
             const m = rel?.multiplicity?.[end];
             if (!m) return null;
-            const p = endLabelPoint(pts, end, ends ? 34 : 18);
+            // The canvas label is 11px text with 5px side padding; role end labels sit 16px in.
+            const p = endLabelPoint(pts, end, { w: m.length * 6.5 + 12, h: 17 }, { avoid: [sr, tr], from: ends ? 30 : 0 });
             return (
               <div key={end} className="vedge-label vedge-multiplicity nodrag nopan" data-testid={`multiplicity-${end}`} style={{ transform: `translate(-50%,-50%) translate(${p.x}px,${p.y}px)`, opacity: dim ? 0.15 : 1 }}>
                 {m}
