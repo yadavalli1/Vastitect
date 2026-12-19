@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Fixes
 - ArchiMate exchange import reads the older 2.x format (labels as names, its views and renamed concepts),
