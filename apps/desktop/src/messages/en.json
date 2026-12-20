@@ -177,6 +177,7 @@
   "Copy version": "Copy version",
   "Costs": "Costs",
   "Costs come from the monthlyCost property, set by the Cloud costs connector or by hand, and are added up through containment.": "Costs come from the monthlyCost property, set by the Cloud costs connector or by hand, and are added up through containment.",
+  "Could not add files: {error}": "Could not add files: {error}",
   "Could not check for updates: {error}": "Could not check for updates: {error}",
   "Could not copy": "Could not copy",
   "Could not import {name}: {error}": "Could not import {name}: {error}",

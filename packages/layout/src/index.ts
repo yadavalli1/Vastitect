@@ -27,7 +27,9 @@ const ALGORITHMS: Record<string, { label: string; options: Record<string, string
     },
   },
   force: { label: "Force", hierarchical: false, options: { "elk.algorithm": "force", "elk.spacing.nodeNode": "70", "elk.force.iterations": "200" } },
-  radial: { label: "Radial", hierarchical: false, options: { "elk.algorithm": "radial", "elk.spacing.nodeNode": "50" } },
+  // Without compaction ELK sizes every ring for the largest node, so one big container spreads the
+  // whole view out until it is unreadable at fit (#48).
+  radial: { label: "Radial", hierarchical: false, options: { "elk.algorithm": "radial", "elk.spacing.nodeNode": "50", "elk.radial.compactor": "WEDGE_COMPACTION" } },
 };
 
 const PADDING = "[top=46,left=24,bottom=24,right=24]";
@@ -109,7 +111,14 @@ async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise
       (owner.edges ??= []).push({ id: e.id, sources: [e.source], targets: [e.target] });
     }
   }
-  if (algorithm === "radial") for (const owner of [root, ...nodes.values()]) if (owner.children?.length) radialTree(owner);
+  if (algorithm === "radial")
+    for (const owner of [root, ...nodes.values()]) {
+      if (!owner.children?.length) continue;
+      // A container whose children have no edges among them has no tree to grow: pack them instead
+      // of spreading each one round an empty centre.
+      if (owner !== root && !owner.edges?.length) owner.layoutOptions = { ...owner.layoutOptions, "elk.algorithm": "box", "elk.spacing.nodeNode": "30" };
+      else radialTree(owner);
+    }
   const out: LayoutResult = {};
   const collect = (n: ElkNode) => {
     for (const c of n.children ?? []) {

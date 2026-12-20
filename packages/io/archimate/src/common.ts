@@ -1,11 +1,14 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import type { Element, ModelPatch } from "@vastitecture/plugin-sdk";
 import { migrateElementType, relationshipTypeIds } from "@vastitecture/notation-archimate";
 
  
 export type X = Record<string, any>;
 
+/** Parse XML, refusing text that is not well formed rather than guessing at its structure. */
 export function parseXml(text: string, arrays: string[]): X {
+  const valid = XMLValidator.validate(text);
+  if (valid !== true) throw new Error(`Not well-formed XML (line ${valid.err.line}, column ${valid.err.col}): ${valid.err.msg}`);
   return new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: "@",

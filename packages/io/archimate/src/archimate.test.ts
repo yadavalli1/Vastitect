@@ -210,6 +210,12 @@ describe("exchange format details", () => {
   </views>
 </model>`;
 
+  it("refuses XML that is not well formed instead of previewing a guess (#47)", () => {
+    const bad = `<model xmlns="http://www.opengroup.org/xsd/archimate/3.0/"><elements><element identifier="a"></elements></model>`;
+    expect(() => parseExchange(bad)).toThrow(/Not well-formed XML.*closing tag/);
+    expect(() => parseArchi(`<archimate:model xmlns:archimate="http://www.archimatetool.com/archimate"><folder></archimate:model>`)).toThrow(/Not well-formed XML/);
+  });
+
   it("reads the older 2.x exchange format: labels as names, renamed types, views and properties", () => {
     const patch = parseExchange(legacy);
     expect(patch.elements!.map((e) => e.name)).toEqual(["mail", "Hosting", "CRM"]);

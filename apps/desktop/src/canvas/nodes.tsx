@@ -21,7 +21,12 @@ function RenameInput({ id, name }: { id: Id; name: string }) {
     ref.current?.focus();
     ref.current?.select();
   }, []);
+  // Ending the edit moves focus to the canvas, which blurs this input before it unmounts:
+  // the first ending wins, so Escape's blur cannot turn into a commit.
+  const ended = useRef(false);
   const done = (commit: boolean) => {
+    if (ended.current) return;
+    ended.current = true;
     if (commit) renameElement(id, value);
     if (app.getState().renaming === id) set({ renaming: undefined });
     focusCanvas();
@@ -31,7 +36,8 @@ function RenameInput({ id, name }: { id: Id; name: string }) {
       ref={ref}
       className="input nodrag nopan"
       aria-label={t("Element name")}
-      style={{ pointerEvents: "all", textAlign: "center", fontWeight: 600 }}
+      // The label around it is coloured for the node's fill; the field has its own theme background.
+      style={{ pointerEvents: "all", textAlign: "center", fontWeight: 600, color: "var(--text)" }}
       value={value}
       onChange={(e) => setValue(e.target.value)}
       // The canvas may remount a freshly created node once it is measured; that must not end the rename.
@@ -39,7 +45,10 @@ function RenameInput({ id, name }: { id: Id; name: string }) {
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Enter") done(true);
-        if (e.key === "Escape") done(false);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          done(false);
+        }
       }}
     />
   );

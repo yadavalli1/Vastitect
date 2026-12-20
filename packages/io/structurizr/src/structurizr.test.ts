@@ -152,6 +152,44 @@ describe("Structurizr workspace JSON", () => {
   });
 });
 
+describe("Structurizr workspace JSON keeps references whole", () => {
+  it("leaves out relationships and placements whose ends have no place in the C4 model", () => {
+    const ws: Workspace = { ...emptyWorkspace("X", ["c4", "archimate"]), mappings: DEFAULT_MAPPINGS };
+    const person = makeElement("c4:Person", "User");
+    const sys = makeElement("c4:SoftwareSystem", "QA System");
+    const data = makeElement("archimate:DataObject", "Order"); // maps to a container, but has no system around it
+    for (const e of [person, sys, data]) ws.elements[e.id] = e;
+    ws.relationships.r1 = { id: "r1", type: "c4:Uses", source: person.id, target: sys.id, label: "Uses", properties: {}, tags: [] } as never;
+    ws.relationships.r2 = { id: "r2", type: "archimate:Access", source: sys.id, target: data.id, properties: {}, tags: [] } as never;
+    ws.views.v = { id: "v", name: "V", notation: "c4", viewpoint: "c4:landscape", nodes: [person, sys, data].map((e) => ({ element: e.id, x: 0, y: 0, w: 1, h: 1 })), edges: [{ relationship: "r1" }, { relationship: "r2" }], annotations: [], properties: {} } as never;
+    const json = JSON.parse(writeWorkspaceJson(ws, { typeOf: c4TypeOf(ws) }));
+    const ids = new Set<string>();
+    const walk = (o: unknown): void => {
+      if (Array.isArray(o)) o.forEach(walk);
+      else if (o && typeof o === "object") {
+        const j = o as Record<string, unknown>;
+        if (typeof j.id === "string" && typeof j.name === "string") ids.add(j.id);
+        Object.values(j).forEach(walk);
+      }
+    };
+    walk(json.model);
+    const rels: { sourceId: string; destinationId: string }[] = [];
+    const collect = (o: unknown): void => {
+      if (Array.isArray(o)) o.forEach(collect);
+      else if (o && typeof o === "object") {
+        const j = o as Record<string, unknown>;
+        if (typeof j.destinationId === "string") rels.push(j as never);
+        Object.values(j).forEach(collect);
+      }
+    };
+    collect(json.model);
+    expect(rels).toHaveLength(1);
+    for (const r of rels) expect(ids.has(r.sourceId) && ids.has(r.destinationId)).toBe(true);
+    for (const e of json.views.systemLandscapeViews[0].elements) expect(ids.has(e.id)).toBe(true);
+    expect(parseWorkspaceJson(JSON.stringify(json)).report!.join("\n")).not.toMatch(/unknown end/);
+  });
+});
+
 describe("DSL export keeps model text inert", () => {
   it("no name or view property can start a new DSL statement", () => {
     const ws = { ...emptyWorkspace("W"), mappings: DEFAULT_MAPPINGS };
