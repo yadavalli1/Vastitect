@@ -3,7 +3,7 @@ import "monaco-editor/esm/vs/editor/edcore.main";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import "monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
-import { codeToCommands, syncViewFromPatch, viewToCode, type Command, type Id } from "@vastitecture/core";
+import { alignRoundTrip, codeToCommands, syncViewFromPatch, viewToCode, type Command, type Id } from "@vastitecture/core";
 import { app, dispatch, model, registry, set, toast, useApp, useModel, useRegistryVersion } from "../state";
 import { sizeOf } from "../ops";
 import { t } from "../i18n";
@@ -74,7 +74,15 @@ function formatsFor(notation: string): Format[] {
       label: e.label.replace(/\s*\(.*\)$/, ""),
       language: e.language ?? "plaintext",
       toText: async (v) => String(await e.export(model.state, { view: v })),
-      toCommands: async (v, text) => syncViewFromPatch(model.state, v, await imp.import({ name: "editor." + e.extension, text }, model.state), sizeOf),
+      toCommands: async (v, text) => {
+        // Read the model's own text too, so the edit is compared with what it replaced: a renamed
+        // declaration stays the same element, and what the language cannot express is left alone.
+        const ws = model.state;
+        const name = "editor." + e.extension;
+        const [edited, baseline] = await Promise.all([imp.import({ name, text }, ws), Promise.resolve(e.export(ws, { view: v })).then((base) => imp.import({ name, text: String(base) }, ws))]);
+        const { patch, hints, representable } = alignRoundTrip(ws, v, baseline, edited);
+        return syncViewFromPatch(ws, v, patch, sizeOf, { hints, representable });
+      },
     });
   }
   return out;

@@ -110,3 +110,33 @@ describe("Context Mapper CML", () => {
     expect(out).toContain("contains OnlineShop");
   });
 });
+
+describe("editing the CML of one view (#70)", () => {
+  it("renames the map without rebuilding contexts or dropping what CML cannot express", async () => {
+    const { alignRoundTrip, syncViewFromPatch, makeRelationship, makeView } = await import("@vastitecture/core");
+    const store = new ModelStore(emptyWorkspace("QA", ["ddd"]));
+    const a = makeElement("ddd:BoundedContext", "Bounded Context");
+    const b = makeElement("ddd:BoundedContext", "Bounded Context 2");
+    const ext = makeElement("ddd:ExternalSystem", "External System");
+    const dom = makeElement("ddd:Domain", "Domain");
+    const sub = makeElement("ddd:Subdomain", "Subdomain", { parent: dom.id });
+    const team = makeElement("ddd:Team", "Team");
+    const mud = makeRelationship("ddd:BigBallOfMud", a.id, b.id);
+    const els = [a, b, ext, dom, sub, team];
+    const view = makeView("ddd", "QAContextPatterns", { viewpoint: "ddd:context-map", nodes: els.map((e, i) => ({ element: e.id, x: i * 200, y: 0, w: 150, h: 80 })), edges: [{ relationship: mud.id }] });
+    store.dispatch([...els.map((element) => ({ type: "addElement" as const, element })), { type: "addRelationship", relationship: mud }, { type: "addView", view }]);
+    const ws = store.state;
+    const text = writeCml(ws, { view: view.id, typeOf: dddTypeOf(ws) });
+    expect(text).toContain("ContextMap QAContextPatterns");
+    const edited = parseCml(text.replace("ContextMap QAContextPatterns", "ContextMap QAContextTest"));
+    const { patch, hints, representable } = alignRoundTrip(ws, view.id, parseCml(text), edited);
+    store.dispatch(syncViewFromPatch(ws, view.id, patch, undefined, { hints, representable }));
+    const after = store.state;
+    expect(Object.keys(after.elements)).toHaveLength(6);
+    expect(Object.keys(after.relationships)).toHaveLength(1);
+    expect(after.views[view.id].name).toBe("QAContextTest");
+    expect(after.views[view.id].nodes.map((n) => n.element).sort()).toEqual(els.map((e) => e.id).sort());
+    expect(after.views[view.id].edges).toHaveLength(1);
+    expect(after.elements[a.id].name).toBe("Bounded Context");
+  });
+});

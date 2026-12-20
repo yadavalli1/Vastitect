@@ -132,6 +132,11 @@ function nestedIn(view: View, child: Id, ancestor: Id): boolean {
   return false;
 }
 
+/** What a screen reader says for a connection: its type, its ends by name, and its label (#75). */
+function edgeLabel(type: string, source = "?", target = "?", label?: string) {
+  return label ? t("{type} from {source} to {target}: {label}", { type, source, target, label }) : t("{type} from {source} to {target}", { type, source, target });
+}
+
 function buildEdges(view: View, selected: Set<Id>): Edge[] {
   const ws = model.state;
   const hidden = hiddenNodes(view);
@@ -148,6 +153,7 @@ function buildEdges(view: View, selected: Set<Id>): Edge[] {
       source: r.source,
       target: r.target,
       selected: selected.has(r.id),
+      ariaLabel: edgeLabel(registry.relationshipType(r.type)?.name ?? r.type, ws.elements[r.source]?.name, ws.elements[r.target]?.name, r.label),
       data: { viewId: view.id, relationship: r.id, order: e.order, waypoints: e.waypoints },
       zIndex: 1000,
     });
@@ -160,6 +166,7 @@ function buildEdges(view: View, selected: Set<Id>): Edge[] {
         source: i.source,
         target: i.target,
         selectable: false,
+        ariaLabel: edgeLabel(t("Implied relationship"), ws.elements[i.source]?.name, ws.elements[i.target]?.name),
         data: { viewId: view.id, implied: true, via: i.via.length },
         zIndex: 1000,
       });
@@ -201,6 +208,31 @@ function Inner({ viewId }: { viewId: Id }) {
     });
     setEdges(buildEdges(view, sel));
   }, [view, elements, relationships, mappings, regVersion]);
+
+  // Keep a single selected or renamed element in sight: an element made from the keyboard (Tab,
+  // duplicate, palette Enter) can land outside the visible canvas, where typing would rename it unseen.
+  const renaming = useApp((s) => s.renaming);
+  useEffect(() => {
+    const id = renaming ?? (selection.elements.length === 1 && !selection.relationships.length ? selection.elements[0] : undefined);
+    if (!id) return;
+    const timer = setTimeout(() => {
+      const v = model.state.views[viewId];
+      const r = v && absoluteRects(v).get(id);
+      const box = wrap.current?.getBoundingClientRect();
+      if (!r || !box || !box.width) return;
+      const a = rf.flowToScreenPosition({ x: r.x, y: r.y });
+      const b = rf.flowToScreenPosition({ x: r.x + r.w, y: r.y + r.h });
+      // Renaming needs the whole node in view; a plain selection only pans when most of it is hidden,
+      // so clicking or dragging a node near the edge never moves the canvas under the pointer.
+      const margin = renaming ? 16 : 0;
+      const visW = Math.max(0, Math.min(b.x, box.right - margin) - Math.max(a.x, box.left + margin));
+      const visH = Math.max(0, Math.min(b.y, box.bottom - margin) - Math.max(a.y, box.top + margin));
+      const shown = (visW * visH) / Math.max(1, (b.x - a.x) * (b.y - a.y));
+      if (shown >= (renaming ? 0.999 : 0.5)) return;
+      void rf.setCenter(r.x + r.w / 2, r.y + r.h / 2, { zoom: rf.getZoom(), duration: 150 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [selection, renaming, viewId, rf]);
 
   useEffect(() => {
     const sel = new Set([...selection.elements, ...selection.relationships]);
@@ -247,6 +279,29 @@ function Inner({ viewId }: { viewId: Id }) {
     };
   }, [viewId, rf]);
 
+  // Selection changes are overlaid on React Flow's last rendered selection and flushed once per tick.
+  // Reading rf.getNodes() alone would miss them: a marquee selects during pointer moves, and React
+  // has not re-rendered (so the store still holds the old flags) when the microtask runs.
+  const pendingSel = useRef(new Map<string, boolean>());
+  const queueSelection = useCallback(
+    (changes: (NodeChange | EdgeChange)[]) => {
+      let any = false;
+      for (const c of changes) if (c.type === "select") (pendingSel.current.set(c.id, c.selected), (any = true));
+      if (!any) return;
+      queueMicrotask(() => {
+        const pending = pendingSel.current;
+        if (!pending.size) return;
+        pendingSel.current = new Map();
+        const on = (id: string, was: boolean | undefined) => pending.get(id) ?? !!was;
+        select(
+          rf.getNodes().filter((n) => !n.id.startsWith("ann:") && on(n.id, n.selected)).map((n) => n.id),
+          rf.getEdges().filter((e) => on(e.id, e.selected)).map((e) => e.id),
+        );
+      });
+    },
+    [rf],
+  );
+
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
       setNodes((ns) => applyNodeChanges(changes, ns));
@@ -268,25 +323,17 @@ function Inner({ viewId }: { viewId: Id }) {
       }
       if (moved.length) cmds.push({ type: "updateNodes", view: viewId, nodes: moved });
       if (cmds.length) dispatch(cmds, t("Move"));
-      const selected = changes.some((c) => c.type === "select");
-      if (selected) queueMicrotask(syncSelection);
+      queueSelection(changes);
     },
-    [viewId],
+    [viewId, queueSelection],
   );
-
-  const syncSelection = useCallback(() => {
-    select(
-      rf.getNodes().filter((n) => n.selected && !n.id.startsWith("ann:")).map((n) => n.id),
-      rf.getEdges().filter((e) => e.selected).map((e) => e.id),
-    );
-  }, [rf]);
 
   const onEdgesChange = useCallback(
     (changes: EdgeChange[]) => {
       setEdges((es) => applyEdgeChanges(changes, es));
-      if (changes.some((c) => c.type === "select")) queueMicrotask(syncSelection);
+      queueSelection(changes);
     },
-    [syncSelection],
+    [queueSelection],
   );
 
   const onNodeDrag = useCallback(
@@ -487,7 +534,15 @@ function Inner({ viewId }: { viewId: Id }) {
   const onKeyDown = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement;
     if (target !== document.body && !wrap.current?.contains(target)) return;
-    if (target.closest("input, textarea, select, [contenteditable], [role='dialog']")) return;
+    if (target.closest("input, textarea, select, [contenteditable], [role='dialog'], [role='menu']")) return;
+    // An open context menu or chooser takes Escape first: the selection stays as it is.
+    if (e.key === "Escape" && (menu || chooser)) {
+      setMenu(null);
+      setChooser(null);
+      wrap.current?.focus();
+      e.preventDefault();
+      return;
+    }
     const sel = app.getState().selection;
     if (e.key === "Delete" || e.key === "Backspace") {
       const anns = nodes.filter((n) => n.selected && n.id.startsWith("ann:"));

@@ -204,3 +204,34 @@ describe("DSL export keeps model text inert", () => {
   });
 });
 
+
+describe("editing the DSL of one view (#71)", () => {
+  it("treats a changed display name as a rename of the same element", async () => {
+    const { alignRoundTrip, syncViewFromPatch, makeRelationship, makeView } = await import("@vastitecture/core");
+    const store = new ModelStore(emptyWorkspace("Shop", ["c4"]));
+    const customer = makeElement("c4:Person", "Customer", { description: "Buys things" });
+    const shop = makeElement("c4:SoftwareSystem", "Online Shop");
+    const uses = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Browses" });
+    const view = makeView("c4", "Online Shop – context", { viewpoint: "c4:context", nodes: [{ element: customer.id, x: 0, y: 0, w: 150, h: 150 }, { element: shop.id, x: 300, y: 0, w: 150, h: 80 }], edges: [{ relationship: uses.id }] });
+    store.dispatch([{ type: "addElement", element: customer }, { type: "addElement", element: shop }, { type: "addRelationship", relationship: uses }, { type: "addView", view }]);
+    const ws = store.state;
+    const text = writeDsl(ws, { view: view.id, typeOf: c4TypeOf(ws) });
+    expect(text).toMatch(/person "Customer"/);
+    const { patch, hints, representable } = alignRoundTrip(ws, view.id, parseDsl(text), parseDsl(text.replace('person "Customer"', 'person "QA Customer"')));
+    store.dispatch(syncViewFromPatch(ws, view.id, patch, undefined, { hints, representable }));
+    const after = store.state;
+    expect(Object.keys(after.elements)).toHaveLength(2);
+    expect(after.elements[customer.id]).toMatchObject({ name: "QA Customer", description: "Buys things" });
+    expect(after.views[view.id].nodes).toHaveLength(2);
+    expect(Object.values(after.relationships)).toEqual([expect.objectContaining({ id: uses.id, source: customer.id })]);
+  });
+});
+
+describe("malformed DSL (#77)", () => {
+  it("is reported instead of imported as a partial guess", () => {
+    expect(() => parseDsl('workspace {\nmodel {\na = person "unterminated\n')).toThrow(/Line 3: .*closing quote/);
+    expect(() => parseDsl('workspace {\nmodel {\na = person "QA"\n')).toThrow(/Line 2: "\{" is never closed/);
+    expect(() => parseDsl('workspace {\n}\n}\n')).toThrow(/Line 3/);
+    expect(parseDsl('workspace {\nmodel {\na = person "QA"\n}\n}\n').elements).toHaveLength(1);
+  });
+});

@@ -47,6 +47,7 @@ export function tokenize(text: string): Line[] {
           if (raw[j] === "\\" && j + 1 < raw.length) j++;
           s += raw[j++];
         }
+        if (j >= raw.length && !raw.includes('"""')) throw new Error(`Line ${i + 1}: the text "${s.slice(0, 40)}" has no closing quote`);
         j++;
         tokens.push('"' + s);
       } else if ((c === "/" && raw[j + 1] === "/") || (c === "#" && !tokens.length)) {
@@ -62,6 +63,14 @@ export function tokenize(text: string): Line[] {
     }
     if (tokens.length) out.push({ tokens, no: i + 1 });
   });
+  // Unbalanced braces mean the text is cut off or mistyped: report it rather than import a guess.
+  const open: number[] = [];
+  for (const l of out)
+    for (const t of l.tokens) {
+      if (t === "{") open.push(l.no);
+      else if (t === "}" && !open.pop()) throw new Error(`Line ${l.no}: "}" has no matching "{"`);
+    }
+  if (open.length) throw new Error(`Line ${open[open.length - 1]}: "{" is never closed`);
   return out;
 }
 

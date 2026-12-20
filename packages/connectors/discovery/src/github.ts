@@ -101,7 +101,8 @@ export function parseGithubFiles(files: ImportInput[], report: string[] = []): R
 export async function fetchGithub(fetch: Fetch, o: { org: string; token?: string; includeArchived?: boolean; limit?: number }): Promise<Repo[]> {
   const org = o.org.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\/.*$/, "");
   if (!/^[A-Za-z0-9-]+$/.test(org)) throw new Error("Enter an organisation or user name, e.g. acme");
-  const headers: Record<string, string> = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}) };
+  // GitHub rejects requests without a User-Agent (403, #73).
+  const headers: Record<string, string> = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Vastitecture", ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}) };
   const get = async (url: string) => {
     const res = await fetch(url, { headers });
     if (res.status === 401) throw new Error("GitHub rejected the token");

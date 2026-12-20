@@ -89,6 +89,8 @@ export function WorkspaceDialog() {
   };
   const openOrCreate = async (fs: WorkspaceFS, create: boolean) => {
     const has = Object.keys(await fs.readAll()).length > 0;
+    // Opening never turns an arbitrary folder into a workspace: that only happens on "Create in a folder…".
+    if (!create && !has) throw new Error(t("{place} is not a Vastitecture workspace: it has no vastitecture.yaml, model or views. Use “Create in a folder…” to start a workspace there.", { place: fs.label }));
     if (create && has) toast(t("That folder already holds a workspace, so it was opened instead"), "info");
     await openWorkspace(fs, create && !has ? make() : undefined);
     if (create && !has && fs instanceof TauriFS) toast(t("Workspace created in {path}", { path: fs.root }), "ok");

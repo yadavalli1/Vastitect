@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- Open folder refuses a folder that is not a workspace, and a recent workspace whose folder was moved or
+  deleted reports that instead of opening an empty Untitled model; the current workspace stays open (#57, #58).
+- Redo brings the inspector back to the relationship or element it restores (#59).
+- Focus mode hides the sidebar, rail, inspector, problems and status bar, keeping the tabs and diagram
+  toolbar to switch it off (#60).
+- Middle-click closes a view tab (#61). Global search groups results under Views, Elements and Decisions (#62).
+- Escape closes an open canvas menu before it clears the selection (#63).
+- A Shift-drag marquee selection updates the inspector and the selection count (#64).
+- Dragging from the palette or the model list onto the canvas works in the desktop app: the window no
+  longer swallows in-app drops (#65).
+- Plain Delete on an element no other view shows says that it was removed from the model too (#66).
+- Collapsing a container shrinks it to its own size; expanding grows it to fit its children (#67).
+- New Box layout, which packs elements in rows (#68).
+- Lifecycle dates out of order are flagged in the inspector and in Problems (#69).
+- Editing a view as CML or Structurizr DSL changes only what was edited: renaming a declaration renames
+  the element, and shapes or relationships the language cannot express are no longer dropped (#70, #71).
+- The Decisions page shows the file a decision is really stored in (#72).
+- GitHub discovery sends a User-Agent, which GitHub requires (#73).
+- An element made from the keyboard, or one being renamed, is scrolled into view (#74).
+- Screen readers announce a connection by type and element names instead of internal ids (#75).
+- Mermaid links survive text fields that turn "--" into a dash (#76).
+- Pasted text that cannot be read (malformed Structurizr DSL, bad XML) is reported in the paste dialog and
+  stays there to correct; opening it from the command palette with Enter no longer adds a blank line (#53, #77, #78).
+- Insights overlays (costs, structure, data, plateaus, changes) follow edits and undo, and clear when
+  nothing is left to mark (#79).
+- The Problems button label gives the same total as the Problems panel, with info items counted
+  separately from the errors and warnings on its badge (#80).
+- Fact sheets: Show in diagrams marks the filtered or selected elements on the diagrams (#81).
+
 ## 0.8.0
 
 ### Fixes

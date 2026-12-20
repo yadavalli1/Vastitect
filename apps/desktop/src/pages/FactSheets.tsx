@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
-import { LIFECYCLE_PHASES, searchElements, type Element, type Id, type PropertyDef, type Table } from "@vastitecture/core";
+import { LIFECYCLE_PHASES, searchElements, type Element, type Id, type PropertyDef, type Table, type Workspace } from "@vastitecture/core";
 import { dispatch, model, registry, select, set, useApp, useModel, useRegistryVersion } from "../state";
 import { phaseLabel } from "../panels/Properties";
 import { TableExport } from "./Reports";
+import { showOnCanvas } from "./Insights";
 import { t } from "../i18n";
-import { Table2, X } from "lucide-react";
+import { Eye, Table2, X } from "lucide-react";
 import { Button, IconButton, PageHeader, safeHref } from "../ui";
 import { Modal } from "../panels/Dialogs";
 
@@ -73,6 +74,19 @@ export function FactSheetsPage() {
     dispatch(cmds, t("Bulk edit {count} elements", { count: cmds.length }));
   };
   const bulkDef = portfolio.find((d) => d.key === bulk.field);
+  // Mark the filtered (or checked) elements on the diagrams; the marks follow later edits.
+  const showInDiagrams = (only?: Set<Id>) => {
+    const [query, ty] = [q, types];
+    const title = only ? t("{count} selected fact sheets", { count: only.size }) : t("Fact sheets: {filter}", { filter: [query, ...ty.map((x) => registry.elementType(x)?.name ?? x)].filter(Boolean).join(", ") || t("all") });
+    showOnCanvas((now: Workspace) => ({
+      title,
+      elements: Object.fromEntries(
+        searchElements(now, query)
+          .filter((e) => (!ty.length || ty.includes(e.type)) && (!only || only.has(e.id)))
+          .map((e) => [e.id, { tone: "info" as const }]),
+      ),
+    }));
+  };
   return (
     <div className="page wide" data-testid="factsheets-page">
       <PageHeader icon={Table2} title={t("Fact sheets")} description={t("Every element in the model, with ownership, lifecycle and portfolio ratings. Edit cells in place, or select rows to change many at once.")} actions={<TableExport table={table} base="fact-sheets" />} />
@@ -96,6 +110,7 @@ export function FactSheetsPage() {
           setFilterName(q || types.join(", "));
           setSaveOpen(true);
         }}>{t("Save filter")}</button>
+        <Button icon={Eye} disabled={!rows.length} onClick={() => showInDiagrams()}>{t("Show in diagrams")}</Button>
         <span className="faint" style={{ marginLeft: "auto" }}>{t("{count} elements", { count: rows.length })}</span>
       </div>
       {checked.size > 0 && (
@@ -122,6 +137,7 @@ export function FactSheetsPage() {
             <input aria-label={t("Bulk value")} className="input" style={{ width: 200 }} value={bulk.value} onChange={(e) => setBulk({ ...bulk, value: e.target.value })} />
           )}
           <button className="btn primary" onClick={applyBulk}>{t("Apply to selected")}</button>
+          <Button icon={Eye} onClick={() => showInDiagrams(new Set(checked))}>{t("Show in diagrams")}</Button>
           <button className="btn" onClick={() => setChecked(new Set())}>{t("Clear selection")}</button>
         </div>
       )}

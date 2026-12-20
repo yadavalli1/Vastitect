@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Box, Eye, NotebookPen } from "lucide-react";
 import { viewsContaining } from "@vastitecture/core";
@@ -12,6 +12,9 @@ interface Hit {
   label: string;
   detail: string;
 }
+
+const KIND_ORDER = { view: 0, element: 1, adr: 2 } as const;
+const KIND_HEADING = { view: () => t("Views"), element: () => t("Elements"), adr: () => t("Decisions") } as const;
 
 const KIND_ICON = {
   element: Box,
@@ -59,7 +62,11 @@ export function SearchDialog() {
       clearTimeout(timer);
     };
   }, [q]);
-  const hits = useMemo(() => [...local, ...fts.filter((f) => !local.some((l) => l.kind === f.kind && l.id === f.id))], [local, fts]);
+  // Grouped by type (views, elements, decisions), keeping the ranking inside each group.
+  const hits = useMemo(
+    () => [...local, ...fts.filter((f) => !local.some((l) => l.kind === f.kind && l.id === f.id))].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
+    [local, fts],
+  );
   useEffect(() => setIndex(0), [q]);
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
@@ -108,12 +115,16 @@ export function SearchDialog() {
             {!q.trim() && hits.length > 0 && <div className="h" style={{ paddingTop: 6 }}>{t("Views in this workspace")}</div>}
             {hits.map((h, i) => {
               const Icon = KIND_ICON[h.kind];
+              const heading = q.trim() && h.kind !== hits[i - 1]?.kind;
               return (
-                <div key={h.key} role="option" aria-selected={i === index} className={`row${i === index ? " active" : ""}`} style={{ padding: "6px 12px" }} onClick={() => open(h)} onMouseEnter={() => setIndex(i)}>
+                <Fragment key={h.key}>
+                {heading && <div className="h" role="presentation" style={{ paddingTop: 6 }}>{KIND_HEADING[h.kind]()}</div>}
+                <div role="option" aria-selected={i === index} className={`row${i === index ? " active" : ""}`} style={{ padding: "6px 12px" }} onClick={() => open(h)} onMouseEnter={() => setIndex(i)}>
                   <Icon size={14} strokeWidth={1.8} className="muted" aria-hidden />
                   <span>{h.label}</span>
                   <span className="muted" style={{ marginLeft: "auto", fontSize: 11, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.detail}</span>
                 </div>
+                </Fragment>
               );
             })}
             {q && !hits.length && <div className="row muted" style={{ padding: 12 }}>{t("Nothing found")}</div>}

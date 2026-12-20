@@ -265,7 +265,7 @@ function describeValueChange(before: unknown, after: unknown): string {
  * instead of duplicating. Elements match on `properties.externalId`, else on type + name;
  * relationships on type + source + target. User-edited fields the patch leaves empty are kept.
  */
-export function reconcilePatch(ws: Workspace, patch: ModelPatch): ModelPatch {
+export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: ReadonlyMap<Id, Id>): ModelPatch {
   const byExternal = new Map<string, Element>();
   const byName = new Map<string, Element>();
   for (const e of Object.values(ws.elements)) {
@@ -274,7 +274,9 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch): ModelPatch {
   }
   const remap = new Map<Id, Id>();
   const elements = (patch.elements ?? []).map((e) => {
-    const match = (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
+    // A hint (from a text editor that knows which declaration was edited) wins over matching by name.
+    const hinted = hints?.get(e.id);
+    const match = (hinted && ws.elements[hinted]) || (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
     if (!match) return e;
     remap.set(e.id, match.id);
     return {
