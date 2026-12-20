@@ -26,6 +26,39 @@ describe("layout", () => {
     for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) expect(overlap(placed[i], placed[j])).toBe(false);
   });
 
+  it("radial keeps a view with a large nested container compact (#48)", async () => {
+    // The shape of ArchiSurance's Actor Cooperation view: actors round one big organisation box that
+    // holds departments, two of them nested again; most edges cross container borders.
+    const leaf = (id: string, parent?: string, w = 120, h = 60) => ({ id, w, h, ...(parent ? { parent } : {}) });
+    const nodes = [
+      ...["intermediary", "collab", "bank", "customer", "gim", "mail", "phone", "email"].map((id) => leaf(id, undefined, id.length < 6 ? 20 : 120, id.length < 6 ? 22 : 60)),
+      leaf("org", undefined, 900, 360),
+      ...["hrm", "product", "finance", "ssc"].map((id) => leaf(id, "org")),
+      leaf("front", "org", 380, 130),
+      leaf("back", "org", 340, 120),
+      leaf("crm", "front"),
+      leaf("irm", "front"),
+      leaf("legal", "back"),
+      leaf("car", "back"),
+      leaf("home", "back"),
+    ];
+    const pairs = [["customer", "crm"], ["intermediary", "irm"], ["bank", "finance"], ["collab", "customer"], ["collab", "intermediary"], ["customer", "mail"], ["customer", "phone"], ["gim", "ssc"], ["email", "crm"], ["crm", "legal"], ["irm", "car"], ["finance", "home"]];
+    const edges = pairs.map(([source, target], i) => ({ id: `e${i}`, source, target }));
+    const extent = (r: Record<string, { x: number; y: number; w?: number; h?: number }>) => {
+      const top = nodes.filter((n) => !n.parent).map((n) => r[n.id]);
+      return [Math.max(...top.map((p) => p.x + p.w!)), Math.max(...top.map((p) => p.y + p.h!))];
+    };
+    const layered = extent(await engines.find((e) => e.id === "layered")!.layout({ nodes, edges }));
+    const r = await engines.find((e) => e.id === "radial")!.layout({ nodes, edges });
+    const radial = extent(r);
+    expect(radial[0] * radial[1]).toBeLessThan(4 * layered[0] * layered[1]);
+    for (const n of nodes) {
+      const sibs = nodes.filter((m) => m.id < n.id && m.parent === n.parent);
+      for (const m of sibs) expect(overlap(r[n.id], r[m.id]), `${n.id} overlaps ${m.id}`).toBe(false);
+      if (n.parent) expect(r[n.id].x + r[n.id].w! <= r[n.parent].w! && r[n.id].y + r[n.id].h! <= r[n.parent].h!, `${n.id} inside ${n.parent}`).toBe(true);
+    }
+  });
+
   it("nests children inside their container and sizes the container", async () => {
     const r = await engines[0].layout({
       nodes: [

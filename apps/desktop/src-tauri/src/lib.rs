@@ -277,7 +277,10 @@ async fn pick_files(app: AppHandle, extensions: Vec<String>, multiple: bool) -> 
             .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
             .collect();
         let mut dialog = app.dialog().file();
-        if !exts.is_empty() {
+        // macOS's open panel sometimes grays out a file it should allow, typically one just saved by
+        // another app, until the panel is opened again (#46). There the panel shows every file and the
+        // extension is checked here instead; elsewhere the dialog's own filter is reliable.
+        if !exts.is_empty() && !cfg!(target_os = "macos") {
             dialog = dialog.add_filter("Supported files", &exts);
         }
         if let Some(win) = app.get_webview_window("main") {
@@ -288,9 +291,21 @@ async fn pick_files(app: AppHandle, extensions: Vec<String>, multiple: bool) -> 
         } else {
             dialog.blocking_pick_file().map(|f| vec![f]).unwrap_or_default()
         };
-        let mut out = Vec::new();
+        let mut paths = Vec::new();
         for f in picked {
-            let path = f.into_path().map_err(|e| e.to_string())?;
+            paths.push(f.into_path().map_err(|e| e.to_string())?);
+        }
+        let unsupported: Vec<String> = paths
+            .iter()
+            .filter(|p| !extension_allowed(p, &exts))
+            .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .collect();
+        if !unsupported.is_empty() {
+            let list = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ");
+            return Err(format!("Not a supported file type: {} (choose {list})", unsupported.join(", ")));
+        }
+        let mut out = Vec::new();
+        for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {name}: {e}"))?;
             let len = u32::try_from(bytes.len()).map_err(|_| format!("{name} is too large to import"))?;
@@ -303,6 +318,15 @@ async fn pick_files(app: AppHandle, extensions: Vec<String>, multiple: bool) -> 
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Whether a picked file has one of the allowed extensions (any file when none are given).
+fn extension_allowed(path: &Path, exts: &[&str]) -> bool {
+    exts.is_empty()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
 #[tauri::command]
@@ -849,6 +873,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picked_files_are_checked_against_the_allowed_extensions() {
+        let exts = ["yaml", "yml", "json"];
+        assert!(extension_allowed(Path::new("/tmp/openapi copy 3.yaml"), &exts));
+        assert!(extension_allowed(Path::new("/tmp/API.YML"), &exts));
+        assert!(!extension_allowed(Path::new("/tmp/notes.txt"), &exts));
+        assert!(!extension_allowed(Path::new("/tmp/yaml"), &exts));
+        assert!(extension_allowed(Path::new("/tmp/anything"), &[]));
+    }
 
     #[test]
     fn lock_or_recover_survives_poisoned_mutex() {

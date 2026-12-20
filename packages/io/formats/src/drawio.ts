@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { makeElement, makeRelationship, makeView, type Annotation, type Element, type Id, type ModelPatch, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
 import { inflateRaw } from "./zip";
 
@@ -48,6 +48,8 @@ async function graphModel(diagram: any, parser: XMLParser): Promise<any> {
 /** Import draw.io diagrams as generic shapes (ready to Formalise into any notation). One view per page. */
 export async function parseDrawio(text: string, fileName = "diagram.drawio"): Promise<ModelPatch> {
   const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, isArray: (n) => ["diagram", "mxCell", "UserObject", "object"].includes(n) });
+  const valid = XMLValidator.validate(text);
+  if (valid !== true) throw new Error(`Not well-formed XML (line ${valid.err.line}, column ${valid.err.col}): ${valid.err.msg}`);
   const doc = parser.parse(text);
   const diagrams = doc.mxfile ? arr(doc.mxfile.diagram) : doc.mxGraphModel ? [{ mxGraphModel: doc.mxGraphModel, "@name": fileName.replace(/\.\w+$/, "") }] : [];
   if (!diagrams.length) throw new Error("Not a draw.io file: no <mxfile> or <mxGraphModel>");

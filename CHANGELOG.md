@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0
+
+### Fixes
+- Structurizr workspace JSON export no longer writes relationships or view placements for elements it
+  leaves out (for example an ArchiMate Data Object mapped to a container with no software system around
+  it), so the file reimports without "unknown end" warnings (#50).
+- Importing XML that is not well formed (pasted or from a file, ArchiMate or draw.io) is refused with the
+  parser's message and position, instead of previewing a guess (#47).
+- Radial layout stays compact on views with large nested containers such as ArchiSurance's Actor
+  Cooperation view; containers whose children have no edges between them are packed (#48).
+- Inline rename is readable in the dark theme, and Escape cancels the rename instead of keeping it (#49).
+- On macOS, the open dialog for Import files, Discover and plugins no longer grays out a file that was
+  just saved in another app: every file is shown and the extension is checked by the app (#46).
+
 ## 0.7.1
 
 ### Fixes

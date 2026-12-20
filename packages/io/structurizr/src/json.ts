@@ -160,9 +160,29 @@ export function writeWorkspaceJson(ws: Workspace, opts: Pick<DslOptions, "typeOf
     };
   };
   const kidsOf = (id: Id, t: string) => sorted.filter((e) => e.parent === id && type.get(e.id) === t);
-  for (const e of sorted) idOf(e.id);
+  // Only elements that have a place in the Structurizr hierarchy are written; a container needs a
+  // software system around it, a component a container, an infrastructure node a deployment node.
+  const placedIn: Record<string, string[]> = { "c4:Container": ["c4:SoftwareSystem"], "c4:Component": ["c4:Container"], "c4:InfrastructureNode": ["c4:DeploymentNode"] };
+  const emitted = new Set<Id>();
+  const isEmitted = (id: Id, seen = new Set<Id>()): boolean => {
+    if (emitted.has(id)) return true;
+    const t = type.get(id);
+    if (!t || seen.has(id)) return false;
+    seen.add(id);
+    const e = ws.elements[id];
+    const parents = placedIn[t];
+    const ok = parents
+      ? !!e?.parent && parents.includes(type.get(e.parent) ?? "") && isEmitted(e.parent, seen)
+      : t === "c4:DeploymentNode"
+        ? !e?.parent || type.get(e.parent) !== "c4:DeploymentNode" || isEmitted(e.parent, seen)
+        : true;
+    if (ok) emitted.add(id);
+    return ok;
+  };
+  for (const e of sorted) isEmitted(e.id);
+  for (const e of sorted) if (emitted.has(e.id)) idOf(e.id);
   for (const r of Object.values(ws.relationships).sort((a, b) => a.id.localeCompare(b.id))) {
-    if (!type.has(r.source) || !type.has(r.target)) continue;
+    if (!emitted.has(r.source) || !emitted.has(r.target)) continue;
     const id = String(next++);
     relIds.set(r.id, id);
     relsFrom.set(r.source, [
@@ -188,7 +208,7 @@ export function writeWorkspaceJson(ws: Workspace, opts: Pick<DslOptions, "typeOf
   for (const v of Object.values(ws.views))
     if (v.viewpoint === "c4:deployment")
       for (const n of v.nodes)
-        if (n.parent && type.get(n.parent) === "c4:DeploymentNode" && ["c4:Container", "c4:SoftwareSystem"].includes(type.get(n.element) ?? "")) {
+        if (n.parent && emitted.has(n.parent) && emitted.has(n.element) && type.get(n.parent) === "c4:DeploymentNode" && ["c4:Container", "c4:SoftwareSystem"].includes(type.get(n.element) ?? "")) {
           const key = `${n.parent}|${n.element}`;
           if (!instanceId.has(key)) {
             instanceId.set(key, String(next++));
@@ -230,11 +250,11 @@ export function writeWorkspaceJson(ws: Workspace, opts: Pick<DslOptions, "typeOf
       title: v.name,
       ...(v.description ? { description: v.description } : {}),
       elements: v.nodes
-        .filter((n) => type.has(n.element) && n.element !== boundary)
+        .filter((n) => emitted.has(n.element) && n.element !== boundary)
         .map((n) => ({ id: (n.parent && instanceId.get(`${n.parent}|${n.element}`)) || idOf(n.element), x: Math.round(pos(n.element).x / 0.55), y: Math.round(pos(n.element).y / 0.55) })),
       relationships: v.edges.filter((e) => relIds.has(e.relationship)).map((e) => ({ id: relIds.get(e.relationship), ...(e.order !== undefined ? { order: String(e.order) } : {}) })),
     };
-    const subject = v.subject && type.has(v.subject) ? idOf(v.subject) : undefined;
+    const subject = v.subject && emitted.has(v.subject) ? idOf(v.subject) : undefined;
     switch (v.viewpoint) {
       case "c4:context":
         if (subject) out.systemContextViews.push({ ...jv, softwareSystemId: subject });

@@ -160,7 +160,19 @@ export function DiscoverPage() {
             <div key={f.key}>
               <div className="label">{f.label}</div>
               <div className="flex gap-2 items-center">
-                <button className="btn" onClick={async () => setFiles([...files, ...(await pickFiles(c.id === "github" ? "" : ".yaml,.yml,.json,.tfstate,.csv,.xmi,.xml", true))])}>{t("Add files…")}</button>
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      const picked = await pickFiles(c.id === "github" ? "" : ".yaml,.yml,.json,.tfstate,.csv,.xmi,.xml", true);
+                      setFiles([...files, ...picked]);
+                    } catch (e) {
+                      toast(t("Could not add files: {error}", { error: e instanceof Error ? e.message : String(e) }), "danger");
+                    }
+                  }}
+                >
+                  {t("Add files…")}
+                </button>
                 {canPickFolder() && <button className="btn" onClick={async () => setFiles([...files, ...(await readFolder(c.id === "git"))])}>{t("Add a folder…")}</button>}
                 {!!files.length && <button className="btn ghost" onClick={() => setFiles([])}>{t("Clear")}</button>}
               </div>
