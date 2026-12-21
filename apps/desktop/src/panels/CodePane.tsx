@@ -3,7 +3,7 @@ import "monaco-editor/esm/vs/editor/edcore.main";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import "monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
-import { alignRoundTrip, codeToCommands, syncViewFromPatch, viewToCode, type Command, type Id } from "@vastitecture/core";
+import { alignRoundTrip, codeToCommands, roundTripAnchor, syncViewFromPatch, type RoundTripAnchor, viewToCode, type Command, type Id } from "@vastitecture/core";
 import { app, dispatch, model, registry, set, toast, useApp, useModel, useRegistryVersion } from "../state";
 import { sizeOf } from "../ops";
 import { t } from "../i18n";
@@ -59,12 +59,21 @@ interface Format {
   label: string;
   language: string;
   toText(viewId: Id): Promise<string> | string;
-  toCommands(viewId: Id, text: string): Promise<Command[]> | Command[];
+  toCommands(viewId: Id, text: string, session: RoundTripSession): Promise<Edit> | Edit;
+}
+/** Commands for an edit, and what to do once they are applied. */
+interface Edit {
+  commands: Command[];
+  applied?: () => void;
+}
+/** Per editor: the text an edit is compared with (cleared whenever the editor shows the model's text again). */
+interface RoundTripSession {
+  anchor?: RoundTripAnchor;
 }
 
 function formatsFor(notation: string): Format[] {
   const out: Format[] = [
-    { id: "yaml", label: "YAML", language: "yaml", toText: (v) => viewToCode(model.state, v), toCommands: (v, text) => codeToCommands(model.state, v, text, sizeOf) },
+    { id: "yaml", label: "YAML", language: "yaml", toText: (v) => viewToCode(model.state, v), toCommands: (v, text) => ({ commands: codeToCommands(model.state, v, text, sizeOf) }) },
   ];
   for (const e of registry.exporters.values()) {
     const imp = e.roundTripWith ? registry.importers.get(e.roundTripWith) : undefined;
@@ -74,14 +83,20 @@ function formatsFor(notation: string): Format[] {
       label: e.label.replace(/\s*\(.*\)$/, ""),
       language: e.language ?? "plaintext",
       toText: async (v) => String(await e.export(model.state, { view: v })),
-      toCommands: async (v, text) => {
-        // Read the model's own text too, so the edit is compared with what it replaced: a renamed
-        // declaration stays the same element, and what the language cannot express is left alone.
+      toCommands: async (v, text, session) => {
+        // An edit is compared with the text it was made from (the anchor), so a declaration keeps its
+        // element, only what changed in the text changes in the model, and what the language cannot
+        // express is left alone.
         const ws = model.state;
         const name = "editor." + e.extension;
-        const [edited, baseline] = await Promise.all([imp.import({ name, text }, ws), Promise.resolve(e.export(ws, { view: v })).then((base) => imp.import({ name, text: String(base) }, ws))]);
-        const { patch, hints, representable } = alignRoundTrip(ws, v, baseline, edited);
-        return syncViewFromPatch(ws, v, patch, sizeOf, { hints, representable });
+        session.anchor ??= roundTripAnchor(ws, v, await imp.import({ name, text: String(await e.export(ws, { view: v })) }, ws));
+        const edited = await imp.import({ name, text }, ws);
+        const { patch, hints, representable } = alignRoundTrip(ws, v, session.anchor, edited);
+        return {
+          commands: syncViewFromPatch(ws, v, patch, sizeOf, { hints, representable }),
+          // From now on the edited text is the anchor, keyed on the model as it is after the edit.
+          applied: () => (session.anchor = roundTripAnchor(model.state, v, edited, hints)),
+        };
       },
     });
   }
@@ -101,6 +116,7 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
   const disposedRef = useRef(false);
   const applySeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
+  const sessionRef = useRef<RoundTripSession>({});
   const [formatId, setFormatId] = useState("yaml");
   const [error, setError] = useState<string>();
   const formats = useMemo(() => formatsFor(view?.notation ?? ""), [view?.notation]);
@@ -134,10 +150,11 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
     const apply = async () => {
       const seq = ++applySeqRef.current;
       try {
-        const cmds = await formatRef.current.toCommands(viewId, ed.getValue());
+        const edit = await formatRef.current.toCommands(viewId, ed.getValue(), sessionRef.current);
         if (disposedRef.current || seq !== applySeqRef.current) return;
         setError(undefined);
-        if (cmds.length) dispatch(cmds, t("Edit as code"));
+        if (edit.commands.length) dispatch(edit.commands, t("Edit as code"));
+        edit.applied?.();
       } catch (e) {
         if (disposedRef.current || seq !== applySeqRef.current) return;
         setError(e instanceof Error ? e.message : String(e));
@@ -170,6 +187,7 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
       programmatic.current = true;
       ed.setValue(text);
       programmatic.current = false;
+      sessionRef.current = {};
       setError(undefined);
     } catch {
       programmatic.current = false;
@@ -182,6 +200,7 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
   useEffect(() => {
     const m = editor.current?.getModel();
     if (m) monaco.editor.setModelLanguage(m, format.language);
+    sessionRef.current = {};
     void refresh(true);
   }, [format.id]);
   useEffect(() => monaco.editor.setTheme(theme === "dark" ? "vastitecture-dark" : "vastitecture-light"), [theme]);

@@ -208,6 +208,11 @@ export interface ModelPatch {
   layout?: Id[];
   /** Human-readable notes, e.g. migration report lines. */
   report?: string[];
+  /**
+   * How the source text names each element (a declaration identifier such as a Structurizr DSL
+   * variable), by element id. Lets a text editor tell a renamed display name from a new declaration.
+   */
+  sourceKeys?: Record<Id, string>;
 }
 
 export const packOf = (type: TypeId): string => type.slice(0, type.indexOf(":"));

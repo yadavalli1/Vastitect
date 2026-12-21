@@ -542,7 +542,7 @@
   "Remove key": "Remove key",
   "Remove link": "Remove link",
   "Remove {type}": "Remove {type}",
-  "Removed from the model too, since no other view shows it. Undo brings it back.": "Removed from the model too, since no other view shows it. Undo brings it back.",
+  "Removed from this view. Still in the model (Shift+Delete removes from the model).": "Removed from this view. Still in the model (Shift+Delete removes from the model).",
   "Removed from this view. Still used in other views (Shift+Delete removes from the model).": "Removed from this view. Still used in other views (Shift+Delete removes from the model).",
   "Rename": "Rename",
   "Reopen": "Reopen",

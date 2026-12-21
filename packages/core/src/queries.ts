@@ -274,9 +274,14 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
   }
   const remap = new Map<Id, Id>();
   const elements = (patch.elements ?? []).map((e) => {
-    // A hint (from a text editor that knows which declaration was edited) wins over matching by name.
+    // A hint (from a text editor that knows which declaration was edited) names the element, and the
+    // patch element is then complete: it replaces the model's as it is, with no merging.
     const hinted = hints?.get(e.id);
-    const match = (hinted && ws.elements[hinted]) || (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
+    if (hinted && ws.elements[hinted]) {
+      remap.set(e.id, hinted);
+      return { ...e, id: hinted };
+    }
+    const match = (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
     if (!match) return e;
     remap.set(e.id, match.id);
     return {

@@ -254,8 +254,12 @@ function CostsTab() {
   const cur = currency.size === 1 ? [...currency][0] : "";
   const fmt = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}${cur ? ` ${cur}` : ""}`;
   const overlay = (now: Workspace): Overlay => {
+    // Amounts and their currency are both read from the model as it is now.
     const rows = [...costRollup(now)].filter(([, c]) => c.total > 0).sort((a, b) => b[1].total - a[1].total);
     const max = rows[0]?.[1].total ?? 0;
+    const currency = new Set(rows.map(([id]) => String(now.elements[id]?.properties.costCurrency ?? "")).filter(Boolean));
+    const cur = currency.size === 1 ? [...currency][0] : "";
+    const fmt = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}${cur ? ` ${cur}` : ""}`;
     return {
       title: t("Monthly cost (including contents)"),
       elements: Object.fromEntries(rows.map(([id, c]) => [id, { tone: (c.total >= max * 0.5 ? "warn" : "info") as "warn" | "info", badge: fmt(c.total) }])),

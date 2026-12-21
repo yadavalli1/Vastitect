@@ -238,7 +238,16 @@ export function syncViewFromPatch(
   const relationships = (p.relationships ?? []).filter((r) => !same(ws.relationships[r.id], r));
   if (elements.length || relationships.length) cmds.push({ type: "applyPatch", patch: { elements, relationships } });
 
-  const source = p.views?.[0];
+  // The view's membership is the text's own, re-keyed onto the model. reconcilePatch merges an
+  // imported view into an existing one of the same name, which would bring back what the text removed.
+  const elMap = new Map((patch.elements ?? []).map((e, i) => [e.id, p.elements![i].id]));
+  const relMap = new Map((patch.relationships ?? []).map((r, i) => [r.id, p.relationships![i].id]));
+  const raw = patch.views?.[0];
+  const source = raw && {
+    ...raw,
+    nodes: raw.nodes.map((n) => ({ ...n, element: elMap.get(n.element) ?? n.element, ...(n.parent ? { parent: elMap.get(n.parent) ?? n.parent } : {}) })),
+    edges: raw.edges.map((e) => ({ ...e, relationship: relMap.get(e.relationship) ?? e.relationship })),
+  };
   const members = new Map<Id, Id | undefined>();
   if (source) for (const n of source.nodes) members.set(n.element, n.parent);
   else for (const e of p.elements ?? []) members.set(e.id, undefined);
@@ -265,71 +274,139 @@ export function syncViewFromPatch(
   return cmds;
 }
 
-const loose = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+// Names as a language without spaces or accents writes them: "Café Orders" and "CafeOrders" agree.
+const loose = (name: string) =>
+  name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+const differs = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
 
 /**
- * Line up an edited text with the text the model itself exports (the baseline), so an edit in another
- * language changes only what was edited:
- * - a declaration whose name is unchanged keeps the model's own name, even when the language had to
- *   spell it differently (an identifier without spaces, say);
- * - a declaration that was renamed in place is a rename of the same element, not a new one;
- * - elements and relationships the language cannot express are reported, so leaving them out of the
- *   text does not delete them.
- * `baseline` is the importer's reading of the exported text, `edited` its reading of the user's text.
+ * A text the editor shows, read back by its importer, and which model element or relationship each
+ * of its declarations stands for. Edits are compared with the anchor, so only what changed in the
+ * text changes in the model.
  */
-export function alignRoundTrip(ws: Workspace, viewId: Id, baseline: ModelPatch, edited: ModelPatch) {
-  const view = ws.views[viewId];
-  const shown = new Set(view?.nodes.map((n) => n.element));
-  const pool = [...Object.values(ws.elements)].sort((a, b) => Number(shown.has(b.id)) - Number(shown.has(a.id)));
-  // Baseline element -> model element: same type, same name or the same name spelled as an identifier.
-  const baseToModel = new Map<Id, Id>();
-  const used = new Set<Id>();
-  // The last pass allows another type, for a language that writes one type as another (CML has no
-  // external system declaration, so one is written as a bounded context), but only among shown elements.
-  const passes: ((e: Element, b: Element) => boolean)[] = [
-    (e, b) => e.type === b.type && e.name === b.name,
-    (e, b) => e.type === b.type && loose(e.name) === loose(b.name),
-    (e, b) => shown.has(e.id) && loose(e.name) === loose(b.name),
-  ];
-  for (const pass of passes)
-    for (const b of baseline.elements ?? []) {
-      if (baseToModel.has(b.id)) continue;
-      const m = pool.find((e) => !used.has(e.id) && pass(e, b));
-      if (m) (baseToModel.set(b.id, m.id), used.add(m.id));
-    }
-  // Edited element -> baseline element: same type and name, else (a rename) the unmatched ones of a type in order.
-  const editToBase = new Map<Id, Id>();
-  const freeBase = new Set((baseline.elements ?? []).map((b) => b.id));
-  for (const e of edited.elements ?? []) {
-    const b = (baseline.elements ?? []).find((x) => freeBase.has(x.id) && x.type === e.type && x.name === e.name);
-    if (b) (editToBase.set(e.id, b.id), freeBase.delete(b.id));
-  }
-  const types = new Set((edited.elements ?? []).filter((e) => !editToBase.has(e.id)).map((e) => e.type));
-  for (const type of types) {
-    const left = (edited.elements ?? []).filter((e) => !editToBase.has(e.id) && e.type === type);
-    const right = (baseline.elements ?? []).filter((b) => freeBase.has(b.id) && b.type === type);
-    if (left.length !== right.length) continue;
-    left.forEach((e, i) => (editToBase.set(e.id, right[i].id), freeBase.delete(right[i].id)));
-  }
-  const baseById = new Map((baseline.elements ?? []).map((b) => [b.id, b]));
-  const hints = new Map<Id, Id>();
-  const elements = (edited.elements ?? []).map((e) => {
-    const b = editToBase.get(e.id);
-    const m = b && baseToModel.get(b);
-    if (!m) return e;
-    hints.set(e.id, m);
-    // Unchanged in the text: keep the model's own name and type, however the language spelled them.
-    const base = baseById.get(b)!;
-    return { ...e, ...(base.name === e.name ? { name: ws.elements[m].name } : {}), ...(base.type === e.type ? { type: ws.elements[m].type } : {}) };
-  });
-  const views = (edited.views ?? []).map((v, i) => (view && baseline.views?.[i] && baseline.views[i].name === v.name ? { ...v, name: view.name } : v));
+export interface RoundTripAnchor {
+  patch: ModelPatch;
+  elements: Map<Id, Id>;
+  relationships: Map<Id, Id>;
+}
 
-  // What the language can express: the baseline, re-keyed onto the model.
-  const baseFixed: ModelPatch = { ...baseline, elements: (baseline.elements ?? []).map((b) => (baseToModel.has(b.id) ? { ...b, name: ws.elements[baseToModel.get(b.id)!].name, type: ws.elements[baseToModel.get(b.id)!].type } : b)) };
-  const rb = reconcilePatch(ws, baseFixed, baseToModel);
-  const representable = {
-    elements: new Set((rb.elements ?? []).map((e) => e.id).filter((id) => ws.elements[id])),
-    relationships: new Set((rb.relationships ?? []).map((r) => r.id).filter((id) => ws.relationships[id])),
-  };
-  return { patch: { ...edited, elements, views }, hints, representable };
+/**
+ * Anchor a parsed text on the model. `known` gives patch element id -> model id where the caller
+ * already knows it (after applying an edit); otherwise elements are matched by type and name, then
+ * by the name as the language had to spell it (an identifier without spaces), then, among elements
+ * on the view, by that spelling with another type (CML writes an external system as a context).
+ */
+export function roundTripAnchor(ws: Workspace, viewId: Id, patch: ModelPatch, known?: ReadonlyMap<Id, Id>): RoundTripAnchor {
+  const shown = new Set(ws.views[viewId]?.nodes.map((n) => n.element));
+  const hints = new Map<Id, Id>();
+  if (known) {
+    for (const [k, v] of known) if (ws.elements[v]) hints.set(k, v);
+  } else {
+    const pool = Object.values(ws.elements).sort((a, b) => Number(shown.has(b.id)) - Number(shown.has(a.id)));
+    const used = new Set<Id>();
+    const passes: ((e: Element, b: Element) => boolean)[] = [
+      (e, b) => e.type === b.type && e.name === b.name,
+      (e, b) => e.type === b.type && loose(e.name) === loose(b.name),
+      (e, b) => shown.has(e.id) && loose(e.name) === loose(b.name),
+    ];
+    for (const pass of passes)
+      for (const b of patch.elements ?? []) {
+        if (hints.has(b.id)) continue;
+        const m = pool.find((e) => !used.has(e.id) && pass(e, b));
+        if (m) (hints.set(b.id, m.id), used.add(m.id));
+      }
+  }
+  // Re-key with the model's own names and types, so relationships match by their ends.
+  const fixed: ModelPatch = { ...patch, elements: (patch.elements ?? []).map((b) => (hints.has(b.id) ? { ...b, name: ws.elements[hints.get(b.id)!].name, type: ws.elements[hints.get(b.id)!].type } : b)) };
+  const rec = reconcilePatch(ws, fixed, hints);
+  const elements = new Map<Id, Id>();
+  (patch.elements ?? []).forEach((b, i) => ws.elements[rec.elements![i].id] && elements.set(b.id, rec.elements![i].id));
+  const relationships = new Map<Id, Id>();
+  (patch.relationships ?? []).forEach((r, i) => ws.relationships[rec.relationships![i].id] && relationships.set(r.id, rec.relationships![i].id));
+  return { patch, elements, relationships };
+}
+
+const ELEMENT_FIELDS = ["name", "type", "description", "owner", "tags", "lifecycle", "links", "facets"] as const;
+const RELATIONSHIP_FIELDS = ["type", "label", "technology", "description", "multiplicity"] as const;
+
+/** Copy onto `into` only the fields (and properties) where `edited` differs from `base`. */
+function applyChanged<T extends { properties: Record<string, unknown> }>(into: T, base: T, edited: T, fields: readonly string[]): T {
+  const out = structuredClone(into) as unknown as Record<string, unknown> & { properties: Record<string, unknown> };
+  for (const k of fields) {
+    const [a, b] = [(base as Record<string, unknown>)[k], (edited as Record<string, unknown>)[k]];
+    if (!differs(a, b)) continue;
+    if (b === undefined) delete out[k];
+    else out[k] = structuredClone(b);
+  }
+  const props = { ...out.properties };
+  for (const k of new Set([...Object.keys(base.properties), ...Object.keys(edited.properties)])) {
+    if (!differs(base.properties[k], edited.properties[k])) continue;
+    if (edited.properties[k] === undefined) delete props[k];
+    else props[k] = structuredClone(edited.properties[k]);
+  }
+  out.properties = props;
+  return out as unknown as T;
+}
+
+/**
+ * Line up an edited text with its anchor (the text it was edited from), so an edit in another
+ * language changes only what was edited:
+ * - a declaration is the same element when its identifier (`sourceKeys`) is unchanged, or, in a
+ *   language without identifiers, when its type and name are; nothing is guessed from order or counts;
+ * - of a known declaration only the fields that differ from the anchor are applied, so what the
+ *   language writes lossily (links, typed properties, an identifier-style name) keeps its model value;
+ * - elements and relationships the language cannot express are reported as not representable, so
+ *   leaving them out of the text does not remove them.
+ */
+export function alignRoundTrip(ws: Workspace, viewId: Id, anchor: RoundTripAnchor, edited: ModelPatch) {
+  const base = anchor.patch;
+  const baseEls = base.elements ?? [];
+  const editToBase = new Map<Id, Id>();
+  const free = new Set(baseEls.map((b) => b.id));
+  const keyOf = (p: ModelPatch, id: Id) => p.sourceKeys?.[id];
+  for (const e of edited.elements ?? []) {
+    const k = keyOf(edited, e.id);
+    const b = k !== undefined ? baseEls.find((x) => free.has(x.id) && keyOf(base, x.id) === k) : baseEls.find((x) => free.has(x.id) && keyOf(base, x.id) === undefined && x.type === e.type && x.name === e.name);
+    if (b) (editToBase.set(e.id, b.id), free.delete(b.id));
+  }
+  const baseById = new Map(baseEls.map((b) => [b.id, b]));
+  const hints = new Map<Id, Id>();
+  for (const [e, b] of editToBase) {
+    const m = anchor.elements.get(b);
+    if (m && ws.elements[m]) hints.set(e, m);
+  }
+  const toModel = (id: Id | undefined) => (id === undefined ? undefined : hints.get(id) ?? id);
+  const elements = (edited.elements ?? []).map((e) => {
+    const m = hints.get(e.id);
+    if (!m) return e;
+    const b = baseById.get(editToBase.get(e.id)!)!;
+    const out = applyChanged(ws.elements[m], b, e, ELEMENT_FIELDS);
+    const [was, now] = [b.parent && (anchor.elements.get(b.parent) ?? b.parent), toModel(e.parent)];
+    if (was !== now) {
+      if (now) out.parent = now;
+      else delete out.parent;
+    }
+    return { ...out, id: e.id };
+  });
+
+  // Relationships: the same one when its type and both ends are the same declarations.
+  const baseRels = base.relationships ?? [];
+  const freeRels = new Set(baseRels.map((r) => r.id));
+  const relationships = (edited.relationships ?? []).map((r) => {
+    const [s, t] = [editToBase.get(r.source), editToBase.get(r.target)];
+    const br = s && t ? baseRels.find((x) => freeRels.has(x.id) && x.type === r.type && x.source === s && x.target === t) : undefined;
+    const mr = br && anchor.relationships.get(br.id);
+    if (!br || !mr || !ws.relationships[mr]) return r;
+    freeRels.delete(br.id);
+    return { ...applyChanged(ws.relationships[mr], br, r, RELATIONSHIP_FIELDS), id: r.id, source: r.source, target: r.target };
+  });
+
+  const view = ws.views[viewId];
+  const views = (edited.views ?? []).map((v, i) => (view && base.views?.[i] && base.views[i].name === v.name ? { ...v, name: view.name } : v));
+  const representable = { elements: new Set(anchor.elements.values()), relationships: new Set(anchor.relationships.values()) };
+  return { patch: { ...edited, elements, relationships, views }, hints, representable };
 }

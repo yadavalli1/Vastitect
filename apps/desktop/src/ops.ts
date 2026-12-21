@@ -156,31 +156,19 @@ export function createConnected(viewId: Id, from: Id) {
  */
 export function deleteSelection(fromModel = false) {
   const { selection, activeView } = app.getState();
-  const ws = model.state;
   const cmds: Command[] = [];
-  let kept = 0;
-  let dropped = 0;
   for (const id of selection.relationships) {
     if (id.startsWith("implied:")) continue;
     cmds.push({ type: "removeRelationship", id });
   }
-  for (const id of selection.elements) {
-    const elsewhere = viewsContaining(ws, id).filter((v) => v.id !== activeView).length;
-    // An element on no other view would be left in the model with no diagram, so plain Delete
-    // removes it from the model too, and says so.
-    if (fromModel || !elsewhere || !activeView) {
-      cmds.push({ type: "removeElement", id });
-      if (!fromModel && activeView) dropped++;
-    } else {
-      cmds.push({ type: "removeNode", view: activeView, element: id });
-      kept++;
-    }
-  }
+  // Delete takes elements off this view and keeps them in the model (the Model list still has them);
+  // only Shift+Delete removes them from the model, with their relationships (#66). A selected
+  // relationship is deleted, as the canvas menu's "Delete relationship" says.
+  for (const id of selection.elements) cmds.push(fromModel || !activeView ? { type: "removeElement", id } : { type: "removeNode", view: activeView, element: id });
   if (!cmds.length) return;
   dispatch(cmds, t("Delete"));
   select();
-  if (kept) toast(t("Removed from this view. Still used in other views (Shift+Delete removes from the model)."));
-  else if (dropped) toast(t("Removed from the model too, since no other view shows it. Undo brings it back."));
+  if (!fromModel && activeView && selection.elements.length) toast(t("Removed from this view. Still in the model (Shift+Delete removes from the model)."));
 }
 
 interface ClipboardData {

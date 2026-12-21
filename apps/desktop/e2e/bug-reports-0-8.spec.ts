@@ -183,3 +183,18 @@ test("a cost overlay follows undo, and fact sheets can be shown in diagrams (#79
   await expect(page.getByTestId("overlay-banner")).toContainText("Fact sheets: Order");
   await expect(page.locator(".vnode.tone-info").first()).toBeVisible();
 });
+
+test("Delete removes an element from the view only; Shift+Delete removes it from the model (#66)", async ({ page }) => {
+  await page.goto("/");
+  await newWorkspace(page, "bug-delete");
+  await newView(page, "Generic", "Sketch");
+  await addBoxes(page, 2);
+  await node(page, "Box 2").click();
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".react-flow__node")).toHaveCount(1);
+  expect(Object.keys((await state(page)).elements)).toHaveLength(2);
+  await node(page, "Box").click();
+  await page.keyboard.press("Shift+Delete");
+  await expect(page.locator(".react-flow__node")).toHaveCount(0);
+  expect(Object.keys((await state(page)).elements)).toHaveLength(1);
+});

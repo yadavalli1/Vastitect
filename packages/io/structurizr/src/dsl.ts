@@ -112,12 +112,15 @@ export function parseDsl(text: string): ModelPatch {
     }
   };
 
+  const sourceKeys: Record<Id, string> = {};
   const register = (ident: string | undefined, el: Element, scope: Scope[]) => {
     byId.set(el.id, el);
     elements.push(el);
     if (!ident) return undefined;
     const parentPath = [...scope].reverse().find((s) => s.path)?.path;
     const path = hierarchical && parentPath ? `${parentPath}.${ident}` : ident;
+    // The identifier, nested under its parent's, is what an editor keeps when a name changes.
+    sourceKeys[el.id] = (parentPath ? `${parentPath}.${ident}` : ident).toLowerCase();
     idents.set(path.toLowerCase(), el.id);
     if (!idents.has(ident.toLowerCase())) idents.set(ident.toLowerCase(), el.id);
     return path;
@@ -467,7 +470,7 @@ export function parseDsl(text: string): ModelPatch {
     }
   }
   if (name) report.unshift(`Workspace "${name}": ${elements.length} elements, ${relationships.length} relationships, ${views.length} views`);
-  return { elements, relationships, views, layout: views.map((v) => v.id), report };
+  return { elements, relationships, views, layout: views.map((v) => v.id), report, sourceKeys };
 }
 
 /** Any line terminator, including the ones a DSL reader may split on besides \n. */

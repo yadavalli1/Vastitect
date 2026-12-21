@@ -205,25 +205,94 @@ describe("DSL export keeps model text inert", () => {
 });
 
 
-describe("editing the DSL of one view (#71)", () => {
-  it("treats a changed display name as a rename of the same element", async () => {
-    const { alignRoundTrip, syncViewFromPatch, makeRelationship, makeView } = await import("@vastitecture/core");
+describe("editing the DSL of one view (#71)", async () => {
+  const { alignRoundTrip, roundTripAnchor, syncViewFromPatch, makeRelationship, makeView } = await import("@vastitecture/core");
+  type Anchor = ReturnType<typeof roundTripAnchor>;
+
+  /** A model with two people, a system with links and typed properties, and a second view of Customer. */
+  function setup() {
     const store = new ModelStore(emptyWorkspace("Shop", ["c4"]));
     const customer = makeElement("c4:Person", "Customer", { description: "Buys things" });
-    const shop = makeElement("c4:SoftwareSystem", "Online Shop");
+    const admin = makeElement("c4:Person", "Admin");
+    const shop = makeElement("c4:SoftwareSystem", "Online Shop", {
+      links: [{ kind: "runbook", href: "https://runbooks.example/shop" }, { kind: "repo", href: "https://git.example/shop" }],
+      properties: { annualCost: 1200, tier: "gold" },
+    });
     const uses = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Browses" });
-    const view = makeView("c4", "Online Shop – context", { viewpoint: "c4:context", nodes: [{ element: customer.id, x: 0, y: 0, w: 150, h: 150 }, { element: shop.id, x: 300, y: 0, w: 150, h: 80 }], edges: [{ relationship: uses.id }] });
-    store.dispatch([{ type: "addElement", element: customer }, { type: "addElement", element: shop }, { type: "addRelationship", relationship: uses }, { type: "addView", view }]);
-    const ws = store.state;
-    const text = writeDsl(ws, { view: view.id, typeOf: c4TypeOf(ws) });
-    expect(text).toMatch(/person "Customer"/);
-    const { patch, hints, representable } = alignRoundTrip(ws, view.id, parseDsl(text), parseDsl(text.replace('person "Customer"', 'person "QA Customer"')));
-    store.dispatch(syncViewFromPatch(ws, view.id, patch, undefined, { hints, representable }));
+    const manages = makeRelationship("c4:Uses", admin.id, shop.id, { label: "Manages" });
+    const view = makeView("c4", "Online Shop – context", {
+      viewpoint: "c4:context",
+      nodes: [{ element: customer.id, x: 0, y: 0, w: 150, h: 150 }, { element: admin.id, x: 0, y: 300, w: 150, h: 150 }, { element: shop.id, x: 300, y: 0, w: 200, h: 110 }],
+      edges: [{ relationship: uses.id }, { relationship: manages.id }],
+    });
+    const other = makeView("c4", "Customers", { viewpoint: "c4:context", nodes: [{ element: customer.id, x: 0, y: 0, w: 150, h: 150 }] });
+    store.dispatch([
+      ...[customer, admin, shop].map((element) => ({ type: "addElement" as const, element })),
+      { type: "addRelationship", relationship: uses },
+      { type: "addRelationship", relationship: manages },
+      { type: "addView", view },
+      { type: "addView", view: other },
+    ]);
+    const text = writeDsl(store.state, { view: view.id, typeOf: c4TypeOf(store.state) });
+    let anchor: Anchor = roundTripAnchor(store.state, view.id, parseDsl(text));
+    /** Apply edited text as the code pane does, keeping the anchor up to date. */
+    const edit = (next: string) => {
+      const edited = parseDsl(next);
+      const { patch, hints, representable } = alignRoundTrip(store.state, view.id, anchor, edited);
+      store.dispatch(syncViewFromPatch(store.state, view.id, patch, undefined, { hints, representable }));
+      anchor = roundTripAnchor(store.state, view.id, edited, hints);
+    };
+    return { store, customer, admin, shop, uses, view, other, text, edit };
+  }
+
+  it("treats a changed display name as a rename of the same element", () => {
+    const { store, customer, uses, view, text, edit } = setup();
+    expect(text).toMatch(/customer = person "Customer"/);
+    edit(text.replace('person "Customer"', 'person "QA Customer"'));
     const after = store.state;
-    expect(Object.keys(after.elements)).toHaveLength(2);
+    expect(Object.keys(after.elements)).toHaveLength(3);
     expect(after.elements[customer.id]).toMatchObject({ name: "QA Customer", description: "Buys things" });
-    expect(after.views[view.id].nodes).toHaveLength(2);
-    expect(Object.values(after.relationships)).toEqual([expect.objectContaining({ id: uses.id, source: customer.id })]);
+    expect(after.views[view.id].nodes).toHaveLength(3);
+    expect(after.relationships[uses.id]).toMatchObject({ source: customer.id, label: "Browses" });
+  });
+
+  it("keeps links and typed properties the DSL writes lossily when only the name changes", () => {
+    const { store, shop, text, edit } = setup();
+    const before = store.state.elements[shop.id];
+    edit(text.replace('softwareSystem "Online Shop"', 'softwareSystem "Web Shop"'));
+    const after = store.state.elements[shop.id];
+    expect(after.name).toBe("Web Shop");
+    expect(after.links).toEqual(before.links);
+    expect(after.properties).toEqual(before.properties);
+    expect(after.properties.annualCost).toBe(1200);
+  });
+
+  it("keeps edits in step over several applies, as when typing", () => {
+    const { store, customer, text, edit } = setup();
+    const t1 = text.replace('person "Customer"', 'person "QA Customer"');
+    edit(t1);
+    edit(t1.replace('"Buys things"', '"Buys more things"'));
+    expect(store.state.elements[customer.id]).toMatchObject({ name: "QA Customer", description: "Buys more things" });
+    expect(Object.keys(store.state.elements)).toHaveLength(3);
+  });
+
+  it("a new identifier is a new element: the old one is left as it is elsewhere", () => {
+    const { store, customer, view, other, text, edit } = setup();
+    edit(text.replace('customer = person "Customer"', 'auditor = person "Auditor"').replace(/\bcustomer\b/g, "auditor"));
+    const after = store.state;
+    expect(after.elements[customer.id].name).toBe("Customer");
+    expect(after.views[other.id].nodes.map((n) => n.element)).toEqual([customer.id]);
+    const auditor = Object.values(after.elements).find((e) => e.name === "Auditor");
+    expect(auditor).toBeDefined();
+    expect(after.views[view.id].nodes.some((n) => n.element === auditor!.id)).toBe(true);
+    expect(after.views[view.id].nodes.some((n) => n.element === customer.id)).toBe(false);
+  });
+
+  it("renaming two people at once keeps each with its own declaration", () => {
+    const { store, customer, admin, text, edit } = setup();
+    edit(text.replace('person "Customer"', 'person "Zed"').replace('person "Admin"', 'person "Alpha"'));
+    expect(store.state.elements[customer.id].name).toBe("Zed");
+    expect(store.state.elements[admin.id].name).toBe("Alpha");
   });
 });
 

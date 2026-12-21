@@ -347,7 +347,9 @@ export interface CmlOptions {
   typeOf(el: Element): string | undefined;
 }
 
-const ident = (name: string) => {
+const ident = (raw: string) => {
+  // Accented letters keep their base letter (Café -> Cafe) rather than being dropped.
+  const name = raw.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
   const s = name.replace(/[^A-Za-z0-9_ ]+/g, " ").trim().split(/\s+/).map((w, i) => (i === 0 && /^[A-Za-z_]\w*$/.test(name) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join("");
   return /^[A-Za-z_]/.test(s) ? s : "X" + s;
 };

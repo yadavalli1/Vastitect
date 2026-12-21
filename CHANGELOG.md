@@ -13,12 +13,16 @@
 - A Shift-drag marquee selection updates the inspector and the selection count (#64).
 - Dragging from the palette or the model list onto the canvas works in the desktop app: the window no
   longer swallows in-app drops (#65).
-- Plain Delete on an element no other view shows says that it was removed from the model too (#66).
+- Delete removes elements from the view only and keeps them in the model; Shift+Delete removes them from
+  the model (#66).
 - Collapsing a container shrinks it to its own size; expanding grows it to fit its children (#67).
 - New Box layout, which packs elements in rows (#68).
 - Lifecycle dates out of order are flagged in the inspector and in Problems (#69).
-- Editing a view as CML or Structurizr DSL changes only what was edited: renaming a declaration renames
-  the element, and shapes or relationships the language cannot express are no longer dropped (#70, #71).
+- Editing a view as CML or Structurizr DSL changes only what was edited: each edit is compared with the
+  text it was made from, so a changed display name renames the element (a new DSL identifier is a new
+  element), links and typed properties the language writes lossily keep their values, removing a context
+  from a CML map's contains removes it, and shapes or relationships the language cannot express are no
+  longer dropped (#70, #71).
 - The Decisions page shows the file a decision is really stored in (#72).
 - GitHub discovery sends a User-Agent, which GitHub requires (#73).
 - An element made from the keyboard, or one being renamed, is scrolled into view (#74).
