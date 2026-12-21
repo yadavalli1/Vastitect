@@ -299,13 +299,32 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
   });
   const m = (id: Id) => remap.get(id) ?? id;
   for (const e of elements) if (e.parent) e.parent = m(e.parent);
-  const existing = new Map(Object.values(ws.relationships).map((r) => [`${r.type}|${r.source}|${r.target}`, r]));
-  const relationships = (patch.relationships ?? []).map((r) => {
+  // Several relationships can join the same pair with the same type (Orders and Returns): each one
+  // in the patch takes its own, the one with the same label first, and none is taken twice.
+  const existing = new Map<string, Relationship[]>();
+  for (const r of Object.values(ws.relationships)) {
+    const k = `${r.type}|${r.source}|${r.target}`;
+    existing.set(k, [...(existing.get(k) ?? []), r]);
+  }
+  const taken = new Set<Id>();
+  for (const r of patch.relationships ?? []) {
+    const hinted = hints?.get(r.id);
+    if (hinted && ws.relationships[hinted]) taken.add(hinted);
+  }
+  const ends = (patch.relationships ?? []).map((r) => ({ ...r, source: m(r.source), target: m(r.target) }));
+  const matches = new Map<number, Relationship>();
+  for (const sameLabel of [true, false])
+    ends.forEach((next, i) => {
+      if (matches.has(i) || (hints?.get(next.id) && ws.relationships[hints.get(next.id)!])) return;
+      const found = (existing.get(`${next.type}|${next.source}|${next.target}`) ?? []).find((x) => !taken.has(x.id) && (!sameLabel || (x.label ?? "") === (next.label ?? "")));
+      if (found) (matches.set(i, found), taken.add(found.id));
+    });
+  const relationships = (patch.relationships ?? []).map((r, i) => {
     const next = { ...r, source: m(r.source), target: m(r.target) };
     // Hinted like an element: complete as it is, so a label cleared in the text stays cleared.
     const hinted = hints?.get(r.id);
     if (hinted && ws.relationships[hinted]) return { ...next, id: hinted };
-    const match = existing.get(`${next.type}|${next.source}|${next.target}`);
+    const match = matches.get(i);
     return match ? { ...match, ...next, id: match.id, label: next.label ?? match.label } : next;
   });
   const relMap = new Map((patch.relationships ?? []).map((r, i) => [r.id, relationships[i].id]));

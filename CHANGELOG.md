@@ -24,7 +24,9 @@
   from a CML map's contains removes it, and shapes or relationships the language cannot express are no
   longer dropped (#70, #71). Leaving an element out of a DSL view's include keeps its relationships in
   the model, a cleared relationship label stays cleared, and what CML writes in another form (a
-  container as a Module) no longer comes back as new elements.
+  container as a Module) no longer comes back as new elements. Elements with the same name under
+  different parents (each system's API) and parallel relationships between the same pair keep their
+  own identities, so an edit never changes the wrong one.
 - The Decisions page shows the file a decision is really stored in (#72).
 - GitHub discovery sends a User-Agent, which GitHub requires (#73).
 - An element made from the keyboard, or one being renamed, is scrolled into view (#74).

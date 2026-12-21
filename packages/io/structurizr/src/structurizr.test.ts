@@ -328,3 +328,71 @@ describe("malformed DSL (#77)", () => {
     expect(parseDsl('workspace {\nmodel {\na = person "QA"\n}\n}\n').elements).toHaveLength(1);
   });
 });
+
+describe("identity in DSL round trips (third review)", async () => {
+  const { alignRoundTrip, roundTripAnchor, syncViewFromPatch, makeRelationship, makeView } = await import("@vastitecture/core");
+  type Anchor = ReturnType<typeof roundTripAnchor>;
+  const session = (store: ModelStore, viewId: string) => {
+    const text = writeDsl(store.state, { view: viewId, typeOf: c4TypeOf(store.state) });
+    let anchor: Anchor = roundTripAnchor(store.state, viewId, parseDsl(text));
+    const edit = (next: string) => {
+      const edited = parseDsl(next);
+      const { patch, hints, representable } = alignRoundTrip(store.state, viewId, anchor, edited);
+      store.dispatch(syncViewFromPatch(store.state, viewId, patch, undefined, { hints, representable }));
+      anchor = roundTripAnchor(store.state, viewId, edited, hints);
+    };
+    return { text, edit };
+  };
+
+  function twoApis(both: boolean) {
+    const store = new ModelStore(emptyWorkspace("Two", ["c4"]));
+    // Beta first, so a match by name alone would find Beta's API before Alpha's.
+    const beta = makeElement("c4:SoftwareSystem", "Beta");
+    const betaApi = makeElement("c4:Container", "API", { parent: beta.id });
+    const alpha = makeElement("c4:SoftwareSystem", "Alpha");
+    const alphaApi = makeElement("c4:Container", "API", { parent: alpha.id });
+    const shown = both ? [alpha, alphaApi, beta, betaApi] : [alpha, alphaApi];
+    const view = makeView("c4", "Containers", {
+      viewpoint: "c4:container",
+      nodes: shown.map((e, i) => ({ element: e.id, x: i * 300, y: 0, w: 200, h: 120, ...(e.parent ? { parent: e.parent } : {}) })),
+    });
+    store.dispatch([...[beta, betaApi, alpha, alphaApi].map((element) => ({ type: "addElement" as const, element })), { type: "addView", view }]);
+    return { store, alphaApi, betaApi, ...session(store, view.id) };
+  }
+
+  for (const both of [false, true])
+    it(`renaming Alpha's API leaves Beta's alone (${both ? "both systems shown" : "only Alpha shown"})`, () => {
+      const { store, alphaApi, betaApi, text, edit } = twoApis(both);
+      // The API declared inside Alpha's block.
+      const at = text.indexOf('softwareSystem "Alpha"');
+      const i = text.indexOf('container "API"', at);
+      edit(text.slice(0, i) + 'container "Public API"' + text.slice(i + 'container "API"'.length));
+      expect(store.state.elements[alphaApi.id].name).toBe("Public API");
+      expect(store.state.elements[betaApi.id].name).toBe("API");
+      expect(Object.keys(store.state.elements)).toHaveLength(4);
+    });
+
+  it("editing one of two relationships between the same pair edits that one", () => {
+    const store = new ModelStore(emptyWorkspace("Pair", ["c4"]));
+    const alice = makeElement("c4:Person", "Alice");
+    const shop = makeElement("c4:SoftwareSystem", "Shop");
+    const orders = makeRelationship("c4:Uses", alice.id, shop.id, { label: "Orders" });
+    const returns = makeRelationship("c4:Uses", alice.id, shop.id, { label: "Returns" });
+    const view = makeView("c4", "Context", {
+      viewpoint: "c4:context",
+      nodes: [{ element: alice.id, x: 0, y: 0, w: 150, h: 150 }, { element: shop.id, x: 300, y: 0, w: 200, h: 110 }],
+      edges: [{ relationship: orders.id }, { relationship: returns.id }],
+    });
+    store.dispatch([alice, shop].map((element) => ({ type: "addElement" as const, element })));
+    store.dispatch([{ type: "addRelationship", relationship: orders }, { type: "addRelationship", relationship: returns }, { type: "addView", view }]);
+    const { text, edit } = session(store, view.id);
+    edit(text.replace('"Orders"', '"Purchases"'));
+    expect(store.state.relationships[orders.id].label).toBe("Purchases");
+    expect(store.state.relationships[returns.id].label).toBe("Returns");
+    expect(Object.keys(store.state.relationships)).toHaveLength(2);
+    // And the other way round, after the first edit.
+    edit(text.replace('"Orders"', '"Purchases"').replace('"Returns"', '"Refunds"'));
+    expect(store.state.relationships[orders.id].label).toBe("Purchases");
+    expect(store.state.relationships[returns.id].label).toBe("Refunds");
+  });
+});

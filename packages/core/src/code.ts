@@ -313,29 +313,36 @@ export function roundTripAnchor(ws: Workspace, viewId: Id, patch: ModelPatch, kn
   } else {
     const pool = Object.values(ws.elements).sort((a, b) => Number(shown.has(b.id)) - Number(shown.has(a.id)));
     const used = new Set<Id>();
+    // Parents before children, so a declaration nested in another is matched under its parent's
+    // element: two systems that each hold an "API" keep their own.
+    const decls = patch.elements ?? [];
+    const byId = new Map(decls.map((b) => [b.id, b]));
+    const depth = (b: Element, n = 0): number => (b.parent && byId.has(b.parent) && n < 32 ? depth(byId.get(b.parent)!, n + 1) : n);
+    const ordered = [...decls].sort((a, b) => depth(a) - depth(b));
+    // Where the declaration's parent is known, the element must be under that parent's element.
+    const sameParent = (e: Element, b: Element) => !b.parent || !hints.has(b.parent) || e.parent === hints.get(b.parent);
     const passes: ((e: Element, b: Element) => boolean)[] = [
       (e, b) => e.type === b.type && e.name === b.name,
       (e, b) => e.type === b.type && loose(e.name) === loose(b.name),
       (e, b) => shown.has(e.id) && loose(e.name) === loose(b.name),
+      // What the language writes as another kind of thing (CML writes a container inside a context
+      // as a Module): the same spelling under the same parent.
+      (e, b) => !!b.parent && hints.has(b.parent) && loose(e.name) === loose(b.name),
     ];
-    // Last, what the language writes as another kind of thing (CML writes a container inside a
-    // context as a Module): the same spelling under the same parent, when only one element fits.
-    const underSameParent = (e: Element, b: Element) => !!b.parent && hints.has(b.parent) && e.parent === hints.get(b.parent) && loose(e.name) === loose(b.name);
-    for (const pass of passes)
-      for (const b of patch.elements ?? []) {
-        if (hints.has(b.id)) continue;
-        const m = pool.find((e) => !used.has(e.id) && pass(e, b));
-        if (m) (hints.set(b.id, m.id), used.add(m.id));
+    // Stricter passes first over every declaration, so a loose match never takes an element that
+    // an exact one would have. A declaration whose parent is not matched yet waits for it; only at
+    // the end may it match without its parent.
+    const unmatchedParent = (b: Element) => !!b.parent && byId.has(b.parent) && !hints.has(b.parent);
+    for (const relaxed of [false, true])
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const pass of passes)
+          for (const b of ordered) {
+            if (hints.has(b.id) || (!relaxed && unmatchedParent(b))) continue;
+            const m = pool.find((e) => !used.has(e.id) && sameParent(e, b) && pass(e, b));
+            if (m) (hints.set(b.id, m.id), used.add(m.id), (grew = true));
+          }
       }
-    // Parents first, so a nested declaration can find its element under its parent's.
-    for (let round = 0, grew = true; grew && round < 8; round++) {
-      grew = false;
-      for (const b of patch.elements ?? []) {
-        if (hints.has(b.id)) continue;
-        const fits = pool.filter((e) => !used.has(e.id) && underSameParent(e, b));
-        if (fits.length === 1) (hints.set(b.id, fits[0].id), used.add(fits[0].id), (grew = true));
-      }
-    }
   }
   // Re-key with the model's own names and types, so relationships match by their ends.
   const fixed: ModelPatch = { ...patch, elements: (patch.elements ?? []).map((b) => (hints.has(b.id) ? { ...b, name: ws.elements[hints.get(b.id)!].name, type: ws.elements[hints.get(b.id)!].type } : b)) };
@@ -423,11 +430,19 @@ export function alignRoundTrip(ws: Workspace, viewId: Id, anchor: RoundTripAncho
   // Relationships: the same one when its type and both ends are the same declarations.
   const baseRels = base.relationships ?? [];
   const freeRels = new Set(baseRels.map((r) => r.id));
+  // Parallel relationships (two between the same pair, of the same type) pair up by label first, so
+  // editing one label edits that relationship and not its neighbour.
+  const relPair = new Map<Id, (typeof baseRels)[number]>();
+  for (const sameLabel of [true, false])
+    for (const r of edited.relationships ?? []) {
+      if (relPair.has(r.id)) continue;
+      const [s, t] = [editToBase.get(r.source), editToBase.get(r.target)];
+      const br = s && t ? baseRels.find((x) => freeRels.has(x.id) && x.type === r.type && x.source === s && x.target === t && (!sameLabel || (x.label ?? "") === (r.label ?? ""))) : undefined;
+      if (br) (relPair.set(r.id, br), freeRels.delete(br.id));
+    }
   const relEcho = new Set<Id>();
   const relationships = (edited.relationships ?? []).flatMap((r) => {
-    const [s, t] = [editToBase.get(r.source), editToBase.get(r.target)];
-    const br = s && t ? baseRels.find((x) => freeRels.has(x.id) && x.type === r.type && x.source === s && x.target === t) : undefined;
-    if (br) freeRels.delete(br.id);
+    const br = relPair.get(r.id);
     const mr = br && anchor.relationships.get(br.id);
     if (br && !mr && (echo.has(r.source) || echo.has(r.target) || unchanged(br, r, RELATIONSHIP_FIELDS))) return (relEcho.add(r.id), []);
     if (echo.has(r.source) || echo.has(r.target)) return (relEcho.add(r.id), []);
