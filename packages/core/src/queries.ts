@@ -302,6 +302,9 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
   const existing = new Map(Object.values(ws.relationships).map((r) => [`${r.type}|${r.source}|${r.target}`, r]));
   const relationships = (patch.relationships ?? []).map((r) => {
     const next = { ...r, source: m(r.source), target: m(r.target) };
+    // Hinted like an element: complete as it is, so a label cleared in the text stays cleared.
+    const hinted = hints?.get(r.id);
+    if (hinted && ws.relationships[hinted]) return { ...next, id: hinted };
     const match = existing.get(`${next.type}|${next.source}|${next.target}`);
     return match ? { ...match, ...next, id: match.id, label: next.label ?? match.label } : next;
   });

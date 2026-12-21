@@ -22,7 +22,9 @@
   text it was made from, so a changed display name renames the element (a new DSL identifier is a new
   element), links and typed properties the language writes lossily keep their values, removing a context
   from a CML map's contains removes it, and shapes or relationships the language cannot express are no
-  longer dropped (#70, #71).
+  longer dropped (#70, #71). Leaving an element out of a DSL view's include keeps its relationships in
+  the model, a cleared relationship label stays cleared, and what CML writes in another form (a
+  container as a Module) no longer comes back as new elements.
 - The Decisions page shows the file a decision is really stored in (#72).
 - GitHub discovery sends a User-Agent, which GitHub requires (#73).
 - An element made from the keyboard, or one being renamed, is scrolled into view (#74).

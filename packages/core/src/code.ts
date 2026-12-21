@@ -269,7 +269,12 @@ export function syncViewFromPatch(
     const cur = view.edges.find((e) => e.relationship === id);
     if (!cur || cur.order !== orders.get(id)) cmds.push({ type: "putEdge", view: viewId, edge: { ...(cur ?? {}), relationship: id, ...(orders.get(id) !== undefined ? { order: orders.get(id) } : {}) } });
   }
-  for (const e of view.edges) if (!edges.has(e.relationship) && canDropEdge(e.relationship)) cmds.push(dropRelationship(ws, viewId, e.relationship));
+  // A relationship the text still declares only leaves this view (its end was left out of the view);
+  // one whose declaration was deleted leaves the model too, unless another view shows it.
+  const declared = new Set((p.relationships ?? []).map((r) => r.id));
+  for (const e of view.edges)
+    if (!edges.has(e.relationship) && canDropEdge(e.relationship))
+      cmds.push(declared.has(e.relationship) ? { type: "removeEdge", view: viewId, relationship: e.relationship } : dropRelationship(ws, viewId, e.relationship));
   if (source && source.name !== view.name && source.properties.key === undefined) cmds.push({ type: "updateView", id: viewId, patch: { name: source.name } });
   return cmds;
 }
@@ -313,12 +318,24 @@ export function roundTripAnchor(ws: Workspace, viewId: Id, patch: ModelPatch, kn
       (e, b) => e.type === b.type && loose(e.name) === loose(b.name),
       (e, b) => shown.has(e.id) && loose(e.name) === loose(b.name),
     ];
+    // Last, what the language writes as another kind of thing (CML writes a container inside a
+    // context as a Module): the same spelling under the same parent, when only one element fits.
+    const underSameParent = (e: Element, b: Element) => !!b.parent && hints.has(b.parent) && e.parent === hints.get(b.parent) && loose(e.name) === loose(b.name);
     for (const pass of passes)
       for (const b of patch.elements ?? []) {
         if (hints.has(b.id)) continue;
         const m = pool.find((e) => !used.has(e.id) && pass(e, b));
         if (m) (hints.set(b.id, m.id), used.add(m.id));
       }
+    // Parents first, so a nested declaration can find its element under its parent's.
+    for (let round = 0, grew = true; grew && round < 8; round++) {
+      grew = false;
+      for (const b of patch.elements ?? []) {
+        if (hints.has(b.id)) continue;
+        const fits = pool.filter((e) => !used.has(e.id) && underSameParent(e, b));
+        if (fits.length === 1) (hints.set(b.id, fits[0].id), used.add(fits[0].id), (grew = true));
+      }
+    }
   }
   // Re-key with the model's own names and types, so relationships match by their ends.
   const fixed: ModelPatch = { ...patch, elements: (patch.elements ?? []).map((b) => (hints.has(b.id) ? { ...b, name: ws.elements[hints.get(b.id)!].name, type: ws.elements[hints.get(b.id)!].type } : b)) };
@@ -380,13 +397,23 @@ export function alignRoundTrip(ws: Workspace, viewId: Id, anchor: RoundTripAncho
     if (m && ws.elements[m]) hints.set(e, m);
   }
   const toModel = (id: Id | undefined) => (id === undefined ? undefined : hints.get(id) ?? id);
-  const elements = (edited.elements ?? []).map((e) => {
+  // A declaration the anchor could not tie to the model is how the language spelled something it
+  // cannot express (a container written as a CML Module…). Left as it was, it stands for nothing new.
+  const unchanged = <T extends { properties: Record<string, unknown> }>(a: T, b: T, fields: readonly string[]) =>
+    fields.every((k) => !differs((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) && !differs(a.properties, b.properties);
+  const echo = new Set<Id>();
+  for (const e of edited.elements ?? []) {
+    const bid = editToBase.get(e.id);
+    const b = bid && baseById.get(bid);
+    if (b && !anchor.elements.has(b.id) && unchanged(b, e, ELEMENT_FIELDS) && (e.parent ? editToBase.get(e.parent) : undefined) === b.parent) echo.add(e.id);
+  }
+  const elements = (edited.elements ?? []).filter((e) => !echo.has(e.id)).map((e) => {
     const m = hints.get(e.id);
     if (!m) return e;
     const b = baseById.get(editToBase.get(e.id)!)!;
     const out = applyChanged(ws.elements[m], b, e, ELEMENT_FIELDS);
     const [was, now] = [b.parent && (anchor.elements.get(b.parent) ?? b.parent), toModel(e.parent)];
-    if (was !== now) {
+    if (was !== now && !(e.parent && echo.has(e.parent))) {
       if (now) out.parent = now;
       else delete out.parent;
     }
@@ -396,17 +423,26 @@ export function alignRoundTrip(ws: Workspace, viewId: Id, anchor: RoundTripAncho
   // Relationships: the same one when its type and both ends are the same declarations.
   const baseRels = base.relationships ?? [];
   const freeRels = new Set(baseRels.map((r) => r.id));
-  const relationships = (edited.relationships ?? []).map((r) => {
+  const relEcho = new Set<Id>();
+  const relationships = (edited.relationships ?? []).flatMap((r) => {
     const [s, t] = [editToBase.get(r.source), editToBase.get(r.target)];
     const br = s && t ? baseRels.find((x) => freeRels.has(x.id) && x.type === r.type && x.source === s && x.target === t) : undefined;
+    if (br) freeRels.delete(br.id);
     const mr = br && anchor.relationships.get(br.id);
-    if (!br || !mr || !ws.relationships[mr]) return r;
-    freeRels.delete(br.id);
-    return { ...applyChanged(ws.relationships[mr], br, r, RELATIONSHIP_FIELDS), id: r.id, source: r.source, target: r.target };
+    if (br && !mr && (echo.has(r.source) || echo.has(r.target) || unchanged(br, r, RELATIONSHIP_FIELDS))) return (relEcho.add(r.id), []);
+    if (echo.has(r.source) || echo.has(r.target)) return (relEcho.add(r.id), []);
+    if (!br || !mr || !ws.relationships[mr]) return [r];
+    hints.set(r.id, mr);
+    return [{ ...applyChanged(ws.relationships[mr], br, r, RELATIONSHIP_FIELDS), id: r.id, source: r.source, target: r.target }];
   });
 
   const view = ws.views[viewId];
-  const views = (edited.views ?? []).map((v, i) => (view && base.views?.[i] && base.views[i].name === v.name ? { ...v, name: view.name } : v));
+  const views = (edited.views ?? []).map((v, i) => ({
+    ...v,
+    name: view && base.views?.[i] && base.views[i].name === v.name ? view.name : v.name,
+    nodes: v.nodes.filter((n) => !echo.has(n.element)).map((n) => (n.parent && echo.has(n.parent) ? (({ parent: _p, ...rest }) => rest)(n) : n)),
+    edges: v.edges.filter((e) => !relEcho.has(e.relationship)),
+  }));
   const representable = { elements: new Set(anchor.elements.values()), relationships: new Set(anchor.relationships.values()) };
   return { patch: { ...edited, elements, relationships, views }, hints, representable };
 }

@@ -69,7 +69,14 @@ test("a marquee selection reaches the inspector and the status bar (#64)", async
   await newWorkspace(page, "bug-marquee");
   await newView(page, "Generic", "Sketch");
   await addBoxes(page, 2);
-  const boxes = await Promise.all((await page.locator(".react-flow__node").all()).map(async (n) => (await n.boundingBox())!));
+  // Start from nothing selected, with the viewport settled, so the marquee is the only selection.
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => (window as any).__vastitecture.app.setState({ selection: { elements: [], relationships: [] } }));
+  await expect.poll(async () => (await appState(page)).selection.elements.length).toBe(0);
+  const measure = async () => Promise.all((await page.locator(".react-flow__node").all()).map(async (n) => (await n.boundingBox())!));
+  let last = "";
+  await expect.poll(async () => { const now = JSON.stringify(await measure()); const settled = now === last; last = now; return settled; }, { intervals: [250] }).toBe(true);
+  const boxes = await measure();
   const x0 = Math.min(...boxes.map((b) => b.x)) - 20, y0 = Math.min(...boxes.map((b) => b.y)) - 20;
   const x1 = Math.max(...boxes.map((b) => b.x + b.width)) + 20, y1 = Math.max(...boxes.map((b) => b.y + b.height)) + 20;
   await page.keyboard.down("Shift");

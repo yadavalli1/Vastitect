@@ -294,6 +294,30 @@ describe("editing the DSL of one view (#71)", async () => {
     expect(store.state.elements[customer.id].name).toBe("Zed");
     expect(store.state.elements[admin.id].name).toBe("Alpha");
   });
+
+  it("leaving an element out of the view keeps its relationships in the model", () => {
+    const { store, admin, uses, view, text, edit } = setup();
+    const include = /include ([^\n]+)/.exec(text)![1];
+    edit(text.replace(include, include.split(/\s+/).filter((x) => x !== "customer").join(" ")));
+    const after = store.state;
+    expect(after.relationships[uses.id]).toBeTruthy();
+    expect(after.views[view.id].edges.map((e) => e.relationship)).not.toContain(uses.id);
+    expect(after.views[view.id].nodes.map((n) => n.element)).toContain(admin.id);
+    expect(Object.keys(after.elements)).toHaveLength(3);
+  });
+
+  it("deleting a relationship's declaration removes it", () => {
+    const { store, uses, text, edit } = setup();
+    edit(text.split("\n").filter((l) => !/customer -> /.test(l)).join("\n"));
+    expect(store.state.relationships[uses.id]).toBeUndefined();
+  });
+
+  it("clearing a relationship's label clears it", () => {
+    const { store, uses, text, edit } = setup();
+    edit(text.replace(/(customer -> \w+) "Browses"/, "$1"));
+    expect(store.state.relationships[uses.id].label).toBeUndefined();
+    expect(Object.keys(store.state.relationships)).toHaveLength(2);
+  });
 });
 
 describe("malformed DSL (#77)", () => {
