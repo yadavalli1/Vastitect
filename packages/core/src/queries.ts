@@ -273,6 +273,11 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
     byName.set(`${e.type}|${e.name}`, e);
   }
   const remap = new Map<Id, Id>();
+  const claimed = new Set<Id>();
+  for (const e of patch.elements ?? []) {
+    const hinted = hints?.get(e.id);
+    if (hinted && ws.elements[hinted]) claimed.add(hinted);
+  }
   const elements = (patch.elements ?? []).map((e) => {
     // A hint (from a text editor that knows which declaration was edited) names the element, and the
     // patch element is then complete: it replaces the model's as it is, with no merging.
@@ -281,8 +286,16 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
       remap.set(e.id, hinted);
       return { ...e, id: hinted };
     }
-    const match = (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
+    let match = (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
+    // From a text editor (hints given), a declaration the editor could not tie to an element is new
+    // unless the same-named element sits under the same parent and no other declaration has it: a
+    // new "API" in Alpha is not Beta's "API".
+    if (match && hints) {
+      const parent = e.parent && (hints.get(e.parent) ?? remap.get(e.parent) ?? e.parent);
+      if (claimed.has(match.id) || (match.parent ?? undefined) !== (parent || undefined)) match = undefined;
+    }
     if (!match) return e;
+    if (hints) claimed.add(match.id);
     remap.set(e.id, match.id);
     return {
       ...match,
@@ -313,10 +326,15 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
   }
   const ends = (patch.relationships ?? []).map((r) => ({ ...r, source: m(r.source), target: m(r.target) }));
   const matches = new Map<number, Relationship>();
-  for (const sameLabel of [true, false])
+  const sameAs: ((x: Relationship, r: Relationship) => boolean)[] = [
+    (x, r) => (x.label ?? "") === (r.label ?? "") && (x.technology ?? "") === (r.technology ?? ""),
+    (x, r) => (x.label ?? "") === (r.label ?? ""),
+    () => true,
+  ];
+  for (const fits of sameAs)
     ends.forEach((next, i) => {
       if (matches.has(i) || (hints?.get(next.id) && ws.relationships[hints.get(next.id)!])) return;
-      const found = (existing.get(`${next.type}|${next.source}|${next.target}`) ?? []).find((x) => !taken.has(x.id) && (!sameLabel || (x.label ?? "") === (next.label ?? "")));
+      const found = (existing.get(`${next.type}|${next.source}|${next.target}`) ?? []).find((x) => !taken.has(x.id) && fits(x, next));
       if (found) (matches.set(i, found), taken.add(found.id));
     });
   const relationships = (patch.relationships ?? []).map((r, i) => {

@@ -309,7 +309,7 @@ export function roundTripAnchor(ws: Workspace, viewId: Id, patch: ModelPatch, kn
   const shown = new Set(ws.views[viewId]?.nodes.map((n) => n.element));
   const hints = new Map<Id, Id>();
   if (known) {
-    for (const [k, v] of known) if (ws.elements[v]) hints.set(k, v);
+    for (const [k, v] of known) if (ws.elements[v] || ws.relationships[v]) hints.set(k, v);
   } else {
     const pool = Object.values(ws.elements).sort((a, b) => Number(shown.has(b.id)) - Number(shown.has(a.id)));
     const used = new Set<Id>();
@@ -344,6 +344,27 @@ export function roundTripAnchor(ws: Workspace, viewId: Id, patch: ModelPatch, kn
           }
       }
   }
+  // Relationships: of those joining the same two elements with the same type, the one on this view
+  // first (two views can each show an "Orders" between the same pair), then the most alike.
+  const onView = new Set(ws.views[viewId]?.edges.map((e) => e.relationship));
+  const takenRels = new Set([...hints.values()].filter((v) => ws.relationships[v]));
+  const same = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
+  const alike: ((x: Relationship, r: Relationship) => boolean)[] = [
+    (x, r) => onView.has(x.id) && same(x.label, r.label) && same(x.technology, r.technology),
+    (x, r) => onView.has(x.id) && same(x.label, r.label),
+    (x) => onView.has(x.id),
+    (x, r) => same(x.label, r.label) && same(x.technology, r.technology),
+    (x, r) => same(x.label, r.label),
+    () => true,
+  ];
+  const rels = Object.values(ws.relationships);
+  for (const fits of alike)
+    for (const r of patch.relationships ?? []) {
+      const [s, t] = [hints.get(r.source), hints.get(r.target)];
+      if (hints.has(r.id) || !s || !t) continue;
+      const x = rels.find((x) => !takenRels.has(x.id) && x.type === r.type && x.source === s && x.target === t && fits(x, r));
+      if (x) (hints.set(r.id, x.id), takenRels.add(x.id));
+    }
   // Re-key with the model's own names and types, so relationships match by their ends.
   const fixed: ModelPatch = { ...patch, elements: (patch.elements ?? []).map((b) => (hints.has(b.id) ? { ...b, name: ws.elements[hints.get(b.id)!].name, type: ws.elements[hints.get(b.id)!].type } : b)) };
   const rec = reconcilePatch(ws, fixed, hints);
