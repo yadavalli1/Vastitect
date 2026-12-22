@@ -207,11 +207,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # Shown in About and copied with the version, so a tester can name the exact build (#54).
-          VASTITECTURE_TAG: ${{ github.event_name == 'pull_request' && '' || (github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.8.2', github.run_number)) }}
+          VASTITECTURE_TAG: ${{ github.event_name == 'pull_request' && '' || (github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.8.3', github.run_number)) }}
         with:
           projectPath: apps/desktop
           # Empty on pull requests: build only, no tag or release.
-          tagName: ${{ github.event_name == 'pull_request' && '' || (github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.8.2', github.run_number)) }}
+          tagName: ${{ github.event_name == 'pull_request' && '' || (github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.8.3', github.run_number)) }}
           releaseName: "Vastitecture ${{ github.ref_type == 'tag' && github.ref_name || 'development build' }}"
           releaseBody: |
             What is new: see CHANGELOG.md in the repository. Installers for macOS, Windows and Linux are attached below.
@@ -289,7 +289,7 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.8.2', github.run_number) }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', '0.8.3', github.run_number) }}
         run: gh release upload "$TAG" packages/cli/dist/vastitecture.mjs vastitecture-modeling-skill.zip --clobber
 
   # After all three platforms and the CLI and skill have uploaded: checksums for every file on the draft

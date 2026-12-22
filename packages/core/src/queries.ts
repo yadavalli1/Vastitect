@@ -416,6 +416,10 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
     const hinted = hints?.get(r.id);
     if (hinted && ws.relationships[hinted]) return { ...next, id: hinted };
     const match = matches.get(i);
+    // A connector that finds what a person already drew (a depends_on matching a hand-drawn Web → Api)
+    // leaves it as drawn: its label stays, and it is not marked as found, so a later run that no longer
+    // finds the dependency does not offer to remove it (#87).
+    if (match && typeof next.properties.discoveredBy === "string" && match.properties.discoveredBy === undefined) return match;
     // From a text editor, a declaration that says exactly what an existing relationship says is that
     // relationship, as it is: the text cannot carry its properties, so they are not cleared.
     if (match && hints) return match;

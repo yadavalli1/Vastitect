@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.3
+
+### Fixes
+
+- Rediscovery no longer overwrites a relationship you drew when the source has the same dependency, and no longer offers to remove it when the dependency goes away (#87).
+
 ## 0.8.2
 
 ### Fixes

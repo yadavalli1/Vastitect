@@ -134,6 +134,25 @@ describe("Backstage", () => {
 });
 
 describe("re-running a connector", () => {
+  it("never overwrites or removes a relationship a person drew where the source has the same dependency (#87)", () => {
+    const compose = (text: string) => discoverCompose([{ name: "compose.yaml", text }], { system: "QA Compose System", environment: "Local" });
+    const without = "services:\n  web:\n    image: nginx:alpine\n  api:\n    image: example/api:latest\n";
+    const withDep = "services:\n  web:\n    image: nginx:alpine\n    depends_on: [api]\n  api:\n    image: example/api:latest\n";
+    let ws = apply(compose(without));
+    const byName = (n: string) => Object.values(ws.elements).find((e) => e.name === n)!;
+    const drawn = makeRelationship("c4:Uses", byName("Web").id, byName("Api").id, { label: "Synchronizes orders" });
+    ws = { ...ws, relationships: { ...ws.relationships, [drawn.id]: drawn } };
+    // The file gains the same dependency: the drawn relationship is kept as it is, not duplicated.
+    ws = apply(withStaleRemoved(ws, reconcilePatch(ws, compose(withDep))), ws);
+    expect(ws.relationships[drawn.id]).toEqual(drawn);
+    expect(rels(ws)).toEqual(["Web -> Api (Synchronizes orders)"]);
+    // The dependency is removed again: nothing is offered for removal, the drawn relationship stays.
+    const patch = reconcilePatch(ws, compose(without));
+    expect(staleDiscovered(ws, patch)).toEqual({ removeElements: [], removeRelationships: [] });
+    ws = apply(withStaleRemoved(ws, patch), ws);
+    expect(ws.relationships[drawn.id]).toEqual(drawn);
+  });
+
   it("offers to remove what the source no longer has, and leaves hand-drawn relationships (#87)", () => {
     const compose = (text: string) => discoverCompose([{ name: "compose.yaml", text }], { system: "QA Compose System", environment: "Local" });
     const v1 = "services:\n  web:\n    image: nginx:alpine\n    depends_on: [api]\n  api:\n    image: example/api:latest\n";
