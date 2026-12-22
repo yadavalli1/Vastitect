@@ -9,15 +9,39 @@ describe("markdown", () => {
     const html = markdownToHtml("# Title\n\nSome **bold** and `code` with a [link](https://example.com).\n\n- one\n- two\n\n```\n<script>x</script>\n```\n\n<img src=x onerror=alert(1)>");
     expect(html).toContain("<h1>Title</h1>");
     expect(html).toContain("<strong>bold</strong>");
-    expect(html).toContain('<a href="https://example.com">link</a>');
+    expect(html).toContain('<a href="https://example.com" target="_blank" rel="noopener noreferrer">link</a>');
     expect(html).toContain("<ul><li>one</li><li>two</li></ul>");
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("<img");
     expect(markdownToHtml("[x](javascript:alert(1))")).not.toContain("<a");
   });
+
+  it("never lets a link replace the page it is on", () => {
+    expect(markdownToHtml("[x](../other.md)")).toContain('target="_blank" rel="noopener noreferrer"');
+    expect(markdownToHtml("[x](#part)")).toBe('<p><a href="#part">x</a></p>');
+    // "//host" goes to another site while looking like a path in this one
+    for (const href of ["//evil.example", "/\\evil.example"]) expect(markdownToHtml(`[x](${href})`)).not.toContain("<a");
+    expect(markdownToHtml("[x](/docs/a.md)")).toContain('href="/docs/a.md"');
+  });
+
+  it("finishes on headings with Unicode line separators", () => {
+    expect(markdownToHtml("# One\u2028two\n\ntext")).toBe("<h1>One\u2028two</h1>\n<p>text</p>");
+    expect(markdownToHtml("## a\u2029")).toContain("<h2>");
+  });
 });
 
 describe("svg export", () => {
+  it("draws nodes that are inside each other instead of overflowing the stack", () => {
+    const ws = emptyWorkspace();
+    const a = makeElement("x:Box", "A"), b = makeElement("x:Box", "B");
+    Object.assign(ws.elements, { [a.id]: a, [b.id]: b });
+    const at = { x: 0, y: 0, w: 100, h: 50 };
+    const v = makeView("x", "V", { nodes: [{ element: a.id, ...at, parent: b.id }, { element: b.id, ...at, parent: a.id }] });
+    const svg = viewToSvg(ws, v, new Registry());
+    expect(svg).toContain(">A</text>");
+    expect(svg).toContain(">B</text>");
+  });
+
   it("draws every node with an accessible label and every edge", () => {
     const reg = new Registry();
     reg.registerPack({ id: "x", name: "X", elementTypes: [{ id: "x:Box", name: "Box", shape: "rect" }], relationshipTypes: [{ id: "x:Uses", name: "Uses" }], viewpoints: [] });

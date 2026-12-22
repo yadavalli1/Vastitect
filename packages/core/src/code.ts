@@ -1,6 +1,6 @@
 import { parse, stringify } from "yaml";
 import { z } from "zod";
-import { makeElement, makeRelationship, type Element, type Id, type ModelPatch, type PropertyValue, type Relationship, type View, type ViewNode, type Workspace } from "./model";
+import { makeElement, makeRelationship, type Element, type Id, type ModelPatch, type PropertyValue, type Relationship, type View, type ViewEdge, type ViewNode, type Workspace } from "./model";
 import { reconcilePatch, viewsContaining } from "./queries";
 import type { Command } from "./store";
 
@@ -131,9 +131,13 @@ export function codeToCommands(ws: Workspace, viewId: Id, text: string, sizeOf: 
   // Resolve every listed element to a model element (existing by id, existing by type+name, or new).
   const inView = new Set(view.nodes.map((n) => n.element));
   const claimed = new Set<Id>();
-  const resolved: { id: Id; isNew: boolean }[] = els.map((d) => {
-    if (d.id && ws.elements[d.id] && !claimed.has(d.id)) return (claimed.add(d.id), { id: d.id, isNew: false });
-    const existing = Object.values(ws.elements).find((e) => e.name === d.name && e.type === d.type && !claimed.has(e.id) && !inView.has(e.id));
+  // Ids first, so an entry without one never takes an element that another entry names. Without an id
+  // (it is optional) an entry is the element of that type and name in this view, else one elsewhere.
+  const byId = els.map((d) => (d.id && ws.elements[d.id] && !claimed.has(d.id) ? (claimed.add(d.id), d.id) : undefined));
+  const resolved: { id: Id; isNew: boolean }[] = els.map((d, i) => {
+    if (byId[i]) return { id: byId[i], isNew: false };
+    const alike = Object.values(ws.elements).filter((e) => e.name === d.name && e.type === d.type && !claimed.has(e.id));
+    const existing = alike.find((e) => inView.has(e.id)) ?? alike[0];
     if (existing) return (claimed.add(existing.id), { id: existing.id, isNew: false });
     const el = makeElement(d.type, d.name);
     claimed.add(el.id);
@@ -181,7 +185,6 @@ export function codeToCommands(ws: Workspace, viewId: Id, text: string, sizeOf: 
       cmds.push({ type: "putNode", view: viewId, node: next });
     } else if (!same(node, next)) cmds.push({ type: "putNode", view: viewId, node: next });
   });
-  for (const n of view.nodes) if (!claimed.has(n.element)) cmds.push(dropElement(ws, viewId, n.element));
 
   const kept = new Set<Id>();
   for (const d of doc.relationships ?? []) {
@@ -207,6 +210,8 @@ export function codeToCommands(ws: Workspace, viewId: Id, text: string, sizeOf: 
     }
   }
   for (const e of view.edges) if (!kept.has(e.relationship)) cmds.push(dropRelationship(ws, viewId, e.relationship));
+  // Elements go last: removing one removes its relationships, which may have just been moved off it.
+  for (const n of view.nodes) if (!claimed.has(n.element)) cmds.push(dropElement(ws, viewId, n.element));
 
   const vp: Partial<View> = {};
   if (doc.view !== view.name) vp.name = doc.view;
@@ -253,9 +258,22 @@ export function syncViewFromPatch(
   else for (const e of p.elements ?? []) members.set(e.id, undefined);
   const placed: ViewNode[] = view.nodes.map((n) => ({ ...n }));
   const types = new Map((p.elements ?? []).map((e) => [e.id, e.type]));
+  const parentOf = new Map((p.elements ?? []).map((e) => [e.id, e.parent]));
   for (const [id, parent] of members) {
     const cur = view.nodes.find((n) => n.element === id);
-    if (cur) continue;
+    if (cur) {
+      // Moved into another container in the text: the drawing follows. Only when the text changed it,
+      // since a view may draw an element outside its container on purpose.
+      const was = ws.elements[id]?.parent;
+      const now = types.has(id) ? parentOf.get(id) : was;
+      const inside = now && members.has(now) ? now : undefined;
+      if (now === was || cur.parent === inside) continue;
+      const node: ViewNode = { ...cur, ...freeSlot(placed.filter((n) => n.element !== id), cur.w, cur.h, inside), parent: inside };
+      if (!inside) delete node.parent;
+      placed.splice(placed.findIndex((n) => n.element === id), 1, node);
+      cmds.push({ type: "putNode", view: viewId, node });
+      continue;
+    }
     const [w, h] = sizeOf(types.get(id) ?? ws.elements[id]?.type ?? "");
     const node: ViewNode = { element: id, ...freeSlot(placed, w, h, parent), w, h, ...(parent && members.has(parent) ? { parent } : {}) };
     placed.push(node);
@@ -267,7 +285,10 @@ export function syncViewFromPatch(
   const orders = new Map(source?.edges.map((e) => [e.relationship, e.order]));
   for (const id of edges) {
     const cur = view.edges.find((e) => e.relationship === id);
-    if (!cur || cur.order !== orders.get(id)) cmds.push({ type: "putEdge", view: viewId, edge: { ...(cur ?? {}), relationship: id, ...(orders.get(id) !== undefined ? { order: orders.get(id) } : {}) } });
+    if (cur && cur.order === orders.get(id)) continue;
+    const edge: ViewEdge = { ...(cur ?? {}), relationship: id, order: orders.get(id) };
+    if (edge.order === undefined) delete edge.order;
+    cmds.push({ type: "putEdge", view: viewId, edge });
   }
   // A relationship the text still declares only leaves this view (its end was left out of the view);
   // one whose declaration was deleted leaves the model too, unless another view shows it.

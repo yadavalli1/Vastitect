@@ -543,6 +543,8 @@ function Inner({ viewId }: { viewId: Id }) {
       e.preventDefault();
       return;
     }
+    // Every other key belongs to the open menu, wherever the focus is: nothing changes behind it.
+    if (menu || chooser) return;
     const sel = app.getState().selection;
     if (e.key === "Delete" || e.key === "Backspace") {
       const anns = nodes.filter((n) => n.selected && n.id.startsWith("ann:"));

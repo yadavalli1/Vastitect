@@ -62,6 +62,11 @@ export class Persister {
   private index: PathIndex = {};
   /** Files that failed to load (bad YAML, Git conflict markers). They are never rewritten or deleted. */
   private unreadable = new Set<string>();
+  /**
+   * Files with an unresolved conflict, with the content both sides started from. Saves leave them as
+   * they are on disk until the user has chosen a version.
+   */
+  private conflicted = new Map<string, string | undefined>();
 
   constructor(public fs: WorkspaceFS) {}
 
@@ -71,18 +76,35 @@ export class Persister {
     this.disk = Object.fromEntries(Object.entries(files).filter(([p]) => isWorkspacePath(p)));
     this.index = index;
     this.unreadable = new Set(issues.map((i) => i.path));
+    this.conflicted.clear();
     return { workspace, issues };
   }
+
+  /** The workspace as files, never giving an entity the path of a file that a save will not write. */
+  private serialize(ws: Workspace, index: PathIndex) {
+    const reserved = new Set(this.unreadable);
+    const owned = new Set(
+      Object.entries(index)
+        .filter(([key]) => (key.startsWith("adr:") ? ws.adrs[key.slice(4)] : ws.elements[key] ?? ws.views[key]))
+        .map(([, path]) => path),
+    );
+    // A conflicted file stays with its entity; one whose entity is gone here is not free to reuse.
+    for (const path of this.conflicted.keys()) if (!owned.has(path)) reserved.add(path);
+    return toFiles(ws, index, reserved);
+  }
+
+  /** Whether saves must leave this file alone for now. */
+  private isProtected = (path: string) => this.unreadable.has(path) || this.conflicted.has(path);
 
   private async commitFiles(files: FileMap, index: PathIndex): Promise<string[]> {
     const writes: Record<string, string> = {};
     const removes: string[] = [];
     for (const [path, content] of Object.entries(files)) {
-      if (this.unreadable.has(path)) continue;
+      if (this.isProtected(path)) continue;
       if (this.disk[path] !== content) writes[path] = content;
     }
     for (const path of Object.keys(this.disk)) {
-      if (!(path in files) && !this.unreadable.has(path)) removes.push(path);
+      if (!(path in files) && !this.isProtected(path)) removes.push(path);
     }
     const changed = [...Object.keys(writes), ...removes];
     if (changed.length) {
@@ -101,7 +123,10 @@ export class Persister {
         }
       }
     }
-    for (const path of this.unreadable) if (this.disk[path] !== undefined) files[path] = this.disk[path];
+    for (const path of [...this.unreadable, ...this.conflicted.keys()]) {
+      if (this.disk[path] !== undefined) files[path] = this.disk[path];
+      else delete files[path];
+    }
     this.disk = files;
     this.index = index;
     return changed;
@@ -109,14 +134,15 @@ export class Persister {
 
   /** Write the files that differ from disk. Returns the changed paths. */
   async save(ws: Workspace): Promise<string[]> {
-    const { files, index } = toFiles(ws, this.index);
+    const { files, index } = this.serialize(ws, this.index);
     return this.commitFiles(files, index);
   }
 
   /** Rename workspace files to match current element/view/ADR names. */
   async tidyPaths(ws: Workspace): Promise<{ moved: { from: string; to: string }[] }> {
     const prev = { ...this.index };
-    const { files, index } = toFiles(ws, {});
+    // A file with an unresolved conflict keeps its name until the conflict is resolved.
+    const { files, index } = this.serialize(ws, Object.fromEntries(Object.entries(prev).filter(([, path]) => this.conflicted.has(path))));
     const moved: { from: string; to: string }[] = [];
     for (const [id, to] of Object.entries(index)) {
       const from = prev[id];
@@ -128,21 +154,23 @@ export class Persister {
 
   /**
    * Compare the folder with what we last wrote. Returns undefined when nothing changed outside
-   * (including our own write echoes). `current` is the in-memory workspace, used to detect conflicts.
+   * (including our own write echoes). `current` gives the in-memory workspace, used to detect conflicts;
+   * it is read once the folder has been, so edits made in the meantime are kept.
    */
-  async checkExternal(current: Workspace): Promise<ExternalChange | undefined> {
+  async checkExternal(current: () => Workspace): Promise<ExternalChange | undefined> {
     const onDisk = await this.fs.readAll();
     const theirs: FileMap = Object.fromEntries(Object.entries(onDisk).filter(([p]) => isWorkspacePath(p)));
     const paths = new Set([...Object.keys(theirs), ...Object.keys(this.disk)]);
     const changedOutside = [...paths].filter((p) => theirs[p] !== this.disk[p]);
     if (!changedOutside.length) return undefined;
 
-    const ours = toFiles(current, this.index).files;
+    const ours = this.serialize(current(), this.index).files;
     // We never held unreadable files in memory, so "ours" for them is what was on disk.
     for (const p of this.unreadable) if (this.disk[p] !== undefined) ours[p] = this.disk[p];
-    const conflicts = changedOutside
-      .filter((p) => ours[p] !== this.disk[p] && ours[p] !== theirs[p])
-      .map((path) => ({ path, ours: ours[path], theirs: theirs[path], base: this.disk[path] }));
+    // A conflict from an earlier change stays one until it is resolved, against the same base.
+    const conflicts = [...new Set([...this.conflicted.keys(), ...changedOutside])]
+      .filter((p) => (this.conflicted.has(p) || ours[p] !== this.disk[p]) && ours[p] !== theirs[p])
+      .map((path) => ({ path, ours: ours[path], theirs: theirs[path], base: this.conflicted.has(path) ? this.conflicted.get(path) : this.disk[path] }));
 
     // Outside changes win for files we have not touched; unsaved local edits to other files are kept.
     const merged: FileMap = { ...ours };
@@ -155,17 +183,33 @@ export class Persister {
     this.disk = theirs;
     this.index = { ...this.index, ...index };
     this.unreadable = new Set(issues.map((i) => i.path));
+    this.conflicted = new Map(conflicts.map((c) => [c.path, c.base]));
     return { workspace, issues, conflicts };
   }
 
-  /** The workspace with one file's content replaced; used to take "theirs" when resolving a conflict. */
-  withFile(current: Workspace, path: string, content: string | undefined): Workspace {
-    const { files } = toFiles(current, this.index);
+  /** Resolve a conflict with our version: the next save writes it. */
+  keepOurs(path: string) {
+    this.conflicted.delete(path);
+  }
+
+  /**
+   * Resolve a conflict with the version on disk: the workspace with that file's content replaced. A
+   * file that cannot be read is reported in `issues` and, like any other, never rewritten or deleted.
+   */
+  withFile(current: Workspace, path: string, content: string | undefined): { workspace: Workspace; issues: LoadIssue[] } {
+    this.conflicted.delete(path);
+    const { files } = this.serialize(current, this.index);
     if (content === undefined) delete files[path];
-    else files[path] = content;
+    else {
+      // The entity may live in another file here (its type changed); it must not be read twice.
+      for (const key of Object.keys(fromFiles({ [path]: content }).index)) if (this.index[key]) delete files[this.index[key]];
+      files[path] = content;
+    }
     const r = fromFiles(files);
     this.index = { ...this.index, ...r.index };
-    return r.workspace;
+    this.unreadable.delete(path);
+    for (const i of r.issues) this.unreadable.add(i.path);
+    return { workspace: r.workspace, issues: r.issues };
   }
 
   /** The file an entity is stored in (`adr:<id>` for a decision), once it has been loaded or saved. */

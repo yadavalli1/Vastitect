@@ -7,7 +7,7 @@ import { buildBanking } from "@vastitecture/samples";
 import { createRegistry, loadWorkspace, run } from "./cli";
 import { handle, inside } from "./mcp";
 import { skillTarget } from "./skill";
-import { SKILL_FILES, applySpec, describe, parseSpec, specPatch, specToYaml, vocabularyMarkdown } from "@vastitecture/spec";
+import { SKILL_FILES, applySpec, describe, parseSpec, patchIsEmpty, specPatch, specToYaml, vocabularyMarkdown } from "@vastitecture/spec";
 
 const SKILL = new URL("../../../skills/vastitecture-modeling/", import.meta.url).pathname;
 const blank = (): Workspace => ({ ...emptyWorkspace("Test", ["archimate", "c4", "ddd", "togaf", "generic"]), mappings: DEFAULT_MAPPINGS });
@@ -43,6 +43,48 @@ suite("model specs", () => {
     const containers = Object.values(ws.views).find((v) => v.name === "Online Shop – containers")!;
     expect(containers.nodes.filter((n) => n.parent === shop.id)).toHaveLength(3);
     expect(containers.edges).toHaveLength(4);
+  });
+
+  it("reports badly shaped values instead of failing on them", async () => {
+    const bad: [string, RegExp][] = [
+      ["elements: [{ name: A, type: c4:SoftwareSystem, properties: null }]", /"properties" must be a map/],
+      ["elements: [{ name: A, type: c4:SoftwareSystem, lifecycle: null }]", /"lifecycle" must be a map/],
+      ["elements: [{ name: A, type: c4:SoftwareSystem, links: https://x.example }]", /"links" must be a list/],
+      ["elements: [{ name: A, type: c4:SoftwareSystem, links: [null] }]", /"links" must be a list/],
+      ["elements: [{ name: A, type: c4:SoftwareSystem }]\nviews: [{ name: V, notation: c4, rows: [A] }]", /"rows" must be a list of rows/],
+      ["elements: [{ name: A, type: c4:SoftwareSystem }]\nviews: [{ name: V, notation: c4, elements: A }]", /"elements" must be a list/],
+      ["decisions: [{ title: D, elements: A }]", /"elements" must be a list/],
+      ["rules: [null]", /rules\[0\]: a rule is a map/],
+      ["remove: { elements: A }", /"remove.elements" must be a list/],
+      ["remove: { relationships: [null] }", /each entry needs "from" and "to"/],
+      ["remove: [A]", /"remove" must be a map/],
+      ["elements: [{ name: A, type: c4:SoftwareSystem, parent: B }, { name: B, type: c4:SoftwareSystem, parent: A }]", /cannot contain each other \(A in B in A\)/],
+    ];
+    for (const [text, message] of bad) {
+      const r = applySpec(blank(), parseSpec(text), await get());
+      expect(r.errors.join("\n"), text).toMatch(message);
+    }
+  });
+
+  it("turns a hierarchy around, and shows every element of a model with a loop already in it", async () => {
+    const first = applySpec(blank(), parseSpec("elements: [{ name: A, type: c4:SoftwareSystem }, { name: B, type: c4:SoftwareSystem, parent: A }]"), await get()).workspace;
+    const turned = applySpec(first, parseSpec("elements: [{ name: A, parent: B }, { name: B, parent: null }]"), await get());
+    expect(turned.errors).toEqual([]);
+    const [a, b] = ["A", "B"].map((n) => Object.values(first.elements).find((e) => e.name === n)!);
+    first.elements[a.id].parent = b.id;
+    const r = applySpec(first, parseSpec("views: [{ name: V, notation: c4, elements: [A, B] }]"), await get());
+    expect(r.errors).toEqual([]);
+    expect(Object.values(r.workspace.views)[0].nodes).toHaveLength(2);
+  });
+
+  it("removes decisions through the review patch, and describes a model with a dangling relationship", async () => {
+    const base = applySpec(blank(), parseSpec("elements: [{ name: A, type: c4:SoftwareSystem }]\ndecisions: [{ title: Use Kafka }]"), await get()).workspace;
+    const { patch } = specPatch(base, applySpec(base, parseSpec("remove: { decisions: [Use Kafka] }"), await get()).workspace);
+    expect(patch.removeAdrs).toEqual(["0001"]);
+    expect(patchIsEmpty(patch)).toBe(false);
+    const a = Object.keys(base.elements)[0];
+    for (const [id, target] of [["r1", "gone"], ["r2", a]]) base.relationships[id] = { id, type: "c4:Uses", source: a, target, properties: {} };
+    expect(describe(base).relationships).toEqual([{ from: "A", to: "A", type: "c4:Uses" }]);
   });
 
   it("reports every problem with the valid choices, and changes nothing", async () => {

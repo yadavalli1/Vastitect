@@ -213,5 +213,51 @@ describe("plugin sandbox", () => {
     port1.close();
     port2.close();
   });
-});
 
+  /** A host with the plugin's side played by the test. */
+  function wired(ids: string[], services = {}) {
+    const sent: any[] = [];
+    const port: Port = { postMessage: (m) => void sent.push(m), onmessage: null };
+    const registry = new Registry();
+    const host = new PluginHost(port, registry, ids.map((id) => manifest({ id, capabilities: ["validator"], permissions: { secrets: ["token"] } })), services);
+    const receive = (data: unknown) => port.onmessage?.({ data });
+    const register = (plugin: string, id: string) => receive({ t: "register", plugin, kind: "validators", handle: 1, data: { id }, methods: ["run"] });
+    return { sent, port, registry, host, receive, register };
+  }
+
+  it("removes everything a failed plugin registered and refuses it from then on, leaving its neighbours", async () => {
+    let secretsRead = 0;
+    const s = wired(["bad", "good"], { getSecret: async () => (secretsRead++, "s") });
+    s.register("bad", "bad-v");
+    s.register("good", "good-v");
+    const kept = s.registry.validators.get("bad-v")!;
+    const waiting = Promise.resolve(kept.run(emptyWorkspace()));
+    s.receive({ t: "failed", plugin: "bad", error: "boom" });
+    await expect(waiting).rejects.toThrow("boom");
+    await expect(Promise.resolve(kept.run(emptyWorkspace()))).rejects.toThrow(/has failed: boom/);
+    s.register("bad", "bad-again");
+    s.receive({ t: "ready", plugin: "bad" });
+    s.receive({ t: "host-call", id: 7, plugin: "bad", method: "secrets.get", args: ["token"] });
+    expect([...s.registry.validators.keys()]).toEqual(["good-v"]);
+    expect(s.host.plugins.get("bad")).toMatchObject({ status: "failed", error: "boom", registered: [] });
+    expect(s.sent.at(-1)).toMatchObject({ t: "host-result", id: 7, ok: false });
+    expect(secretsRead).toBe(0);
+  });
+
+  it("takes nothing more from the sandbox once disposed", async () => {
+    const s = wired(["p"]);
+    const starting = s.host.ready("p");
+    const listener = s.port.onmessage!;
+    s.host.dispose();
+    await expect(starting).rejects.toThrow("Plugin was unloaded");
+    expect(s.port.onmessage).toBeNull();
+    listener({ data: { t: "register", plugin: "p", kind: "validators", handle: 1, data: { id: "late" }, methods: [] } });
+    expect(s.registry.validators.size).toBe(0);
+  });
+
+  it("ignores messages of the wrong shape", () => {
+    const s = wired(["p"]);
+    for (const m of [null, "x", {}, { t: "register", plugin: "p", kind: "validators", handle: 1, data: null, methods: [] }, { t: "register", plugin: "p", kind: "validators", handle: 1, data: {} }, { t: "host-call", plugin: "p", id: 1, method: "secrets.get" }]) expect(() => s.receive(m)).not.toThrow();
+    expect(s.host.plugins.get("p")!.status).toBe("loading");
+  });
+});

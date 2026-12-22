@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { STARTER_RULES, toFiles, type Workspace } from "@vastitecture/core";
 import { buildSample } from "../../../apps/desktop/src/sample";
-import { run } from "./cli";
+import { flags, run } from "./cli";
 
 async function write(ws: Workspace) {
   const dir = await mkdtemp(join(tmpdir(), "vast-cli-"));
@@ -21,6 +21,21 @@ async function cli(...argv: string[]) {
 }
 
 describe("vastitecture CLI", () => {
+  it("on/off options do not take the next argument as their value", async () => {
+    expect(flags(["--dry-run", "dir", "spec.yaml"])).toEqual({ pos: ["dir", "spec.yaml"], opt: { "dry-run": true } });
+    expect(flags(["--rules-only", "dir", "--format", "json"])).toEqual({ pos: ["dir"], opt: { "rules-only": true, format: "json" } });
+    expect(flags(["--dry-run=false", "--view=a=b=c"])).toEqual({ pos: [], opt: { view: "a=b=c" } });
+    expect((await cli("apply", "--dry-run=maybe", "spec.yaml")).err).toContain("--dry-run is on or off");
+
+    const dir = await write(buildSample());
+    const spec = join(dir, "spec.yaml");
+    await writeFile(spec, "workspace: { name: Changed }\n");
+    const before = await readFile(join(dir, "vastitecture.yaml"), "utf8");
+    const r = await cli("apply", "--dry-run", dir, spec);
+    expect(r).toMatchObject({ code: 0, err: "Dry run: nothing written." });
+    expect(await readFile(join(dir, "vastitecture.yaml"), "utf8")).toBe(before);
+  });
+
   it("checks the sample workspace and fails only at the chosen severity", async () => {
     const dir = await write(buildSample());
     const ok = await cli("check", dir);

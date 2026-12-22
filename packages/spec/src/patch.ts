@@ -17,6 +17,7 @@ export function specPatch(base: Workspace, next: Workspace): { patch: ModelPatch
     removeElements: gone(base.elements, next.elements),
     removeRelationships: gone(base.relationships, next.relationships),
     removeViews: gone(base.views, next.views),
+    removeAdrs: gone(base.adrs, next.adrs),
   };
   const settings = {
     ...(next.name !== base.name ? { name: next.name } : {}),
@@ -26,4 +27,4 @@ export function specPatch(base: Workspace, next: Workspace): { patch: ModelPatch
 }
 
 export const patchIsEmpty = (p: ModelPatch) =>
-  !p.elements?.length && !p.relationships?.length && !p.views?.length && !p.adrs?.length && !p.removeElements?.length && !p.removeRelationships?.length && !p.removeViews?.length;
+  !p.elements?.length && !p.relationships?.length && !p.views?.length && !p.adrs?.length && !p.removeElements?.length && !p.removeRelationships?.length && !p.removeViews?.length && !p.removeAdrs?.length;

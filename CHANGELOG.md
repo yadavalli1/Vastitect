@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- Files changed both here and on disk stay as they are on disk until you choose a version for each one: autosave, or
+  resolving one of several conflicts, no longer overwrites the others. Resolve them before switching workspace.
+- A file that cannot be read (bad YAML, Git conflict markers) is never deleted by "Take theirs", and a new or tidied
+  element never takes its file name.
+- Edits made while changes from disk are loading are kept, and deleted comments go away. A reload from disk clears the
+  undo history, whose steps no longer fit the reloaded model.
+- Switching workspace unloads the plugins that came with the previous folder and loads the new folder's, closes open
+  proposals, and drops assistant answers and discovery results still on their way. The new folder is always watched.
+- The browser asks before closing a tab whose edits have not reached the folder yet.
+- A plugin that fails is fully unloaded.
+- Editing a view as code: a relationship moved off a removed element is kept, entries without an `id` match the elements
+  on the view, and in other languages a changed container or a removed step number reaches the diagram.
+- Impact analysis no longer spreads from an affected part to the unrelated parts beside it, and counts the shortest path.
+- `vastitecture apply --dry-run <dir> <spec>` is a dry run of `<dir>`; on/off options no longer take the next argument,
+  and option values may contain `=`.
+- Model specs: removing a decision works in the app's review, and badly shaped values are reported instead of crashing.
+- Decisions with Windows line endings keep their title, status and date. Empty comments read back.
+- Containers that contain each other no longer crash export and layout; an element with the id `root` is laid out.
+- Links in decisions and assistant answers open outside the app, and unusual line separators in a heading no longer hang it.
+
 ## 0.8.3
 
 ### Fixes

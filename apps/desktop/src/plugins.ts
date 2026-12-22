@@ -89,6 +89,18 @@ export interface PluginSource {
   code: string;
   origin: "user" | "workspace" | "browser";
   dir?: string;
+  /** For a workspace plugin, the workspace folder it came with. */
+  workspace?: string;
+}
+
+/** The open workspace folder (desktop). A plugin that came with another folder is not started. */
+let openRoot: string | undefined;
+
+/** Another workspace was opened: unload the plugins that came with the previous one and load this one's. */
+export function switchWorkspacePlugins(root: string | undefined) {
+  openRoot = root;
+  for (const [id, p] of [...loaded]) if (p.origin === "workspace") unloadPlugin(id);
+  if (isTauri) void loadInstalledPlugins(root, true).catch((e) => recordDiagnostic("warn", `Could not load plugins: ${e instanceof Error ? e.message : String(e)}`));
 }
 
 const APPROVED = "vastitecture/plugins/approved";
@@ -136,6 +148,8 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
     if (!(await approver(manifest, src.origin))) throw new Error(`Plugin ${manifest.id} was not approved`);
     remember(key);
   }
+  // Reading the folder and the approval take time, and the workspace may have been closed meanwhile.
+  if (src.origin === "workspace" && src.workspace !== openRoot) throw new Error(`The workspace that ${manifest.id} belongs to was closed`);
   unloadPlugin(manifest.id);
   const blob = (text: string) => URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
   const shimUrl = blob(SDK_SHIM_SOURCE);
@@ -152,11 +166,9 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
   const host = new PluginHost(worker as unknown as Port, registry, [manifest], hostServices, { callTimeoutMs });
   host.onChange = changed;
   worker.onerror = (e) => {
-    const p = host.plugins.get(manifest.id)!;
-    p.status = "failed";
-    p.error = e.message || "The plugin's code could not be loaded";
-    recordDiagnostic("error", `Plugin ${manifest.id}: ${p.error}`);
-    changed();
+    const error = e.message || "The plugin's code could not be loaded";
+    recordDiagnostic("error", `Plugin ${manifest.id}: ${error}`);
+    host.fail(manifest.id, error);
   };
   loaded.set(manifest.id, { manifest, origin: src.origin, host, worker, code: src.code, dir: src.dir, blobUrls });
   changed();
@@ -215,7 +227,7 @@ async function tauriSources(workspace?: string): Promise<PluginSource[]> {
   for (const f of folders) {
     try {
       const entry = (JSON.parse(f.manifest).entry as string | undefined) ?? "index.js";
-      out.push({ manifestJson: f.manifest, code: await invoke<string>("plugin_read", { dir: f.dir, file: entry }), origin: f.source, dir: f.dir });
+      out.push({ manifestJson: f.manifest, code: await invoke<string>("plugin_read", { dir: f.dir, file: entry }), origin: f.source, dir: f.dir, workspace });
     } catch (e) {
       console.error(`Could not read plugin in ${f.dir}`, e);
     }
@@ -238,7 +250,7 @@ export async function loadInstalledPlugins(workspaceRoot?: string, onlyChanged =
       console.error(e);
     }
   }
-  if (isTauri) {
+  if (isTauri && workspaceRoot === openRoot) {
     for (const [id, p] of loaded) if (p.origin !== "builtin" && p.origin !== "browser" && !present.has(id)) unloadPlugin(id);
   }
 }

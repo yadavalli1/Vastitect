@@ -113,6 +113,7 @@ export function dependencyEdge(r: Relationship, reg?: Registry): [Id, Id] | unde
  * Transitive impact. "usedBy": everything that (directly or indirectly) depends on the element —
  * what breaks if it is retired. "dependsOn": everything the element needs.
  * A dependency on a child counts as a dependency on its parent, and retiring a parent retires its children.
+ * A parent that is only affected through one of its children does not affect its other children.
  */
 export function impact(ws: Workspace, start: Id, direction: Direction, reg?: Registry): Map<Id, { depth: number; via?: Id }> {
   const fwd = new Map<Id, { to: Id; rel: Id }[]>();
@@ -124,22 +125,34 @@ export function impact(ws: Workspace, start: Id, direction: Direction, reg?: Reg
     fwd.set(from, [...(fwd.get(from) ?? []), { to, rel: r.id }]);
   }
   const result = new Map<Id, { depth: number; via?: Id }>();
-  const queue: { id: Id; depth: number }[] = [{ id: start, depth: 0 }];
-  const seen = new Set<Id>([start]);
-  const push = (id: Id, depth: number, via?: Id) => {
-    if (seen.has(id) || !ws.elements[id]) return;
-    seen.add(id);
-    result.set(id, { depth, via });
-    queue.push({ id, depth });
-  };
-  while (queue.length) {
-    const { id, depth } = queue.shift()!;
-    // Containment: children go with the parent (retire), and a parent needs what its children need.
-    for (const c of childrenOf(ws, id)) push(c.id, depth, undefined);
-    for (const { to, rel } of fwd.get(id) ?? []) {
-      push(to, depth + 1, rel);
-      if (direction === "usedBy") for (const a of ancestors(ws, to)) push(a, depth + 1, rel);
+  const kids = new Map<Id, Id[]>();
+  for (const e of Object.values(ws.elements)) if (e.parent) kids.set(e.parent, [...(kids.get(e.parent) ?? []), e.id]);
+  const seen = new Set<Id>();
+  const opened = new Set<Id>();
+  // One step at a time, so every element gets its shortest distance: containment costs no step.
+  // `whole` is false for a parent reached through a child: the rest of what it contains is not affected.
+  type Visit = { id: Id; via?: Id; whole: boolean };
+  let level: Visit[] = [{ id: start, whole: true }];
+  for (let depth = 0; level.length; depth++) {
+    const next: Visit[] = [];
+    for (let i = 0; i < level.length; i++) {
+      const { id, via, whole } = level[i];
+      if (!ws.elements[id]) continue;
+      if (!seen.has(id)) {
+        seen.add(id);
+        if (id !== start) result.set(id, { depth, via });
+        for (const { to, rel } of fwd.get(id) ?? []) {
+          next.push({ id: to, via: rel, whole: true });
+          if (direction === "usedBy") for (const a of ancestors(ws, to)) next.push({ id: a, via: rel, whole: false });
+        }
+      }
+      // Containment: children go with the parent (retire), and a parent needs what its children need.
+      if (whole && !opened.has(id)) {
+        opened.add(id);
+        for (const c of kids.get(id) ?? []) level.push({ id: c, whole: true });
+      }
     }
+    level = next;
   }
   return result;
 }
@@ -194,6 +207,7 @@ export function diffPatch(ws: Workspace, patch: ModelPatch): PatchDiff {
   for (const id of patch.removeRelationships ?? [])
     if (ws.relationships[id]) d.removed.push({ kind: "relationship", id, label: relLabel(ws, ws.relationships[id]) });
   for (const id of patch.removeViews ?? []) if (ws.views[id]) d.removed.push({ kind: "view", id, label: ws.views[id].name });
+  for (const id of patch.removeAdrs ?? []) if (ws.adrs[id]) d.removed.push({ kind: "decision", id, label: `${id} ${ws.adrs[id].title}` });
   return d;
 }
 

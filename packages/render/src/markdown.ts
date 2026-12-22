@@ -5,7 +5,10 @@ function inline(s: string): string {
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\(((?:https?:|mailto:|#|\.{0,2}\/|[\w-]+\.)[^)\s]*)\)/g, '<a href="$2">$1</a>');
+    .replace(/\[([^\]]+)\]\(((?:https?:|mailto:|#|\.{0,2}\/(?![/\\])|[\w-]+\.)[^)\s]*)\)/g, (_m, text: string, href: string) =>
+      // A link must not replace the page it is shown on: in the app, that page is the whole app.
+      href.startsWith("#") ? `<a href="${href}">${text}</a>` : `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`,
+    );
 }
 
 /**
@@ -27,7 +30,7 @@ export function markdownToHtml(md: string): string {
       out.push(`<pre><code${fence[1] ? ` class="language-${fence[1]}"` : ""}>${esc(body.join("\n"))}</code></pre>`);
       continue;
     }
-    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const h = /^(#{1,6})\s+(.*)$/s.exec(line);
     if (h) {
       out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);
       i++;
@@ -50,7 +53,8 @@ export function markdownToHtml(md: string): string {
       i++;
       continue;
     }
-    const para: string[] = [];
+    // The first line is always taken, so every pass moves on whatever the line holds.
+    const para: string[] = [lines[i++]];
     for (; i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|>|\s*([-*+]|\d+\.)\s)/.test(lines[i]); i++) para.push(lines[i]);
     out.push(`<p>${inline(para.join(" "))}</p>`);
   }

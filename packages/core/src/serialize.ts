@@ -51,10 +51,12 @@ const sortKeys = (o: Record<string, unknown> | undefined): Record<string, unknow
 /** Keys the schemas require: written even when empty so the file reads back (an unnamed element has name ""). */
 const REQUIRED = new Set(["name", "title"]);
 
+const REQUIRED_IN_COMMENT = new Set(["date", "text"]);
+
 /** Build an object with keys in canonical order, dropping empty values. */
-function ordered(obj: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+function ordered(obj: Record<string, unknown>, keys: string[], required = REQUIRED): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const k of keys) if (!isEmpty(obj[k]) || (REQUIRED.has(k) && typeof obj[k] === "string")) out[k] = obj[k];
+  for (const k of keys) if (!isEmpty(obj[k]) || (required.has(k) && typeof obj[k] === "string")) out[k] = obj[k];
   return out;
 }
 
@@ -140,7 +142,9 @@ function adrToMarkdown(a: Adr): string {
   return `---\n${toYaml(fm)}---\n\n${a.body.trim()}\n`;
 }
 
-function adrFromMarkdown(text: string, path: string): Adr {
+function adrFromMarkdown(source: string, path: string): Adr {
+  // Files checked out on Windows have CRLF line endings, and some editors add a byte order mark.
+  const text = source.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
   const file = path.split("/").pop()!.replace(/\.md$/, "");
   const fm = (m ? parse(m[1]) : {}) ?? {};
@@ -156,11 +160,14 @@ function unique(path: string, used: Set<string>, ext: string): string {
 
 export const elementDir = (type: string) => `model/elements/${packOf(type)}/${kebab(localName(type))}/`;
 
-/** Serialise a workspace to its on-disk files. Deterministic: same workspace and index give identical bytes. */
-export function toFiles(ws: Workspace, index: PathIndex = {}): { files: FileMap; index: PathIndex } {
+/**
+ * Serialise a workspace to its on-disk files. Deterministic: same workspace and index give identical bytes.
+ * No element, view or decision is given a path in `reserved` (files that must be left as they are).
+ */
+export function toFiles(ws: Workspace, index: PathIndex = {}, reserved: ReadonlySet<string> = new Set()): { files: FileMap; index: PathIndex } {
   const files: FileMap = {};
   const next: PathIndex = {};
-  const used = new Set<string>();
+  const used = new Set<string>(reserved);
 
   const settings = ordered(
     {
@@ -199,7 +206,7 @@ export function toFiles(ws: Workspace, index: PathIndex = {}): { files: FileMap;
   for (const v of known(Object.values(ws.views))) files[place(v.id, `views/${v.notation}/`, v.name, ".yaml")] = toYaml(viewDoc(v));
   for (const a of known(Object.values(ws.adrs))) files[place("adr:" + a.id, "adrs/", `${a.id}-${a.title}`, ".md")] = adrToMarkdown(a);
   for (const c of Object.values(ws.comments ?? {}))
-    files[`comments/${slugify(c.id)}.yaml`] = toYaml(ordered({ ...c }, ["id", "target", "replyTo", "author", "date", "resolved", "text"]));
+    files[`comments/${slugify(c.id)}.yaml`] = toYaml(ordered({ ...c }, ["id", "target", "replyTo", "author", "date", "resolved", "text"], REQUIRED_IN_COMMENT));
 
   return { files, index: next };
 }

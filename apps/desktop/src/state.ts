@@ -14,7 +14,7 @@ import {
   type WorkspaceFS,
 } from "@vastitecture/core";
 import { LocalStorageFS, TauriFS, explainFsError, isTauri, lastWorkspace } from "./platform";
-import { activateBuiltins, installInBrowser, loadInstalledPlugins, registry } from "./plugins";
+import { activateBuiltins, installInBrowser, loadInstalledPlugins, registry, switchWorkspacePlugins } from "./plugins";
 import { initDevMode } from "./pluginHostUi";
 import { recordDiagnostic } from "./diagnostics";
 import { t } from "./i18n";
@@ -316,7 +316,8 @@ export const redo = () => {
 let persister: Persister | undefined;
 let unwatch: (() => void) | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-let saving: Promise<boolean> = Promise.resolve(true);
+/** The last queued piece of work on the workspace folder. */
+let folderWork: Promise<unknown> = Promise.resolve();
 let editSeq = 0;
 let savedSeq = 0;
 let workspaceSession = 0;
@@ -329,6 +330,16 @@ export function currentWorkspaceSession() {
   return workspaceSession;
 }
 
+/**
+ * Run work on the workspace folder after whatever is already queued. Saves, reloads and conflict
+ * choices take turns, so a reload never reads files that a save is halfway through writing.
+ */
+function queueFolderWork<T>(work: () => Promise<T>): Promise<T> {
+  const run = folderWork.then(work, work);
+  folderWork = run.catch(() => undefined);
+  return run;
+}
+
 export function saveNow(): Promise<boolean> {
   clearTimeout(saveTimer);
   saveTimer = undefined;
@@ -336,39 +347,39 @@ export function saveNow(): Promise<boolean> {
   if (!p) return Promise.resolve(true);
   const session = workspaceSession;
   set({ saveState: "saving", saveError: undefined });
-  const run = saving
-    .catch(() => true)
-    .then(async () => {
+  return queueFolderWork(async () => {
+    if (session !== workspaceSession || p !== persister) return true;
+    const snapshot = model.state;
+    const snapshotSeq = editSeq;
+    try {
+      await p.save(snapshot);
       if (session !== workspaceSession || p !== persister) return true;
-      const snapshot = model.state;
-      const snapshotSeq = editSeq;
-      try {
-        await p.save(snapshot);
-        if (session !== workspaceSession || p !== persister) return true;
-        savedSeq = Math.max(savedSeq, snapshotSeq);
-        if (versionKey) void recordVersion(versionKey, snapshot, "autosave");
-        if (editSeq === snapshotSeq) {
-          set({ saveState: "saved", saveError: undefined });
-        } else {
-          set({ saveState: "dirty" });
-          if (!saveTimer) saveTimer = setTimeout(() => void saveNow(), 500);
-        }
-        return true;
-      } catch (e) {
-        const msg = explainFsError(e);
-        console.error(e);
-        recordDiagnostic("error", `Save failed: ${msg}`);
-        // Keep the edits on this computer even though the folder refused them, so they can be recovered.
-        if (versionKey && session === workspaceSession) void recordVersion(versionKey, snapshot, "unsaved");
-        if (session === workspaceSession && p === persister) {
-          set({ saveState: "error", saveError: msg });
-          toast(t("Could not save: {error}", { error: msg }), "danger");
-        }
-        return false;
+      savedSeq = Math.max(savedSeq, snapshotSeq);
+      // Our side of an unresolved conflict is not in the folder, so it is kept as a saved version.
+      const conflicted = app.getState().conflicts.length > 0;
+      if (versionKey) void recordVersion(versionKey, snapshot, conflicted ? "unsaved" : "autosave");
+      if (conflicted && editSeq === snapshotSeq) {
+        set({ saveState: "dirty", saveError: undefined });
+      } else if (editSeq === snapshotSeq) {
+        set({ saveState: "saved", saveError: undefined });
+      } else {
+        set({ saveState: "dirty" });
+        if (!saveTimer) saveTimer = setTimeout(() => void saveNow(), 500);
       }
-    });
-  saving = run;
-  return run;
+      return true;
+    } catch (e) {
+      const msg = explainFsError(e);
+      console.error(e);
+      recordDiagnostic("error", `Save failed: ${msg}`);
+      // Keep the edits on this computer even though the folder refused them, so they can be recovered.
+      if (versionKey && session === workspaceSession) void recordVersion(versionKey, snapshot, "unsaved");
+      if (session === workspaceSession && p === persister) {
+        set({ saveState: "error", saveError: msg });
+        toast(t("Could not save: {error}", { error: msg }), "danger");
+      }
+      return false;
+    }
+  });
 }
 
 // Nothing that no longer exists stays selected (undoing a creation or an import, a deletion, a reload from disk).
@@ -411,17 +422,22 @@ model.subscribe((_, change) => {
   saveTimer = setTimeout(() => void saveNow(), 500);
 });
 
-async function onExternalChange() {
+function onExternalChange(): Promise<void> {
   const p = persister;
   const session = workspaceSession;
-  if (!p) return;
+  return queueFolderWork(() => reloadExternal(p, session));
+}
+
+async function reloadExternal(p: Persister | undefined, session: number) {
+  if (!p || session !== workspaceSession || p !== persister) return;
   try {
-    await saving;
-    if (session !== workspaceSession || p !== persister) return;
-    const change = await p.checkExternal(model.state);
+    const change = await p.checkExternal(() => model.state);
     if (!change || session !== workspaceSession || p !== persister) return;
     model.dispatch({ type: "replace", workspace: change.workspace }, { silent: true });
-    set({ conflicts: change.conflicts, conflictsDeferred: false, loadIssues: change.issues });
+    // Deferred conflicts stay deferred until there is something new to decide.
+    const { conflicts: known, conflictsDeferred } = app.getState();
+    const news = change.conflicts.some((c) => !known.some((k) => k.path === c.path && k.theirs === c.theirs));
+    set({ conflicts: change.conflicts, conflictsDeferred: !news && conflictsDeferred && change.conflicts.length > 0, loadIssues: change.issues });
     if (!change.conflicts.length) toast(t("Reloaded changes from disk"), "info");
     const s = app.getState();
     const validTabs = s.openTabs.filter((id) => model.state.views[id]);
@@ -437,20 +453,33 @@ async function onExternalChange() {
   }
 }
 
-/** Resolve a conflict by keeping our version (re-save) or taking theirs. */
+/** Resolve a conflict by keeping our version (re-save) or taking theirs. Other conflicts stay as they are. */
 export async function resolveConflict(path: string, take: "ours" | "theirs") {
-  const c = app.getState().conflicts.find((x) => x.path === path);
-  if (!c || !persister) return;
-  const remaining = app.getState().conflicts.filter((x) => x.path !== path);
-  set({ conflicts: remaining, ...(remaining.length ? {} : { conflictsDeferred: false }) });
-  if (take === "theirs") model.dispatch({ type: "replace", workspace: persister.withFile(model.state, path, c.theirs) }, { silent: true });
-  await saveNow();
+  const p = persister;
+  const shown = app.getState().conflicts.find((x) => x.path === path);
+  if (!shown || !p) return;
+  const resolved = await queueFolderWork(async () => {
+    const conflicts = app.getState().conflicts;
+    const c = conflicts.find((x) => x.path === path);
+    // Changed on disk again since it was shown: the dialog now shows the new version to choose from.
+    if (p !== persister || !c || c.theirs !== shown.theirs) return false;
+    const remaining = conflicts.filter((x) => x !== c);
+    if (take === "theirs") {
+      const { workspace, issues } = p.withFile(model.state, path, c.theirs);
+      model.dispatch({ type: "replace", workspace }, { silent: true });
+      set({ loadIssues: [...app.getState().loadIssues.filter((i) => i.path !== path), ...issues] });
+      if (issues.length) toast(t("{path} could not be read. It was left as it is on disk.", { path }), "warn");
+    } else p.keepOurs(path);
+    set({ conflicts: remaining, ...(remaining.length ? {} : { conflictsDeferred: false }) });
+    return true;
+  });
+  if (resolved) await saveNow();
 }
 
 export async function tidyWorkspaceFiles() {
-  if (!persister) return;
-  await saving;
-  const { moved } = await persister.tidyPaths(model.state);
+  const p = persister;
+  if (!p) return;
+  const { moved } = await queueFolderWork(() => p.tidyPaths(model.state));
   toast(moved.length ? t("Tidied {count} file name(s)", { count: moved.length }) : t("All file names are already tidy"), "ok");
 }
 
@@ -502,7 +531,8 @@ async function closeSession() {
 
 /** Quit without saving further. Unsaved edits are still kept as a saved version on this computer. */
 export async function quitNow(opts: { discarding?: boolean } = {}) {
-  if (versionKey && opts.discarding) await recordVersion(versionKey, model.state, "unsaved", { force: true });
+  // Our side of an unresolved conflict was not written to the folder either.
+  if (versionKey && (opts.discarding || app.getState().conflicts.length)) await recordVersion(versionKey, model.state, "unsaved", { force: true });
   await closeSession();
   if (isTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -524,11 +554,12 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
   performance.mark("vastitecture:open-start");
   // Finish (or flush) the current workspace's save first, so a pending autosave can never write the
   // old model into the folder being opened, and never switch away silently if saving failed.
+  if (persister && app.getState().conflicts.length) throw new Error(t("Some files changed on disk while you were editing them. Resolve the conflicts before switching workspace."));
   if (persister && (editSeq > savedSeq || app.getState().saveState !== "saved")) {
     const ok = await saveNow();
     if (!ok) throw new Error(t("Could not save the current workspace before switching. Fix or retry the save first."));
   } else {
-    await saving;
+    await folderWork;
   }
 
   // Stage load + initial write on a local Persister BEFORE mutating module state so a failed open
@@ -556,6 +587,8 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
   savedSeq = 0;
   model.reset(ws);
   for (const fn of resetListeners) fn();
+  // Plugins shipped in the folder that is being closed must not see the one being opened.
+  switchWorkspacePlugins(fs instanceof TauriFS ? fs.root : undefined);
   unwatch = fs.watch?.(() => void onExternalChange());
   if (fs instanceof LocalStorageFS) lastWorkspace.set(fs.name);
   else if (fs instanceof TauriFS) lastWorkspace.set(`folder:${fs.root}`);
@@ -581,6 +614,10 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
     conflictsDeferred: false,
     resumeVersion: undefined,
     versionsOpen: undefined,
+    // Proposals and open items belong to the workspace they were made in.
+    review: undefined,
+    renaming: undefined,
+    openAdr: undefined,
   });
   performance.mark("vastitecture:open-end");
   performance.measure("vastitecture:open", "vastitecture:open-start", "vastitecture:open-end");
@@ -592,9 +629,19 @@ export function blankWorkspace(name: string): Workspace {
 
 /** Never lose the last edits: flush pending autosave on reload/close, prompting if a save fails on exit. */
 function flushOnExit() {
-  window.addEventListener("beforeunload", () => {
-    if (editSeq > savedSeq || app.getState().saveState !== "saved") void saveNow();
-    // Browser storage saves finish within this task; mark the session as ended normally if all is saved.
+  window.addEventListener("beforeunload", (e) => {
+    const { saveState, conflicts } = app.getState();
+    if (editSeq > savedSeq || saveState !== "saved") {
+      void saveNow();
+      // Browser storage saves finish before the page goes. Writing to a folder does not, and a save that
+      // failed or a conflict will not resolve itself: the browser asks before the edits are lost. (The
+      // desktop app has its own question, in onCloseRequested.)
+      if (!isTauri && (!(persister?.fs instanceof LocalStorageFS) || saveState === "error" || conflicts.length)) {
+        e.preventDefault();
+        e.returnValue = true;
+      }
+    }
+    // Mark the session as ended normally if all is saved.
     else if (versionKey) endSession(versionKey);
   });
   document.addEventListener("visibilitychange", () => {
@@ -644,7 +691,6 @@ export async function boot() {
   if (initialFolder && isTauri) {
     try {
       await openWorkspace(new TauriFS(initialFolder));
-      void loadInstalledPlugins(initialFolder);
       initDevMode();
       return;
     } catch (e) {
@@ -657,7 +703,7 @@ export async function boot() {
   const existing = Object.keys(await fs.readAll()).length > 0;
   // Zero-config start: first launch opens the sample workspace.
   await openWorkspace(fs, existing ? undefined : buildSample());
-  void loadInstalledPlugins();
+  if (!isTauri) void loadInstalledPlugins();
   initDevMode();
 }
 

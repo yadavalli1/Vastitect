@@ -36,6 +36,8 @@ const ALGORITHMS: Record<string, { label: string; options: Record<string, string
 
 const PADDING = "[top=46,left=24,bottom=24,right=24]";
 const HUB = "\u0000hub:";
+/** Not a possible element id, so an element called "root" is laid out like any other. */
+const ROOT = "\u0000root";
 
 /**
  * ELK's radial algorithm lays out one tree, grown along edge direction from a root with no incoming
@@ -83,8 +85,13 @@ async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise
   const parentOf = new Map<string, string>();
   const nodes = new Map<string, ElkNode>();
   for (const n of graph.nodes) nodes.set(n.id, { id: n.id, width: n.w, height: n.h });
+  // Containers that contain each other cannot be nested: the one that closes the loop goes to the top level.
+  const loops = (id: string, parent: string) => {
+    for (let p: string | undefined = parent; p; p = parentOf.get(p)) if (p === id) return true;
+    return false;
+  };
   for (const n of graph.nodes) {
-    const p = n.parent && ids.has(n.parent) ? n.parent : "root";
+    const p = n.parent && ids.has(n.parent) && !loops(n.id, n.parent) ? n.parent : ROOT;
     parentOf.set(n.id, p);
     kids.set(p, [...(kids.get(p) ?? []), nodes.get(n.id)!]);
   }
@@ -98,9 +105,9 @@ async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise
   }
   const edges = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && e.source !== e.target);
   const root: ElkNode = {
-    id: "root",
+    id: ROOT,
     layoutOptions: { ...alg.options, "elk.direction": graph.direction ?? "DOWN", "elk.padding": "[top=20,left=20,bottom=20,right=20]" },
-    children: kids.get("root") ?? [],
+    children: kids.get(ROOT) ?? [],
     edges: [],
   };
   if (alg.hierarchical) root.edges = edges.map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] }));
@@ -109,7 +116,7 @@ async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise
     for (const e of edges) {
       const p = parentOf.get(e.source)!;
       if (p !== parentOf.get(e.target)) continue;
-      const owner = p === "root" ? root : nodes.get(p)!;
+      const owner = p === ROOT ? root : nodes.get(p)!;
       (owner.edges ??= []).push({ id: e.id, sources: [e.source], targets: [e.target] });
     }
   }
