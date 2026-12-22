@@ -87,6 +87,10 @@ export class DirectoryFS implements WorkspaceFS {
   }
 }
 
+/** The native side has one folder watcher: starting and stopping it take turns, in the order asked for. */
+let watcherWork: Promise<unknown> = Promise.resolve();
+const queueWatcher = (work: () => Promise<unknown>) => void (watcherWork = watcherWork.then(work).catch((e) => recordDiagnostic("warn", `File watcher unavailable: ${e instanceof Error ? e.message : String(e)}`)));
+
 /** Desktop: thin Rust commands do batched reads, atomic writes and native file watching. */
 export class TauriFS implements WorkspaceFS {
   label: string;
@@ -108,21 +112,18 @@ export class TauriFS implements WorkspaceFS {
   watch(cb: () => void) {
     let un: (() => void) | undefined;
     let stopped = false;
-    void (async () => {
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        await invoke("ws_watch", { root: this.root });
-        const u = await listen("ws-changed", () => cb());
-        if (stopped) u();
-        else un = u;
-      } catch (e) {
-        recordDiagnostic("warn", `File watcher unavailable: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    })();
+    queueWatcher(async () => {
+      if (stopped) return;
+      const { listen } = await import("@tauri-apps/api/event");
+      await invoke("ws_watch", { root: this.root });
+      const u = await listen("ws-changed", () => cb());
+      if (stopped) u();
+      else un = u;
+    });
     return () => {
       stopped = true;
       un?.();
-      void invoke("ws_unwatch").catch(() => {});
+      queueWatcher(() => invoke("ws_unwatch"));
     };
   }
 }

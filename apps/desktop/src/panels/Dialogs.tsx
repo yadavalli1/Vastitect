@@ -321,6 +321,7 @@ export function ConflictDialog() {
 export function CloseConfirmDialog() {
   const open = useApp((s) => s.closeConfirmOpen);
   const saveError = useApp((s) => s.saveError);
+  const conflicts = useApp((s) => s.conflicts.length);
   const [busy, setBusy] = useState(false);
   if (!open) return null;
   // Quitting (not just destroying the window) so the session is marked as ended; discarded edits are
@@ -349,7 +350,11 @@ export function CloseConfirmDialog() {
         </>
       }
     >
-      <p>{t("Saving your latest edits to disk failed or timed out before closing.")}</p>
+      <p>
+        {conflicts && !saveError
+          ? t("{count} file(s) changed on disk while you were editing them, and you have not chosen which version to keep. The files stay as they are on disk.", { count: conflicts })
+          : t("Saving your latest edits to disk failed or timed out before closing.")}
+      </p>
       <p className="muted">{t("If you discard them, they are still kept as a saved version on this computer, so you can compare and restore them next time.")}</p>
       {saveError && <pre className="callout danger" style={{ whiteSpace: "pre-wrap" }}>{saveError}</pre>}
     </Modal>

@@ -155,11 +155,11 @@ describe("persister", () => {
     await p.load();
     expect((await p.save(store.state)).length).toBeGreaterThan(4);
     expect(await p.save(store.state)).toEqual([]);
-    expect(await p.checkExternal(store.state)).toBeUndefined();
+    expect(await p.checkExternal(() => store.state)).toBeUndefined();
 
     const path = Object.keys(fs.files).find((f) => fs.files[f].includes("name: Web"))!;
     fs.externalWrite(path, fs.files[path].replace("name: Web", "name: Web UI"));
-    const ext = await p.checkExternal(store.state);
+    const ext = await p.checkExternal(() => store.state);
     expect(ext!.workspace.elements[web.id].name).toBe("Web UI");
     expect(ext!.conflicts).toEqual([]);
 
@@ -168,7 +168,7 @@ describe("persister", () => {
     store.dispatch({ type: "updateElement", id: web.id, patch: { name: "Mine" } });
     store.dispatch({ type: "updateElement", id: sysB.id, patch: { name: "Pay" } });
     fs.externalWrite(path, fs.files[path].replace("name: Web UI", "name: Theirs"));
-    const c = await p.checkExternal(store.state);
+    const c = await p.checkExternal(() => store.state);
     expect(c!.conflicts.map((x) => x.path)).toEqual([path]);
     expect(c!.workspace.elements[web.id].name).toBe("Mine");
     expect(c!.workspace.elements[sysB.id].name).toBe("Pay");
@@ -327,7 +327,7 @@ describe("Persister keeps files it cannot read", () => {
     expect((await fs.readAll())[broken]).toContain("<<<<<<< HEAD");
     // Once fixed on disk, it loads normally and is managed again.
     await fs.write(broken, "id: b\ntype: c4:Container\nname: B\n");
-    const ext = await p.checkExternal(s.state);
+    const ext = await p.checkExternal(() => s.state);
     expect(ext?.issues).toEqual([]);
     expect(Object.values(ext!.workspace.elements).map((e) => e.name).sort()).toEqual(["A2", "B"]);
   });
@@ -354,10 +354,10 @@ describe("Persister keeps files it cannot read", () => {
     s.dispatch([{ type: "addElement", element: a }, { type: "addElement", element: b }]);
     await expect(p.save(s.state)).rejects.toThrow("disk full");
     // The first file succeeded and was recorded in `disk`, so checkExternal reports no false conflict.
-    expect(await p.checkExternal(s.state)).toBeUndefined();
+    expect(await p.checkExternal(() => s.state)).toBeUndefined();
     failOn = 999;
     await p.save(s.state);
-    expect(await p.checkExternal(s.state)).toBeUndefined();
+    expect(await p.checkExternal(() => s.state)).toBeUndefined();
   });
 
   it("uses applyChanges when provided and supports tidyPaths", async () => {

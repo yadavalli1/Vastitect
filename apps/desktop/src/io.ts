@@ -1,6 +1,6 @@
 import type { ExportResult, Exporter, ImportInput, Importer, ModelPatch } from "@vastitecture/core";
 import { exportOmissions } from "@vastitecture/core";
-import { app, model, registry, set, toast } from "./state";
+import { app, currentWorkspaceSession, model, registry, set, toast } from "./state";
 import { pickFiles, saveFile } from "./platform";
 import { contributeCommands } from "./commands";
 import { t } from "./i18n";
@@ -35,6 +35,7 @@ function merge(patches: ModelPatch[]): ModelPatch {
  * `quiet` they are only returned (the caller shows them, e.g. beside text that can still be edited).
  */
 export async function importInputs(inputs: ImportInput[], importerId?: string, opts: { quiet?: boolean } = {}): Promise<string[]> {
+  const session = currentWorkspaceSession();
   const patches: ModelPatch[] = [];
   const used = new Set<string>();
   const errors: string[] = [];
@@ -54,6 +55,8 @@ export async function importInputs(inputs: ImportInput[], importerId?: string, o
     }
   }
   if (!patches.length || (opts.quiet && errors.length)) return errors;
+  // Made against a workspace that is no longer open: it must not be offered to this one.
+  if (session !== currentWorkspaceSession()) return errors;
   const patch = merge(patches);
   set({ review: { title: t("Import: {formats}", { formats: [...used].join(", ") }), patch, layoutViews: patch.layout } });
   return errors;

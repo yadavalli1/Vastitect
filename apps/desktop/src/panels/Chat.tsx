@@ -35,15 +35,31 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
   const [busy, setBusy] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  /** Give up on the request in flight: whatever it still answers is ignored. */
+  const drop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+  };
   useEffect(() => {
     setLog(memory);
     setText("");
   }, [fsLabel]);
+  // Another workspace was opened (perhaps under the same name): its chat starts empty.
+  useEffect(
+    () =>
+      onWorkspaceReset(() => {
+        drop();
+        setLog([]);
+        setText("");
+      }),
+    [],
+  );
   useEffect(() => {
     memory = log;
     end.current?.scrollIntoView?.({ block: "end" });
   }, [log]);
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => drop(), []);
   // Re-render on undo/redo so an applied change that was undone stops saying it is applied.
   useSyncExternalStore(model.subscribe, () => model.version);
 
@@ -65,14 +81,18 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
     try {
       const history = log.filter((e) => !e.error).map(({ role, content }) => ({ role, content }));
       const r = await chatTurn(await aiConfig(), aiFetch, model.state, registry, history, message, { viewId: activeView, selection }, ac.signal);
+      if (abortRef.current !== ac) return;
       setLog([...next, { role: "assistant", content: r.answer || t("(no answer)"), patch: r.patch }]);
       if (r.patch) review(t("Assistant: proposed changes"), r.patch);
     } catch (e) {
+      if (abortRef.current !== ac) return;
       if (e instanceof Error && e.name === "AbortError") setLog([...next, { role: "assistant", content: t("Cancelled.") }]);
       else setLog([...next, { role: "assistant", content: e instanceof Error ? e.message : String(e), error: true }]);
     } finally {
-      abortRef.current = null;
-      setBusy(false);
+      if (abortRef.current === ac) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   };
   const adr = async () => {
@@ -81,15 +101,19 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
     abortRef.current = ac;
     try {
       const patch = await draftAdr(await aiConfig(), aiFetch, model.state, registry, { elements: selection, topic: text, today: today() }, ac.signal);
+      if (abortRef.current !== ac) return;
       setLog([...log, { role: "user", content: t("Draft a decision record: {topic}", { topic: text || t("the selection") }) }, { role: "assistant", content: patch.report?.[0] ?? "", patch }]);
       setText("");
       review(t("Assistant: draft decision record"), patch);
     } catch (e) {
+      if (abortRef.current !== ac) return;
       if (e instanceof Error && e.name === "AbortError") setLog([...log, { role: "assistant", content: t("Cancelled.") }]);
       else setLog([...log, { role: "assistant", content: e instanceof Error ? e.message : String(e), error: true }]);
     } finally {
-      abortRef.current = null;
-      setBusy(false);
+      if (abortRef.current === ac) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -98,7 +122,7 @@ export function ChatPanel({ width = 340 }: { width?: number }) {
     <aside className="panel border-l flex flex-col" style={{ width, minWidth: 240, flex: "none" }} aria-label={t("Assistant chat")} data-testid="chat">
       <div className="h flex items-center">
         <span className="flex items-center gap-2" style={{ flex: 1 }}><Sparkles size={13} strokeWidth={1.8} aria-hidden /> {t("Assistant chat")}</span>
-        {!!log.length && <button className="btn ghost sm" onClick={() => setLog([])}>{t("Clear")}</button>}
+        {!!log.length && <button className="btn ghost sm" onClick={() => (drop(), setLog([]))}>{t("Clear")}</button>}
         <IconButton size="sm" icon={X} label={t("Close")} onClick={() => set({ chatOpen: false })} />
       </div>
       {!ai.enabled ? (

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { reconcilePatch, staleDiscovered, withStaleRemoved, type ConnectorCli, type ImportInput, type WriteBackItem } from "@vastitecture/core";
-import { model, registry, set, toast, useRegistryVersion } from "../state";
+import { currentWorkspaceSession, model, registry, set, toast, useRegistryVersion } from "../state";
 import { canPickFolder, isTauri, pickFiles, pickFolderTree, secrets } from "../platform";
 import { MANIFESTS } from "@vastitecture/connectors-discovery";
 import { t } from "../i18n";
@@ -92,10 +92,13 @@ export function DiscoverPage() {
     return cleanConfig;
   };
   const run = async () => {
+    const session = currentWorkspaceSession();
     setBusy(true);
     try {
       const cleanConfig = await storeSecrets();
       const draft = await c.discover({ files, config: cleanConfig }, model.state);
+      // Found for a workspace that is no longer open: it must not be offered to this one.
+      if (session !== currentWorkspaceSession()) return;
       // Re-running updates the same elements (matched by external id) and the same draft views.
       const reconciled = reconcilePatch(model.state, draft);
       // What an earlier run found and this one no longer reports is offered for removal in the review.
@@ -106,6 +109,7 @@ export function DiscoverPage() {
         : reconciled;
       set({ review: { title: t("Discover: {name}", { name: c.label }), patch, layoutViews: patch.layout } });
     } catch (e) {
+      if (session !== currentWorkspaceSession()) return;
       toast(t("Discovery failed: {error}", { error: e instanceof Error ? e.message : String(e) }), "danger");
     } finally {
       setBusy(false);

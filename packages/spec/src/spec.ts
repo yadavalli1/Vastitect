@@ -103,6 +103,7 @@ function suggest(value: string, options: string[], n = 5): string[] {
 }
 
 const ARRAY_KEYS = ["elements", "relationships", "views", "decisions", "rules"] as const;
+const REMOVE_KEYS = ["elements", "relationships", "views", "decisions"] as const;
 const TOP_KEYS = new Set<string>(["workspace", "remove", ...ARRAY_KEYS]);
 
 /**
@@ -116,6 +117,11 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
   const summary: ApplyResult["summary"] = { elements: { added: [], updated: [], removed: [] }, relationships: { added: 0, updated: 0, removed: 0 }, views: { added: [], updated: [], removed: [] }, decisions: { added: [], updated: [] } };
   for (const k of Object.keys(spec)) if (!TOP_KEYS.has(k)) errors.push(`Unknown top-level key "${k}". Use: ${[...TOP_KEYS].join(", ")}`);
   for (const k of ARRAY_KEYS) if (spec[k] !== undefined && !Array.isArray(spec[k])) errors.push(`"${k}" must be a list`);
+  const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  if (spec.remove !== undefined && spec.remove !== null) {
+    if (!isMap(spec.remove)) errors.push(`"remove" must be a map with elements, relationships, views or decisions`);
+    else for (const k of REMOVE_KEYS) if (spec.remove[k] !== undefined && spec.remove[k] !== null && !Array.isArray(spec.remove[k])) errors.push(`"remove.${k}" must be a list`);
+  }
   if (errors.length) return { workspace: base, errors, summary };
 
   const elementTypes = [...reg.packs.values()].flatMap((p) => p.elementTypes.map((t) => t.id));
@@ -150,6 +156,10 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
     else (delete ws.views[view.id], summary.views.removed.push(v));
   }
   for (const r of spec.remove?.relationships ?? []) {
+    if (!isMap(r)) {
+      errors.push(`remove.relationships: each entry needs "from" and "to"`);
+      continue;
+    }
     const a = find(r.from, `remove.relationships ${r.from} → ${r.to}`), b = find(r.to, `remove.relationships ${r.from} → ${r.to}`);
     if (!a || !b) continue;
     const hits = Object.values(ws.relationships).filter((x) => x.source === a.id && x.target === b.id && (!r.type || x.type === r.type));
@@ -202,10 +212,11 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
     if (s.owner !== undefined) e.owner = String(s.owner);
     if (s.tags !== undefined) e.tags = Array.isArray(s.tags) ? s.tags.map(String) : (errors.push(`${where}: "tags" must be a list`), e.tags);
     if (s.properties !== undefined) {
-      if (typeof s.properties !== "object" || Array.isArray(s.properties)) errors.push(`${where}: "properties" must be a map of key: value`);
+      if (!isMap(s.properties)) errors.push(`${where}: "properties" must be a map of key: value`);
       else for (const [k, v] of Object.entries(s.properties)) v === null ? delete e.properties[k] : (e.properties[k] = v);
     }
-    if (s.lifecycle !== undefined) {
+    if (s.lifecycle !== undefined && !isMap(s.lifecycle)) errors.push(`${where}: "lifecycle" must be a map with "phase" and "dates"`);
+    else if (s.lifecycle !== undefined) {
       const phase = s.lifecycle.phase ?? e.lifecycle?.phase ?? "active";
       if (!(LIFECYCLE_PHASES as readonly string[]).includes(phase)) errors.push(`${where}: lifecycle.phase must be one of ${LIFECYCLE_PHASES.join(", ")}`);
       const dates = { ...e.lifecycle?.dates, ...s.lifecycle.dates };
@@ -215,13 +226,23 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
       }
       e.lifecycle = { phase: phase as never, ...(Object.keys(dates).length ? { dates: Object.fromEntries(Object.entries(dates).map(([k, d]) => [k, String(d)])) } : {}) };
     }
-    if (s.links !== undefined) e.links = (s.links ?? []).map((l) => ({ kind: (["repo", "runbook", "adr", "doc", "other"].includes(String(l.kind)) ? l.kind : "other") as never, href: String(l.href), ...(l.label ? { label: String(l.label) } : {}) }));
+    if (s.links !== undefined && s.links !== null && !(Array.isArray(s.links) && s.links.every((l) => isMap(l) && l.href))) errors.push(`${where}: "links" must be a list of { href, kind, label }`);
+    else if (s.links !== undefined) e.links = (s.links ?? []).map((l) => ({ kind: (["repo", "runbook", "adr", "doc", "other"].includes(String(l.kind)) ? l.kind : "other") as never, href: String(l.href), ...(l.label ? { label: String(l.label) } : {}) }));
     if (s.parent === null) delete e.parent;
     else if (s.parent !== undefined) {
       const p = find(s.parent, `${where} parent`);
       if (p && p.id === e.id) errors.push(`${where}: an element cannot be its own parent`);
       else if (p) e.parent = p.id;
     }
+  }
+  // Checked once every parent is set, so a spec can turn a hierarchy around.
+  for (const [s, e, i] of touched) {
+    if (s.parent === undefined || s.parent === null) continue;
+    const chain = [e.name];
+    const seen = new Set([e.id]);
+    let p = e.parent ? ws.elements[e.parent] : undefined;
+    for (; p && !seen.has(p.id); p = p.parent ? ws.elements[p.parent] : undefined) (seen.add(p.id), chain.push(p.name));
+    if (p?.id === e.id) errors.push(`elements[${i}] "${s.name}" parent: elements cannot contain each other (${[...chain, e.name].join(" in ")})`);
   }
 
   // --- relationships
@@ -239,6 +260,7 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
       ws.relationships[rel.id] = rel;
       summary.relationships.added++;
     }
+    if (r.properties !== undefined && r.properties !== null && !isMap(r.properties)) return errors.push(`${where}: "properties" must be a map of key: value`);
     if (r.label !== undefined) rel.label = String(r.label);
     if (r.technology !== undefined) rel.technology = String(r.technology);
     if (r.properties) Object.assign(rel.properties, r.properties);
@@ -254,6 +276,10 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
     const viewpoints = reg.packs.get(notation)!.viewpoints.map((p) => p.id);
     const viewpoint = v.viewpoint ?? view?.viewpoint;
     if (viewpoint && !viewpoints.includes(viewpoint)) return errors.push(`${where}: unknown viewpoint "${viewpoint}" for ${notation}. Choose one of: ${viewpoints.join(", ")}`);
+    if (v.elements !== undefined && v.elements !== null && !Array.isArray(v.elements)) return errors.push(`${where}: "elements" must be a list of element names`);
+    if (v.rows !== undefined && v.rows !== null && !(Array.isArray(v.rows) && v.rows.every((r) => Array.isArray(r)))) return errors.push(`${where}: "rows" must be a list of rows, each a list of element names`);
+    if (v.alsoShow !== undefined && v.alsoShow !== null && !Array.isArray(v.alsoShow)) return errors.push(`${where}: "alsoShow" must be a list of notations`);
+    if (v.properties !== undefined && v.properties !== null && !isMap(v.properties)) return errors.push(`${where}: "properties" must be a map of key: value`);
     const rows = v.rows ?? (v.elements ? chunk(v.elements, 4) : undefined);
     const listed = rows?.flat() ?? [];
     const els = listed.map((n) => find(n, `${where} elements`)).filter((e): e is Element => !!e);
@@ -286,6 +312,7 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
   (spec.decisions ?? []).forEach((d, i) => {
     const where = `decisions[${i}]`;
     if (!d || !d.title) return errors.push(`${where}: "title" is required`);
+    if (d.elements !== undefined && d.elements !== null && !Array.isArray(d.elements)) return errors.push(`${where}: "elements" must be a list of element names`);
     const existing = Object.values(ws.adrs).find((a) => (d.id && a.id === d.id) || a.title === d.title);
     const elementIds = (d.elements ?? []).map((n) => find(n, `${where} elements`)?.id).filter((x): x is Id => !!x);
     const id = existing?.id ?? d.id ?? String(Math.max(0, ...Object.keys(ws.adrs).map((k) => Number(k) || 0)) + 1).padStart(4, "0");
@@ -303,9 +330,12 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
   });
 
   // --- rules: replace by id, append new
-  for (const r of spec.rules ?? []) {
-    const id = (r as { id?: unknown }).id;
-    const at = ws.rules.findIndex((x) => (x as { id?: unknown }).id === id);
+  for (const [i, r] of (spec.rules ?? []).entries()) {
+    if (!isMap(r)) {
+      errors.push(`rules[${i}]: a rule is a map with an "id"`);
+      continue;
+    }
+    const at = ws.rules.findIndex((x) => isMap(x) && x.id === r.id);
     if (at >= 0) ws.rules[at] = r;
     else ws.rules.push(r);
   }
@@ -338,8 +368,16 @@ const GAP_X = 60, GAP_Y = 100, PAD = 24, HEADER = 44;
  * itself laid out in rows of up to three, so boundaries (a system around its containers) come out right.
  */
 export function layoutRows(ws: Workspace, reg: Registry, rows: Element[][]): ViewNode[] {
-  const all = new Set(rows.flat().map((e) => e.id));
-  const kids = (id: Id) => rows.flat().filter((e) => e.parent === id);
+  const shown = new Map(rows.flat().map((e) => [e.id, e]));
+  // Drawn inside its parent when that is shown too, unless the model has them containing each other.
+  const boxes = new Map<Id, Id>();
+  for (const e of shown.values()) {
+    if (!e.parent || !shown.has(e.parent)) continue;
+    let p: Id | undefined = e.parent;
+    while (p && p !== e.id) p = boxes.get(p);
+    if (!p) boxes.set(e.id, e.parent);
+  }
+  const kids = (id: Id) => rows.flat().filter((e) => boxes.get(e.id) === id);
   const size = (e: Element): [number, number] => reg.elementType(e.type)?.size ?? (e.type === "c4:Person" ? [150, 150] : e.type.startsWith("c4:") ? [200, 110] : [170, 80]);
   const nodes: ViewNode[] = [];
   const place = (cells: Element[][], parent: Id | undefined, x0: number, y0: number): [number, number] => {
@@ -364,7 +402,7 @@ export function layoutRows(ws: Workspace, reg: Registry, rows: Element[][]): Vie
     return [width, y - GAP_Y - y0];
   };
   // elements drawn inside a shown parent are placed with it, not in their own row
-  place(rows.map((r) => r.filter((e) => !e.parent || !all.has(e.parent))).filter((r) => r.length), undefined, 40, 40);
+  place(rows.map((r) => r.filter((e) => !boxes.has(e.id))).filter((r) => r.length), undefined, 40, 40);
   return nodes;
 }
 
@@ -383,7 +421,8 @@ export function describe(ws: Workspace, opts: { view?: string } = {}): ModelSpec
       clean<ElementSpec>({ name: e.name, type: e.type, ...(dup.has(e.name) ? { id: e.id } : {}), description: e.description, parent: name(e.parent), owner: e.owner, tags: e.tags, lifecycle: e.lifecycle as ElementSpec["lifecycle"], properties: e.properties, links: e.links }),
     ),
     relationships: Object.values(ws.relationships)
-      .filter((r) => !shown || (shown.has(r.source) && shown.has(r.target)))
+      // One end missing (a file deleted by hand, a partial merge): there is no name to refer to it by.
+      .filter((r) => ws.elements[r.source] && ws.elements[r.target] && (!shown || (shown.has(r.source) && shown.has(r.target))))
       .map((r) => clean<RelationshipSpec>({ from: name(r.source)!, to: name(r.target)!, type: r.type, label: r.label, technology: r.technology, properties: r.properties }))
       .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
     views: Object.values(ws.views)

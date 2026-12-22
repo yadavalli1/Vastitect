@@ -127,13 +127,34 @@ export const DEFAULT_CALL_TIMEOUTS_MS: Record<Capability, number> = {
 /** A fixed timeout, or one chosen per call. Zero or less means no limit. */
 export type CallTimeout = number | ((capability: Capability, method: string) => number);
 
+function isGuestMessage(data: unknown): data is GuestMessage {
+  if (!data || typeof data !== "object") return false;
+  const m = data as Record<string, unknown>;
+  if (m.t === "result") return typeof m.id === "number";
+  if (typeof m.plugin !== "string") return false;
+  switch (m.t) {
+    case "ready":
+      return true;
+    case "failed":
+      return typeof m.error === "string";
+    case "register":
+      return typeof m.kind === "string" && typeof m.handle === "number" && !!m.data && typeof m.data === "object" && Array.isArray(m.methods) && m.methods.every((x) => typeof x === "string");
+    case "host-call":
+      return typeof m.id === "number" && typeof m.method === "string" && Array.isArray(m.args);
+    default:
+      return false;
+  }
+}
+
 /** Host side of one sandbox (one worker, one or more plugins). */
 export class PluginHost {
   plugins = new Map<string, HostedPlugin>();
-  private disposers: (() => void)[] = [];
-  private pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> | undefined }>();
+  /** Undo of each registration, by plugin. */
+  private disposers = new Map<string, (() => void)[]>();
+  private pending = new Map<number, { plugin: string; resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> | undefined }>();
   private nextCall = 1;
   private waiters = new Map<string, { resolve(): void; reject(e: Error): void }>();
+  private readonly onMessage = (event: { data: unknown }) => this.receive(event.data);
   onChange?: () => void;
   private callTimeout: CallTimeout;
   private disposed = false;
@@ -144,17 +165,21 @@ export class PluginHost {
       checkApiVersion(m);
       this.plugins.set(m.id, { manifest: m, status: "loading", registered: [] });
     }
-    port.onmessage = (event) => this.receive(event.data as GuestMessage);
+    port.onmessage = this.onMessage;
   }
 
   /** Resolves when the plugin has finished activating; rejects if activation threw. */
   ready(id: string, timeoutMs = 15000): Promise<void> {
     const p = this.plugins.get(id);
     if (!p) return Promise.reject(new Error(`Unknown plugin ${id}`));
+    if (this.disposed) return Promise.reject(new Error("Plugin was unloaded"));
     if (p.status === "active") return Promise.resolve();
     if (p.status === "failed") return Promise.reject(new Error(p.error));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Plugin ${id} did not start within ${timeoutMs} ms`)), timeoutMs);
+      const timer = setTimeout(() => {
+        this.waiters.delete(id);
+        reject(new Error(`Plugin ${id} did not start within ${timeoutMs} ms`));
+      }, timeoutMs);
       this.waiters.set(id, { resolve: () => (clearTimeout(timer), resolve()), reject: (e) => (clearTimeout(timer), reject(e)) });
     });
   }
@@ -165,10 +190,11 @@ export class PluginHost {
     return Number.isFinite(t) && t > 0 ? t : 0;
   }
 
-  private call(capability: Capability, handle: number, method: string, args: unknown[]): Promise<unknown> {
+  private call(plugin: string, capability: Capability, handle: number, method: string, args: unknown[]): Promise<unknown> {
     // A definition kept from before an unload (or a built-in restart) must fail at once: its worker is
     // gone, so a posted call would wait out the whole timeout with nothing to answer it.
     if (this.disposed) return Promise.reject(new Error(`Plugin ${capability} "${method}" is no longer loaded`));
+    if (this.plugins.get(plugin)?.status === "failed") return Promise.reject(new Error(`Plugin ${plugin} has failed: ${this.plugins.get(plugin)?.error}`));
     return new Promise((resolve, reject) => {
       const id = this.nextCall++;
       const ms = this.timeoutFor(capability, method);
@@ -178,20 +204,40 @@ export class PluginHost {
             reject(new Error(`Plugin ${capability} call "${method}" timed out after ${Math.round(ms / 1000)} s. You can raise the limit in Settings.`));
           }, ms)
         : undefined;
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { plugin, resolve, reject, timer });
       this.port.postMessage({ t: "call", id, handle, method, args } satisfies HostMessage);
     });
   }
 
-  private fail(p: HostedPlugin, error: string) {
+  /** Stop one plugin: what it registered is removed, and its calls and requests are refused from now on. */
+  fail(id: string, error: string) {
+    const p = this.plugins.get(id);
+    if (!p || this.disposed || p.status === "failed") return;
     p.status = "failed";
     p.error = error;
+    this.release(id, new Error(error));
     this.waiters.get(p.manifest.id)?.reject(new Error(error));
     this.waiters.delete(p.manifest.id);
     this.onChange?.();
   }
 
-  private receive(m: GuestMessage) {
+  /** Undo a plugin's registrations and settle the calls still waiting for it. */
+  private release(id: string, reason: Error) {
+    for (const undo of this.disposers.get(id)?.splice(0) ?? []) undo();
+    const p = this.plugins.get(id);
+    if (p) p.registered = [];
+    for (const [call, w] of [...this.pending]) {
+      if (w.plugin !== id) continue;
+      this.pending.delete(call);
+      clearTimeout(w.timer);
+      w.reject(reason);
+    }
+  }
+
+  private receive(data: unknown) {
+    // The sandbox may post anything: only messages of the expected shape are looked at.
+    if (this.disposed || !isGuestMessage(data)) return;
+    const m = data;
     if (m.t === "result") {
       const p = this.pending.get(m.id);
       this.pending.delete(m.id);
@@ -203,29 +249,33 @@ export class PluginHost {
     }
     const plugin = this.plugins.get(m.plugin);
     if (!plugin) return;
+    if (plugin.status === "failed") {
+      if (m.t === "host-call") this.port.postMessage({ t: "host-result", id: m.id, ok: false, error: `Plugin ${m.plugin} has failed` } satisfies HostMessage);
+      return;
+    }
     if (m.t === "ready") {
-      if (plugin.status === "loading") plugin.status = "active";
+      plugin.status = "active";
       this.waiters.get(m.plugin)?.resolve();
       this.waiters.delete(m.plugin);
       this.onChange?.();
-    } else if (m.t === "failed") this.fail(plugin, m.error);
+    } else if (m.t === "failed") this.fail(m.plugin, m.error);
     else if (m.t === "register") {
       const cap = KIND_TO_CAPABILITY[m.kind];
-      if (!cap || !plugin.manifest.capabilities.includes(cap)) return this.fail(plugin, `Plugin ${m.plugin} registered a ${cap ?? m.kind} without declaring that capability`);
+      if (!cap || !plugin.manifest.capabilities.includes(cap)) return this.fail(m.plugin, `Plugin ${m.plugin} registered a ${cap ?? m.kind} without declaring that capability`);
       const def: Record<string, unknown> = { ...m.data };
-      for (const method of m.methods) def[method] = (...args: unknown[]) => this.call(cap, m.handle, method, args);
+      for (const method of m.methods) def[method] = (...args: unknown[]) => this.call(m.plugin, cap, m.handle, method, args);
       const reg = this.registry;
       // A plugin may not take over an id that a built-in or another plugin already registered.
       const existing = { notations: reg.packs, importers: reg.importers, exporters: reg.exporters, validators: reg.validators, connectors: reg.connectors, layouts: reg.layouts, themes: reg.themes, panels: reg.panels }[m.kind] as Map<string, unknown> | undefined;
-      if (typeof def.id !== "string" || !def.id) return this.fail(plugin, `Plugin ${m.plugin} registered a ${cap} without an id`);
-      if (existing?.has(def.id)) return this.fail(plugin, `Plugin ${m.plugin} tried to replace the ${cap} "${def.id}", which is already registered`);
+      if (typeof def.id !== "string" || !def.id) return this.fail(m.plugin, `Plugin ${m.plugin} registered a ${cap} without an id`);
+      if (existing?.has(def.id)) return this.fail(m.plugin, `Plugin ${m.plugin} tried to replace the ${cap} "${def.id}", which is already registered`);
       const add = { notations: reg.registerPack, importers: reg.registerImporter, exporters: reg.registerExporter, validators: reg.registerValidator, connectors: reg.registerConnector, layouts: reg.registerLayout, themes: reg.registerTheme, panels: reg.registerPanel }[m.kind] as (d: never) => () => void;
-      this.disposers.push(add(def as never));
+      this.disposers.set(m.plugin, [...(this.disposers.get(m.plugin) ?? []), add(def as never)]);
       plugin.registered.push({ kind: cap, id: String(def.id) });
     } else if (m.t === "host-call") {
       this.hostCall(plugin.manifest, m.method, m.args).then(
-        (value) => this.port.postMessage({ t: "host-result", id: m.id, ok: true, value } satisfies HostMessage),
-        (err) => this.port.postMessage({ t: "host-result", id: m.id, ok: false, error: err instanceof Error ? err.message : String(err) } satisfies HostMessage),
+        (value) => this.disposed || this.port.postMessage({ t: "host-result", id: m.id, ok: true, value } satisfies HostMessage),
+        (err) => this.disposed || this.port.postMessage({ t: "host-result", id: m.id, ok: false, error: err instanceof Error ? err.message : String(err) } satisfies HostMessage),
       );
     }
   }
@@ -253,13 +303,13 @@ export class PluginHost {
 
   /** Remove everything the sandbox registered. The caller terminates the worker. */
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
-    for (const d of this.disposers.splice(0)) d();
-    for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
-      p.reject(new Error("Plugin was unloaded"));
-    }
-    this.pending.clear();
+    if (this.port.onmessage === this.onMessage) this.port.onmessage = null;
+    const reason = new Error("Plugin was unloaded");
+    for (const id of this.plugins.keys()) this.release(id, reason);
+    for (const w of this.waiters.values()) w.reject(reason);
+    this.waiters.clear();
   }
 }
 

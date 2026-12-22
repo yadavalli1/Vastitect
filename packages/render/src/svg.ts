@@ -55,7 +55,13 @@ export function hiddenNodes(view: View): Set<string> {
 export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTheme = LIGHT): string {
   const rects = absoluteRects(view);
   const hidden = hiddenNodes(view);
-  const depth = (n: ViewNode): number => (n.parent && rects.has(n.parent) ? 1 + depth(view.nodes.find((x) => x.element === n.parent)!) : 0);
+  const byId = new Map(view.nodes.map((n) => [n.element, n]));
+  const depth = (n: ViewNode): number => {
+    const seen = new Set([n.element]);
+    // Nodes drawn inside each other (from a hand-edited or merged file) must not loop for ever.
+    for (let p = n.parent && byId.get(n.parent); p && !seen.has(p.element); p = p.parent && byId.get(p.parent)) seen.add(p.element);
+    return seen.size - 1;
+  };
   const nodes = view.nodes.filter((n) => !hidden.has(n.element) && ws.elements[n.element]).sort((a, b) => depth(a) - depth(b));
   const body: string[] = [];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;

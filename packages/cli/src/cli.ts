@@ -99,14 +99,22 @@ export interface Io {
 const SEVERITY = { error: 0, warning: 1, info: 2 } as const;
 type Sev = keyof typeof SEVERITY;
 
-function flags(args: string[]) {
+/** Options that are on or off. They never take the next argument as their value. */
+const SWITCHES = new Set(["dry-run", "rules-only", "project", "force"]);
+
+export function flags(args: string[]) {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a.startsWith("--")) {
-      const [k, v] = a.slice(2).split("=", 2);
-      if (v !== undefined) opt[k] = v;
+      const eq = a.indexOf("=");
+      const k = eq < 0 ? a.slice(2) : a.slice(2, eq);
+      const v = eq < 0 ? undefined : a.slice(eq + 1);
+      if (SWITCHES.has(k)) {
+        if (v !== undefined && v !== "true" && v !== "false") throw new UsageError(`--${k} is on or off; it takes no value (got ${v})`);
+        if (v !== "false") opt[k] = true;
+      } else if (v !== undefined) opt[k] = v;
       else if (args[i + 1] !== undefined && !args[i + 1].startsWith("--")) opt[k] = args[++i];
       else opt[k] = true;
     } else pos.push(a);
@@ -159,8 +167,14 @@ skill install  copies the Vastitecture modelling skill to Claude Code, Codex or 
 
 export async function run(argv: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = argv;
-  const { pos, opt } = flags(rest);
-  return execute(cmd, pos, opt, io);
+  let args: ReturnType<typeof flags>;
+  try {
+    args = flags(rest);
+  } catch (e) {
+    io.err(e instanceof Error ? e.message : String(e));
+    return 2;
+  }
+  return execute(cmd, args.pos, args.opt, io);
 }
 
 /**

@@ -202,10 +202,13 @@ export function reduce(ws: Draft<Workspace>, c: Command): void {
       for (const e of p.elements ?? []) ws.elements[e.id] = e;
       for (const r of p.relationships ?? []) ws.relationships[r.id] = r;
       for (const v of p.views ?? []) ws.views[v.id] = v;
+      for (const id of p.removeAdrs ?? []) delete ws.adrs[id];
       for (const a of p.adrs ?? []) ws.adrs[a.id] = a;
       break;
     }
     case "replace":
+      // Optional parts the new workspace does not have (comments) must not survive from the old one.
+      for (const k of Object.keys(ws)) if (!(k in c.workspace)) delete (ws as Record<string, unknown>)[k];
       return void Object.assign(ws, c.workspace);
   }
 }
@@ -223,7 +226,7 @@ export interface DispatchOptions {
   label?: string;
   /** Opaque UI context (e.g. active view) restored on undo. */
   context?: unknown;
-  /** Skip the undo stack (used for reloads from disk). */
+  /** Not undoable (used for reloads from disk). Clears the undo history, whose steps no longer fit the state. */
   silent?: boolean;
   /** Merge into the previous undo entry if it has the same label (typing in a field). */
   coalesce?: boolean;
@@ -280,6 +283,11 @@ export class ModelStore {
         this.undoStack.push({ label, patches, inverse, context: opts.context });
         if (this.undoStack.length > 500) this.undoStack.shift();
       }
+      this.redoStack = [];
+    } else {
+      // Undo steps are patches against the state they were made in: applied after a reload they
+      // would fail or change the wrong items.
+      this.undoStack = [];
       this.redoStack = [];
     }
     this.emit(patches, opts.silent ? "external" : "local");
