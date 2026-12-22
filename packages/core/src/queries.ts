@@ -345,6 +345,9 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
     const hinted = hints?.get(r.id);
     if (hinted && ws.relationships[hinted]) return { ...next, id: hinted };
     const match = matches.get(i);
+    // From a text editor, a declaration that says exactly what an existing relationship says is that
+    // relationship, as it is: the text cannot carry its properties, so they are not cleared.
+    if (match && hints) return match;
     return match ? { ...match, ...next, id: match.id, label: next.label ?? match.label } : next;
   });
   const relMap = new Map((patch.relationships ?? []).map((r, i) => [r.id, relationships[i].id]));

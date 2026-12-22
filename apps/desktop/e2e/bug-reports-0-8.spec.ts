@@ -201,6 +201,13 @@ test("a cost overlay follows undo, and fact sheets can be shown in diagrams (#79
   await page2.getByRole("button", { name: "Show in diagrams" }).last().click();
   await expect(page.getByTestId("overlay-banner")).toContainText(`${checked} selected fact sheets`);
   expect(Object.keys((await appState(page)).overlay.elements)).toHaveLength(checked);
+  // Deleting a checked element from the model takes it out of the count as well as the marks.
+  await page.evaluate(() => {
+    const v = (window as any).__vastitecture;
+    v.model.dispatch({ type: "removeElement", id: Object.keys(v.app.getState().overlay.elements)[0] });
+  });
+  await expect(page.getByTestId("overlay-banner")).toContainText(`${checked - 1} selected fact sheets`);
+  expect(Object.keys((await appState(page)).overlay.elements)).toHaveLength(checked - 1);
 });
 
 test("Delete removes an element from the view only; Shift+Delete removes it from the model (#66)", async ({ page }) => {

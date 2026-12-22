@@ -106,3 +106,15 @@ it("a whitespace edit of a dynamic view keeps an element that no step uses", () 
   expect(ws.views[view.id].nodes.map((n) => n.element)).toContain(loner.id);
   expect(Object.keys(ws.elements)).toHaveLength(3);
 });
+
+it("declaring a relationship identical to one on another view reuses it with its properties", () => {
+  const { store, customer, shop, elements } = pair();
+  const sftp = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Orders", technology: "SFTP", properties: { note: "SFTP" } });
+  const a = makeView("c4", "A", { viewpoint: "c4:landscape", nodes: nodes(elements), edges: [{ relationship: sftp.id }] });
+  const b = makeView("c4", "B", { viewpoint: "c4:landscape", nodes: nodes(elements) });
+  store.dispatch({ type: "applyPatch", patch: { elements, relationships: [sftp], views: [a, b] } });
+  const ws = edit(store, b, (text) => text.replace(/^(\s*)(shop = softwareSystem "Shop".*)$/m, '$1$2\n$1customer -> shop "Orders" "SFTP"'));
+  expect(ws.relationships[sftp.id]).toEqual(sftp);
+  expect(Object.keys(ws.relationships)).toHaveLength(1);
+  expect(ws.views[b.id].edges.map((e) => e.relationship)).toEqual([sftp.id]);
+});

@@ -79,14 +79,13 @@ export function FactSheetsPage() {
   // and the marks agree.
   const showInDiagrams = (only?: Set<Id>) => {
     const [query, ty] = [q, types];
-    const title = only ? t("{count} selected fact sheets", { count: only.size }) : t("Fact sheets: {filter}", { filter: [query, ...ty.map((x) => registry.elementType(x)?.name ?? x)].filter(Boolean).join(", ") || t("all") });
+    const title = t("Fact sheets: {filter}", { filter: [query, ...ty.map((x) => registry.elementType(x)?.name ?? x)].filter(Boolean).join(", ") || t("all") });
     const picked = only && [...only];
-    showOnCanvas((now: Workspace) => ({
-      title,
-      elements: Object.fromEntries(
-        (picked ? picked.filter((id) => now.elements[id]) : searchElements(now, query).filter((e) => !ty.length || ty.includes(e.type)).map((e) => e.id)).map((id) => [id, { tone: "info" as const }]),
-      ),
-    }));
+    showOnCanvas((now: Workspace) => {
+      const ids = picked ? picked.filter((id) => now.elements[id]) : searchElements(now, query).filter((e) => !ty.length || ty.includes(e.type)).map((e) => e.id);
+      // The count follows the model: deleting a checked element takes it out of the title too.
+      return { title: picked ? t("{count} selected fact sheets", { count: ids.length }) : title, elements: Object.fromEntries(ids.map((id) => [id, { tone: "info" as const }])) };
+    });
   };
   return (
     <div className="page wide" data-testid="factsheets-page">

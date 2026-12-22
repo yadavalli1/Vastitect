@@ -29,7 +29,7 @@
   own identities, so an edit never changes the wrong one. A declaration added in the text never takes
   over a same-named element under another parent, and relationships shown on other views are left alone.
   Parallel relationships pair up unchanged ones first, and a whitespace edit of a dynamic view keeps
-  elements no step uses.
+  elements no step uses. A declaration identical to an existing relationship reuses it with its properties.
 - The Decisions page shows the file a decision is really stored in (#72).
 - GitHub discovery sends a User-Agent, which GitHub requires (#73).
 - An element made from the keyboard, or one being renamed, is scrolled into view (#74).
