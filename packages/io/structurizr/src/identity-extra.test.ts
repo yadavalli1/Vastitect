@@ -63,3 +63,46 @@ it.each(["whitespace", "rename"])("keeps fully identical relationships on differ
   expect(ws.views[views[1].id].edges).toEqual(views[1].edges);
   expect(ws.views[views[0].id].edges).toEqual(views[0].edges);
 });
+
+// Fifth review of PR 82.
+const pair = () => {
+  const store = new ModelStore(emptyWorkspace("Demo", ["c4"]));
+  const customer = makeElement("c4:Person", "Customer");
+  const shop = makeElement("c4:SoftwareSystem", "Shop");
+  return { store, customer, shop, elements: [customer, shop] };
+};
+
+it("renaming the first of two parallel relationships keeps each one's technology and identity", () => {
+  const { store, customer, shop, elements } = pair();
+  const r1 = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Orders", technology: "HTTPS", properties: { owner: "web" } });
+  const r2 = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Orders", technology: "SFTP", properties: { owner: "batch" } });
+  const view = makeView("c4", "Both", { viewpoint: "c4:landscape", nodes: nodes(elements), edges: [{ relationship: r1.id }, { relationship: r2.id }] });
+  store.dispatch({ type: "applyPatch", patch: { elements, relationships: [r1, r2], views: [view] } });
+  const ws = edit(store, view, (text) => text.replace('"Orders" "HTTPS"', '"Purchases" "HTTPS"'));
+  expect(ws.relationships[r1.id]).toMatchObject({ label: "Purchases", technology: "HTTPS", properties: { owner: "web" } });
+  expect(ws.relationships[r2.id]).toEqual(r2);
+});
+
+it("a relationship added on one view does not take over another view's relationship", () => {
+  const { store, customer, shop, elements } = pair();
+  const sftp = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Orders", technology: "SFTP", properties: { contract: "C-7" } });
+  const other = makeView("c4", "Batch", { viewpoint: "c4:landscape", nodes: nodes(elements), edges: [{ relationship: sftp.id }] });
+  const view = makeView("c4", "Online", { viewpoint: "c4:landscape", nodes: nodes(elements) });
+  store.dispatch({ type: "applyPatch", patch: { elements, relationships: [sftp], views: [other, view] } });
+  const ws = edit(store, view, (text) => text.replace(/^(\s*)(shop = softwareSystem "Shop".*)$/m, '$1$2\n$1customer -> shop "Payments" "TCP"'));
+  expect(ws.relationships[sftp.id]).toEqual(sftp);
+  const added = Object.values(ws.relationships).filter((r) => r.id !== sftp.id);
+  expect(added).toHaveLength(1);
+  expect(added[0]).toMatchObject({ label: "Payments", technology: "TCP" });
+});
+
+it("a whitespace edit of a dynamic view keeps an element that no step uses", () => {
+  const { store, customer, shop, elements } = pair();
+  const loner = makeElement("c4:SoftwareSystem", "Loner");
+  const uses = makeRelationship("c4:Uses", customer.id, shop.id, { label: "Orders" });
+  const view = makeView("c4", "Ordering", { viewpoint: "c4:dynamic", nodes: nodes([...elements, loner]), edges: [{ relationship: uses.id, order: 1 }] });
+  store.dispatch({ type: "applyPatch", patch: { elements: [...elements, loner], relationships: [uses], views: [view] } });
+  const ws = edit(store, view, (text) => text + "\n");
+  expect(ws.views[view.id].nodes.map((n) => n.element)).toContain(loner.id);
+  expect(Object.keys(ws.elements)).toHaveLength(3);
+});

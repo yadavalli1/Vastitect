@@ -189,6 +189,18 @@ test("a cost overlay follows undo, and fact sheets can be shown in diagrams (#79
   await page.getByRole("button", { name: "Show in diagrams" }).click();
   await expect(page.getByTestId("overlay-banner")).toContainText("Fact sheets: Order");
   await expect(page.locator(".vnode.tone-info").first()).toBeVisible();
+
+  // Checked rows are marked as checked, even once a later filter hides some of them.
+  await go(page, "Fact sheets");
+  const page2 = page.getByTestId("factsheets-page");
+  await page2.getByLabel("Filter fact sheets").fill("Order");
+  await page2.getByRole("checkbox", { name: "Select all" }).check();
+  const checked = await page2.locator("tbody input[type=checkbox]:checked").count();
+  expect(checked).toBeGreaterThan(1);
+  await page2.getByLabel("Filter fact sheets").fill("Order API");
+  await page2.getByRole("button", { name: "Show in diagrams" }).last().click();
+  await expect(page.getByTestId("overlay-banner")).toContainText(`${checked} selected fact sheets`);
+  expect(Object.keys((await appState(page)).overlay.elements)).toHaveLength(checked);
 });
 
 test("Delete removes an element from the view only; Shift+Delete removes it from the model (#66)", async ({ page }) => {

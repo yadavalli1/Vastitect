@@ -28,6 +28,8 @@
   different parents (each system's API) and parallel relationships between the same pair keep their
   own identities, so an edit never changes the wrong one. A declaration added in the text never takes
   over a same-named element under another parent, and relationships shown on other views are left alone.
+  Parallel relationships pair up unchanged ones first, and a whitespace edit of a dynamic view keeps
+  elements no step uses.
 - The Decisions page shows the file a decision is really stored in (#72).
 - GitHub discovery sends a User-Agent, which GitHub requires (#73).
 - An element made from the keyboard, or one being renamed, is scrolled into view (#74).
@@ -39,7 +41,7 @@
   nothing is left to mark (#79).
 - The Problems button label gives the same total as the Problems panel, with info items counted
   separately from the errors and warnings on its badge (#80).
-- Fact sheets: Show in diagrams marks the filtered or selected elements on the diagrams (#81).
+- Fact sheets: Show in diagrams marks the filtered elements, or exactly the checked ones, even those a later filter hides (#81).
 
 ## 0.8.0
 

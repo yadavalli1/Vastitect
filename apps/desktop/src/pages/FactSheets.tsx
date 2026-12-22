@@ -74,16 +74,17 @@ export function FactSheetsPage() {
     dispatch(cmds, t("Bulk edit {count} elements", { count: cmds.length }));
   };
   const bulkDef = portfolio.find((d) => d.key === bulk.field);
-  // Mark the filtered (or checked) elements on the diagrams; the marks follow later edits.
+  // Mark the filtered (or checked) elements on the diagrams; the marks follow later edits. Checked rows
+  // are marked as checked, whether or not the current filter still shows them, so the title's count
+  // and the marks agree.
   const showInDiagrams = (only?: Set<Id>) => {
     const [query, ty] = [q, types];
     const title = only ? t("{count} selected fact sheets", { count: only.size }) : t("Fact sheets: {filter}", { filter: [query, ...ty.map((x) => registry.elementType(x)?.name ?? x)].filter(Boolean).join(", ") || t("all") });
+    const picked = only && [...only];
     showOnCanvas((now: Workspace) => ({
       title,
       elements: Object.fromEntries(
-        searchElements(now, query)
-          .filter((e) => (!ty.length || ty.includes(e.type)) && (!only || only.has(e.id)))
-          .map((e) => [e.id, { tone: "info" as const }]),
+        (picked ? picked.filter((id) => now.elements[id]) : searchElements(now, query).filter((e) => !ty.length || ty.includes(e.type)).map((e) => e.id)).map((id) => [id, { tone: "info" as const }]),
       ),
     }));
   };

@@ -287,6 +287,15 @@ const loose = (name: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "");
 const differs = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
+const sameText = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
+/** How alike two relationships of one type between one pair are, most alike first. */
+const RELATIONSHIP_TIERS: ((x: Relationship, r: Relationship) => boolean)[] = [
+  (x, r) => RELATIONSHIP_FIELDS.every((k) => !differs((x as Record<string, unknown>)[k], (r as Record<string, unknown>)[k])) && !differs(x.properties, r.properties),
+  (x, r) => sameText(x.label, r.label) && sameText(x.technology, r.technology),
+  (x, r) => sameText(x.label, r.label),
+  (x, r) => sameText(x.technology, r.technology),
+  () => true,
+];
 
 /**
  * A text the editor shows, read back by its importer, and which model element or relationship each
@@ -348,14 +357,10 @@ export function roundTripAnchor(ws: Workspace, viewId: Id, patch: ModelPatch, kn
   // first (two views can each show an "Orders" between the same pair), then the most alike.
   const onView = new Set(ws.views[viewId]?.edges.map((e) => e.relationship));
   const takenRels = new Set([...hints.values()].filter((v) => ws.relationships[v]));
-  const same = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
+  // Off the view, only one that says the same: never a different relationship from another view.
   const alike: ((x: Relationship, r: Relationship) => boolean)[] = [
-    (x, r) => onView.has(x.id) && same(x.label, r.label) && same(x.technology, r.technology),
-    (x, r) => onView.has(x.id) && same(x.label, r.label),
-    (x) => onView.has(x.id),
-    (x, r) => same(x.label, r.label) && same(x.technology, r.technology),
-    (x, r) => same(x.label, r.label),
-    () => true,
+    ...RELATIONSHIP_TIERS.map((fits) => (x: Relationship, r: Relationship) => onView.has(x.id) && fits(x, r)),
+    (x, r) => sameText(x.label, r.label) && sameText(x.technology, r.technology),
   ];
   const rels = Object.values(ws.relationships);
   for (const fits of alike)
@@ -451,14 +456,15 @@ export function alignRoundTrip(ws: Workspace, viewId: Id, anchor: RoundTripAncho
   // Relationships: the same one when its type and both ends are the same declarations.
   const baseRels = base.relationships ?? [];
   const freeRels = new Set(baseRels.map((r) => r.id));
-  // Parallel relationships (two between the same pair, of the same type) pair up by label first, so
-  // editing one label edits that relationship and not its neighbour.
+  // Parallel relationships (two between the same pair, of the same type) pair up unchanged ones
+  // first, then by label and technology, then by either, so editing one edits that one and leaves
+  // its neighbour, with its technology and properties, where it was.
   const relPair = new Map<Id, (typeof baseRels)[number]>();
-  for (const sameLabel of [true, false])
+  for (const fits of RELATIONSHIP_TIERS)
     for (const r of edited.relationships ?? []) {
       if (relPair.has(r.id)) continue;
       const [s, t] = [editToBase.get(r.source), editToBase.get(r.target)];
-      const br = s && t ? baseRels.find((x) => freeRels.has(x.id) && x.type === r.type && x.source === s && x.target === t && (!sameLabel || (x.label ?? "") === (r.label ?? ""))) : undefined;
+      const br = s && t ? baseRels.find((x) => freeRels.has(x.id) && x.type === r.type && x.source === s && x.target === t && fits(x, r)) : undefined;
       if (br) (relPair.set(r.id, br), freeRels.delete(br.id));
     }
   const relEcho = new Set<Id>();
@@ -479,6 +485,15 @@ export function alignRoundTrip(ws: Workspace, viewId: Id, anchor: RoundTripAncho
     nodes: v.nodes.filter((n) => !echo.has(n.element)).map((n) => (n.parent && echo.has(n.parent) ? (({ parent: _p, ...rest }) => rest)(n) : n)),
     edges: v.edges.filter((e) => !relEcho.has(e.relationship)),
   }));
-  const representable = { elements: new Set(anchor.elements.values()), relationships: new Set(anchor.relationships.values()) };
+  // What leaving out of the text may remove from the view is what the anchor text listed in the view
+  // itself, not every element it declares: a Structurizr dynamic view lists only its steps, so an
+  // element no step uses is not in the text and must stay.
+  const listed = base.views?.[0];
+  const representable = listed
+    ? {
+        elements: new Set(listed.nodes.map((n) => anchor.elements.get(n.element)).filter((x): x is Id => !!x)),
+        relationships: new Set(listed.edges.map((e) => anchor.relationships.get(e.relationship)).filter((x): x is Id => !!x)),
+      }
+    : { elements: new Set(anchor.elements.values()), relationships: new Set(anchor.relationships.values()) };
   return { patch: { ...edited, elements, relationships, views }, hints, representable };
 }

@@ -331,7 +331,9 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
     (x, r) => (x.label ?? "") === (r.label ?? ""),
     () => true,
   ];
-  for (const fits of sameAs)
+  // From a text editor (hints given) a relationship it could not tie to the model is new unless one
+  // says exactly the same: it never takes over a different relationship shown on another view.
+  for (const fits of hints ? sameAs.slice(0, 1) : sameAs)
     ends.forEach((next, i) => {
       if (matches.has(i) || (hints?.get(next.id) && ws.relationships[hints.get(next.id)!])) return;
       const found = (existing.get(`${next.type}|${next.source}|${next.target}`) ?? []).find((x) => !taken.has(x.id) && fits(x, next));
