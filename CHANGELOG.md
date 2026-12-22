@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- Open folder refuses a folder that is not a workspace, and a recent workspace whose folder was moved or
+  deleted reports that instead of opening an empty Untitled model; the current workspace stays open (#57, #58).
+- Redo brings the inspector back to the relationship or element it restores (#59).
+- Focus mode hides the sidebar, rail, inspector, problems and status bar, keeping the tabs and diagram
+  toolbar to switch it off (#60).
+- Middle-click closes a view tab (#61). Global search groups results under Views, Elements and Decisions (#62).
+- Escape closes an open canvas menu before it clears the selection (#63).
+- A Shift-drag marquee selection updates the inspector and the selection count (#64).
+- Dragging from the palette or the model list onto the canvas works in the desktop app: the window no
+  longer swallows in-app drops (#65).
+- Delete removes elements from the view only and keeps them in the model; Shift+Delete removes them from
+  the model (#66).
+- Collapsing a container shrinks it to its own size; expanding grows it to fit its children (#67).
+- New Box layout, which packs elements in rows (#68).
+- Lifecycle dates out of order are flagged in the inspector and in Problems (#69).
+- Editing a view as CML or Structurizr DSL changes only what was edited: each edit is compared with the
+  text it was made from, so a changed display name renames the element (a new DSL identifier is a new
+  element), links and typed properties the language writes lossily keep their values, removing a context
+  from a CML map's contains removes it, and shapes or relationships the language cannot express are no
+  longer dropped (#70, #71). Leaving an element out of a DSL view's include keeps its relationships in
+  the model, a cleared relationship label stays cleared, and what CML writes in another form (a
+  container as a Module) no longer comes back as new elements. Elements with the same name under
+  different parents (each system's API) and parallel relationships between the same pair keep their
+  own identities, so an edit never changes the wrong one. A declaration added in the text never takes
+  over a same-named element under another parent, and relationships shown on other views are left alone.
+  Parallel relationships pair up unchanged ones first, and a whitespace edit of a dynamic view keeps
+  elements no step uses. A declaration identical to an existing relationship reuses it with its properties.
+- The Decisions page shows the file a decision is really stored in (#72).
+- GitHub discovery sends a User-Agent, which GitHub requires (#73).
+- An element made from the keyboard, or one being renamed, is scrolled into view (#74).
+- Screen readers announce a connection by type and element names instead of internal ids (#75).
+- Mermaid links survive text fields that turn "--" into a dash (#76).
+- Pasted text that cannot be read (malformed Structurizr DSL, bad XML) is reported in the paste dialog and
+  stays there to correct; opening it from the command palette with Enter no longer adds a blank line (#53, #77, #78).
+- Insights overlays (costs, structure, data, plateaus, changes) follow edits and undo, and clear when
+  nothing is left to mark (#79).
+- The Problems button label gives the same total as the Problems panel, with info items counted
+  separately from the errors and warnings on its badge (#80).
+- Fact sheets: Show in diagrams marks the filtered elements, or exactly the checked ones, even those a later filter hides (#81).
+
 ## 0.8.0
 
 ### Fixes

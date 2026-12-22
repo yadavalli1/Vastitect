@@ -1,7 +1,9 @@
-import type { Id, Workspace } from "./model";
+import { LIFECYCLE_PHASES, type Id, type LifecyclePhase, type Workspace } from "./model";
 import { presentationType } from "./queries";
 import type { Problem, Registry } from "./registry";
 import { ruleProblems } from "./rules";
+
+const PHASE_NAMES: Record<LifecyclePhase, string> = { plan: "Plan", phaseIn: "Phase in", active: "Active", phaseOut: "Phase out", endOfLife: "End of life" };
 
 /**
  * Why a multiplicity such as "1", "0..1", "1..*" or "*" cannot describe a count, or undefined when it can.
@@ -94,6 +96,23 @@ export function validate(ws: Workspace, reg: Registry): Problem[] {
     const def = reg.elementType(e.type);
     if (!def && reg.packs.size) {
       problems.push({ code: "unknown-type", severity: "warning", message: `"${e.name}" has unknown type ${e.type}`, target: { kind: "element", id: e.id } });
+    }
+    const dates = e.lifecycle?.dates;
+    if (dates) {
+      // Phase dates must not go backwards: plan ≤ phase in ≤ active ≤ phase out ≤ end of life.
+      const set = LIFECYCLE_PHASES.filter((p) => dates[p]);
+      for (let i = 1; i < set.length; i++) {
+        const [a, b] = [set[i - 1], set[i]];
+        if (dates[b]! < dates[a]!) {
+          problems.push({
+            code: "lifecycle-order",
+            severity: "warning",
+            message: `"${e.name}" has lifecycle dates out of order: ${PHASE_NAMES[b]} (${dates[b]}) is before ${PHASE_NAMES[a]} (${dates[a]})`,
+            target: { kind: "element", id: e.id },
+          });
+          break;
+        }
+      }
     }
     if (e.parent && !ws.elements[e.parent]) {
       problems.push({

@@ -29,13 +29,19 @@ function merge(patches: ModelPatch[]): ModelPatch {
 }
 
 /** Run importers and open the result as a reviewable diff. Nothing touches the model until the user applies it. */
-export async function importInputs(inputs: ImportInput[], importerId?: string) {
+/**
+ * Import files or text and open the review. Returns the reasons anything could not be imported; with
+ * `quiet` they are only returned (the caller shows them, e.g. beside text that can still be edited).
+ */
+export async function importInputs(inputs: ImportInput[], importerId?: string, opts: { quiet?: boolean } = {}): Promise<string[]> {
   const patches: ModelPatch[] = [];
   const used = new Set<string>();
+  const errors: string[] = [];
+  const fail = (msg: string) => (errors.push(msg), opts.quiet || toast(msg));
   for (const input of inputs) {
     const imp = importerId ? registry.importers.get(importerId) : await importerFor(input);
     if (!imp) {
-      toast(t("No importer recognises {name}", { name: input.name }));
+      fail(t("No importer recognises {name}", { name: input.name }));
       continue;
     }
     try {
@@ -43,12 +49,13 @@ export async function importInputs(inputs: ImportInput[], importerId?: string) {
       used.add(imp.label);
     } catch (e) {
       console.error(e);
-      toast(t("Could not import {name}: {error}", { name: input.name, error: e instanceof Error ? e.message : String(e) }));
+      fail(t("Could not import {name}: {error}", { name: input.name, error: e instanceof Error ? e.message : String(e) }));
     }
   }
-  if (!patches.length) return;
+  if (!patches.length || (opts.quiet && errors.length)) return errors;
   const patch = merge(patches);
   set({ review: { title: t("Import: {formats}", { formats: [...used].join(", ") }), patch, layoutViews: patch.layout } });
+  return errors;
 }
 
 export async function importFiles() {

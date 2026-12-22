@@ -265,7 +265,7 @@ function describeValueChange(before: unknown, after: unknown): string {
  * instead of duplicating. Elements match on `properties.externalId`, else on type + name;
  * relationships on type + source + target. User-edited fields the patch leaves empty are kept.
  */
-export function reconcilePatch(ws: Workspace, patch: ModelPatch): ModelPatch {
+export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: ReadonlyMap<Id, Id>): ModelPatch {
   const byExternal = new Map<string, Element>();
   const byName = new Map<string, Element>();
   for (const e of Object.values(ws.elements)) {
@@ -273,9 +273,29 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch): ModelPatch {
     byName.set(`${e.type}|${e.name}`, e);
   }
   const remap = new Map<Id, Id>();
+  const claimed = new Set<Id>();
+  for (const e of patch.elements ?? []) {
+    const hinted = hints?.get(e.id);
+    if (hinted && ws.elements[hinted]) claimed.add(hinted);
+  }
   const elements = (patch.elements ?? []).map((e) => {
-    const match = (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
+    // A hint (from a text editor that knows which declaration was edited) names the element, and the
+    // patch element is then complete: it replaces the model's as it is, with no merging.
+    const hinted = hints?.get(e.id);
+    if (hinted && ws.elements[hinted]) {
+      remap.set(e.id, hinted);
+      return { ...e, id: hinted };
+    }
+    let match = (typeof e.properties.externalId === "string" && byExternal.get(e.properties.externalId)) || byName.get(`${e.type}|${e.name}`);
+    // From a text editor (hints given), a declaration the editor could not tie to an element is new
+    // unless the same-named element sits under the same parent and no other declaration has it: a
+    // new "API" in Alpha is not Beta's "API".
+    if (match && hints) {
+      const parent = e.parent && (hints.get(e.parent) ?? remap.get(e.parent) ?? e.parent);
+      if (claimed.has(match.id) || (match.parent ?? undefined) !== (parent || undefined)) match = undefined;
+    }
     if (!match) return e;
+    if (hints) claimed.add(match.id);
     remap.set(e.id, match.id);
     return {
       ...match,
@@ -292,10 +312,42 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch): ModelPatch {
   });
   const m = (id: Id) => remap.get(id) ?? id;
   for (const e of elements) if (e.parent) e.parent = m(e.parent);
-  const existing = new Map(Object.values(ws.relationships).map((r) => [`${r.type}|${r.source}|${r.target}`, r]));
-  const relationships = (patch.relationships ?? []).map((r) => {
+  // Several relationships can join the same pair with the same type (Orders and Returns): each one
+  // in the patch takes its own, the one with the same label first, and none is taken twice.
+  const existing = new Map<string, Relationship[]>();
+  for (const r of Object.values(ws.relationships)) {
+    const k = `${r.type}|${r.source}|${r.target}`;
+    existing.set(k, [...(existing.get(k) ?? []), r]);
+  }
+  const taken = new Set<Id>();
+  for (const r of patch.relationships ?? []) {
+    const hinted = hints?.get(r.id);
+    if (hinted && ws.relationships[hinted]) taken.add(hinted);
+  }
+  const ends = (patch.relationships ?? []).map((r) => ({ ...r, source: m(r.source), target: m(r.target) }));
+  const matches = new Map<number, Relationship>();
+  const sameAs: ((x: Relationship, r: Relationship) => boolean)[] = [
+    (x, r) => (x.label ?? "") === (r.label ?? "") && (x.technology ?? "") === (r.technology ?? ""),
+    (x, r) => (x.label ?? "") === (r.label ?? ""),
+    () => true,
+  ];
+  // From a text editor (hints given) a relationship it could not tie to the model is new unless one
+  // says exactly the same: it never takes over a different relationship shown on another view.
+  for (const fits of hints ? sameAs.slice(0, 1) : sameAs)
+    ends.forEach((next, i) => {
+      if (matches.has(i) || (hints?.get(next.id) && ws.relationships[hints.get(next.id)!])) return;
+      const found = (existing.get(`${next.type}|${next.source}|${next.target}`) ?? []).find((x) => !taken.has(x.id) && fits(x, next));
+      if (found) (matches.set(i, found), taken.add(found.id));
+    });
+  const relationships = (patch.relationships ?? []).map((r, i) => {
     const next = { ...r, source: m(r.source), target: m(r.target) };
-    const match = existing.get(`${next.type}|${next.source}|${next.target}`);
+    // Hinted like an element: complete as it is, so a label cleared in the text stays cleared.
+    const hinted = hints?.get(r.id);
+    if (hinted && ws.relationships[hinted]) return { ...next, id: hinted };
+    const match = matches.get(i);
+    // From a text editor, a declaration that says exactly what an existing relationship says is that
+    // relationship, as it is: the text cannot carry its properties, so they are not cleared.
+    if (match && hints) return match;
     return match ? { ...match, ...next, id: match.id, label: next.label ?? match.label } : next;
   });
   const relMap = new Map((patch.relationships ?? []).map((r, i) => [r.id, relationships[i].id]));

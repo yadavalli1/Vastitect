@@ -156,25 +156,19 @@ export function createConnected(viewId: Id, from: Id) {
  */
 export function deleteSelection(fromModel = false) {
   const { selection, activeView } = app.getState();
-  const ws = model.state;
   const cmds: Command[] = [];
-  let kept = 0;
   for (const id of selection.relationships) {
     if (id.startsWith("implied:")) continue;
     cmds.push({ type: "removeRelationship", id });
   }
-  for (const id of selection.elements) {
-    const elsewhere = viewsContaining(ws, id).filter((v) => v.id !== activeView).length;
-    if (fromModel || !elsewhere || !activeView) cmds.push({ type: "removeElement", id });
-    else {
-      cmds.push({ type: "removeNode", view: activeView, element: id });
-      kept++;
-    }
-  }
+  // Delete takes elements off this view and keeps them in the model (the Model list still has them);
+  // only Shift+Delete removes them from the model, with their relationships (#66). A selected
+  // relationship is deleted, as the canvas menu's "Delete relationship" says.
+  for (const id of selection.elements) cmds.push(fromModel || !activeView ? { type: "removeElement", id } : { type: "removeNode", view: activeView, element: id });
   if (!cmds.length) return;
   dispatch(cmds, t("Delete"));
   select();
-  if (kept) toast(t("Removed from this view. Still used in other views (Shift+Delete removes from the model)."));
+  if (!fromModel && activeView && selection.elements.length) toast(t("Removed from this view. Still in the model (Shift+Delete removes from the model)."));
 }
 
 interface ClipboardData {
@@ -450,7 +444,17 @@ export function toggleCollapse(viewId: Id, elementId: Id) {
   if (!node) return;
   const hasKids = view.nodes.some((n) => n.parent === elementId);
   if (hasKids) {
-    dispatch({ type: "updateNodes", view: viewId, nodes: [{ element: elementId, collapsed: !node.collapsed }] }, node.collapsed ? t("Expand") : t("Collapse"));
+    // Collapsing shrinks the container back to its compact size, so it no longer covers its
+    // neighbours; expanding grows it again to fit the children it holds.
+    const el = ws.elements[elementId];
+    const type = el && presentationType(ws, el, view.notation, registry);
+    const [cw, ch] = type ? sizeOf(type) : [node.w, node.h];
+    let size: { w: number; h: number };
+    if (node.collapsed) {
+      const kids = view.nodes.filter((n) => n.parent === elementId);
+      size = { w: Math.max(node.w, ...kids.map((k) => k.x + k.w + 24)), h: Math.max(node.h, ...kids.map((k) => k.y + k.h + 24)) };
+    } else size = { w: Math.min(node.w, cw), h: Math.min(node.h, ch) };
+    dispatch({ type: "updateNodes", view: viewId, nodes: [{ element: elementId, collapsed: !node.collapsed, ...size }] }, node.collapsed ? t("Expand") : t("Collapse"));
     return;
   }
   const kids = childrenOf(ws, elementId).filter((k) => !view.nodes.some((n) => n.element === k.id) && presentationType(ws, k, view.notation, registry));

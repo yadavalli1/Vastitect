@@ -67,7 +67,8 @@ export function CommandPalette() {
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") (setIndex((i) => Math.min(i + 1, shown.length - 1)), e.preventDefault());
               else if (e.key === "ArrowUp") (setIndex((i) => Math.max(i - 1, 0)), e.preventDefault());
-              else if (e.key === "Enter") run(index);
+              // preventDefault: the Enter must not also reach a field the command opens (#78).
+              else if (e.key === "Enter") (e.preventDefault(), run(index));
               else if (e.key === "Escape") close();
             }}
           />

@@ -68,9 +68,13 @@ struct AppState {
     quit_requested_at: Mutex<Option<std::time::Instant>>,
 }
 
+/// reqwest sends no User-Agent by default, and some APIs (GitHub's among them) refuse requests without one.
+const USER_AGENT: &str = concat!("Vastitecture/", env!("CARGO_PKG_VERSION"));
+
 impl Default for AppState {
     fn default() -> Self {
         let http_client = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::limited(10))
@@ -485,6 +489,7 @@ async fn http_fetch(
                 if ok { attempt.follow() } else { attempt.stop() }
             });
             reqwest::Client::builder()
+                .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(60))
                 .redirect(policy)

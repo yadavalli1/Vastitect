@@ -293,8 +293,25 @@ function restore(ctx: unknown) {
     set({ openTabs: validTabs });
   }
 }
-export const undo = () => restore(model.undo());
-export const redo = () => restore(model.redo());
+type UndoContext = { view?: Id; page?: Page; selectionAfter?: AppState["selection"] };
+/** Undo remembers what was selected after the change, so redo can bring the inspector back to it. */
+export const undo = () => {
+  const selection = app.getState().selection;
+  const ctx = model.undo() as UndoContext | undefined;
+  if (ctx && typeof ctx === "object") ctx.selectionAfter = selection;
+  restore(ctx);
+};
+export const redo = () => {
+  const ctx = model.redo() as UndoContext | undefined;
+  restore(ctx);
+  const after = ctx?.selectionAfter;
+  if (after) {
+    const ws = model.state;
+    const elements = after.elements.filter((id) => ws.elements[id]);
+    const relationships = after.relationships.filter((id) => ws.relationships[id]);
+    if (elements.length || relationships.length) select(elements, relationships);
+  }
+};
 
 let persister: Persister | undefined;
 let unwatch: (() => void) | undefined;
@@ -360,6 +377,15 @@ model.subscribe(() => {
   const elements = cur.elements.filter((id) => model.state.elements[id]);
   const relationships = cur.relationships.filter((id) => model.state.relationships[id]);
   if (elements.length !== cur.elements.length || relationships.length !== cur.relationships.length) set({ selection: { elements, relationships } });
+});
+
+// An analysis drawn over the diagrams follows the model: recomputed after each change (an edit, undo,
+// a reload), and cleared once nothing is left to mark.
+model.subscribe((ws) => {
+  const o = app.getState().overlay;
+  if (!o?.rebuild) return;
+  const next = o.rebuild(ws);
+  set({ overlay: Object.keys(next.elements).length || Object.keys(next.relationships ?? {}).length ? { ...next, rebuild: o.rebuild } : undefined });
 });
 
 model.subscribe((_, change) => {
@@ -643,6 +669,9 @@ export function select(elements: Id[] = [], relationships: Id[] = []) {
   openFolder: async (path: string, sample = false) => openWorkspace(new TauriFS(path), sample ? buildSample() : undefined),
   fullTextSearch,
 };
+
+/** The workspace file an entity is stored in, as last loaded or saved (`adr:<id>` for a decision). */
+export const storedPath = (key: string): string | undefined => persister?.pathOf(key);
 
 /** Desktop: full-text hits from the SQLite FTS5 index over the workspace files, mapped back to entities. */
 export async function fullTextSearch(query: string): Promise<{ kind: "element" | "view" | "adr"; id: string; snippet: string }[]> {

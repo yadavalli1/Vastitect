@@ -110,3 +110,60 @@ describe("Context Mapper CML", () => {
     expect(out).toContain("contains OnlineShop");
   });
 });
+
+describe("editing the CML of one view (#70)", async () => {
+  const { alignRoundTrip, roundTripAnchor, syncViewFromPatch, makeRelationship, makeView } = await import("@vastitecture/core");
+
+  function setup(contextNames = ["Bounded Context", "Bounded Context 2"]) {
+    const store = new ModelStore(emptyWorkspace("QA", ["ddd"]));
+    const [a, b] = contextNames.map((n) => makeElement("ddd:BoundedContext", n));
+    const ext = makeElement("ddd:ExternalSystem", "External System");
+    const dom = makeElement("ddd:Domain", "Domain");
+    const sub = makeElement("ddd:Subdomain", "Subdomain", { parent: dom.id });
+    const team = makeElement("ddd:Team", "Team");
+    const mud = makeRelationship("ddd:BigBallOfMud", a.id, b.id);
+    const els = [a, b, ext, dom, sub, team];
+    const view = makeView("ddd", "QAContextPatterns", { viewpoint: "ddd:context-map", nodes: els.map((e, i) => ({ element: e.id, x: i * 200, y: 0, w: 150, h: 80 })), edges: [{ relationship: mud.id }] });
+    store.dispatch([...els.map((element) => ({ type: "addElement" as const, element })), { type: "addRelationship", relationship: mud }, { type: "addView", view }]);
+    const text = writeCml(store.state, { view: view.id, typeOf: dddTypeOf(store.state) });
+    let anchor = roundTripAnchor(store.state, view.id, parseCml(text));
+    const edit = (next: string) => {
+      const edited = parseCml(next);
+      const { patch, hints, representable } = alignRoundTrip(store.state, view.id, anchor, edited);
+      const cmds = syncViewFromPatch(store.state, view.id, patch, undefined, { hints, representable });
+      store.dispatch(cmds);
+      anchor = roundTripAnchor(store.state, view.id, edited, hints);
+      return cmds;
+    };
+    return { store, a, b, ext, els, view, text, edit };
+  }
+
+  it("renames the map without rebuilding contexts or dropping what CML cannot express", () => {
+    const { store, a, ext, els, view, text, edit } = setup();
+    expect(text).toContain("ContextMap QAContextPatterns");
+    edit(text.replace("ContextMap QAContextPatterns", "ContextMap QAContextTest"));
+    const after = store.state;
+    expect(Object.keys(after.elements)).toHaveLength(6);
+    expect(Object.keys(after.relationships)).toHaveLength(1);
+    expect(after.views[view.id].name).toBe("QAContextTest");
+    expect(after.views[view.id].nodes.map((n) => n.element).sort()).toEqual(els.map((e) => e.id).sort());
+    expect(after.views[view.id].edges).toHaveLength(1);
+    expect(after.elements[a.id].name).toBe("Bounded Context");
+    expect(after.elements[ext.id].type).toBe("ddd:ExternalSystem");
+  });
+
+  it("removing a context from contains removes it from the view", () => {
+    const { store, b, view, text, edit } = setup();
+    const line = /contains .*/.exec(text)![0];
+    const cmds = edit(text.replace(line, line.replace(", BoundedContext2", "")));
+    expect(cmds.length).toBeGreaterThan(0);
+    expect(store.state.views[view.id].nodes.some((n) => n.element === b.id)).toBe(false);
+  });
+
+  it("keeps a context with an accented name when the map is renamed", () => {
+    const { store, a, text, edit } = setup(["Café", "Bar"]);
+    edit(text.replace("ContextMap QAContextPatterns", "ContextMap QAContextTest"));
+    expect(Object.keys(store.state.elements)).toHaveLength(6);
+    expect(store.state.elements[a.id].name).toBe("Café");
+  });
+});

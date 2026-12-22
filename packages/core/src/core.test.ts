@@ -258,6 +258,17 @@ describe("validation", () => {
     expect(reg.paletteFor("x", "x:systems").map((t) => t.id)).toEqual(["x:System"]);
   });
 
+  it("flags lifecycle dates that go backwards (#69)", () => {
+    const store = new ModelStore(emptyWorkspace("L", ["x"]));
+    const ok = makeElement("x:System", "Ok", { lifecycle: { dates: { plan: "2026-01-01", active: "2026-06-01", endOfLife: "2030-01-01" } } });
+    const bad = makeElement("x:System", "Bad", { lifecycle: { phase: "active", dates: { plan: "2026-12-25", phaseIn: "2026-12-15", active: "2026-12-10" } } });
+    store.dispatch([{ type: "addElement", element: ok }, { type: "addElement", element: bad }]);
+    const found = validate(store.state, reg).filter((p) => p.code === "lifecycle-order");
+    expect(found).toHaveLength(1);
+    expect(found[0].target.id).toBe(bad.id);
+    expect(found[0].message).toMatch(/Phase in \(2026-12-15\) is before Plan \(2026-12-25\)/);
+  });
+
   it("flags a multiplicity range that cannot describe a count, in every validity mode", () => {
     expect(multiplicityProblem("2..1")).toMatch(/lower bound greater/);
     expect(multiplicityProblem("many")).toMatch(/not a multiplicity/);

@@ -267,3 +267,14 @@ describe("exports keep model text inert", () => {
   });
 });
 
+
+describe("Mermaid flowchart links (#76)", () => {
+  it("keeps links between declared nodes, also when a text field turned -- into a dash", () => {
+    for (const text of ["graph LR\nA[QA A]\nB[QA B]\nA --> B\n", "graph LR\nA[QA A]\nB[QA B]\nA-->B", "graph LR\nA[QA A] --> B[QA B]", "graph LR\nA[QA A]\nB[QA B]\nA \u2014> B", "graph LR\nA[QA A] \u2013> B[QA B]"]) {
+      const p = parseMermaidFlowchart(text);
+      expect(p.elements!.map((e) => e.name), text).toEqual(["QA A", "QA B"]);
+      expect(p.relationships, text).toHaveLength(1);
+    }
+    expect(parseMermaidFlowchart("graph LR\nA[Retail \u2014 online]").elements![0].name).toBe("Retail \u2014 online");
+  });
+});

@@ -51,7 +51,9 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     return e;
   };
   for (const [n, raw] of text.replace(/\r/g, "").split("\n").entries()) {
-    const line = raw.replace(/%%.*$/, "").trim().replace(/;$/, "");
+    // Text pasted through a text field (macOS smart dashes) or a word processor turns "--" into an
+    // en or em dash, which would hide every link: read a dash that is part of an arrow as hyphens.
+    const line = raw.replace(/%%.*$/, "").replace(/[\u2013\u2014](?=[->])|(?<=-)[\u2013\u2014]/g, "--").trim().replace(/;$/, "");
     if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line)) continue;
     const head = /^(graph|flowchart)\s*(TD|TB|BT|LR|RL)?/i.exec(line);
     if (head) {

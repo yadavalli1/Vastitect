@@ -56,6 +56,18 @@ function loadLayout(): LayoutPrefs {
 /** Paste a Mermaid block, DSL or any other supported text to import it. */
 function PasteImport({ onClose }: { onClose(): void }) {
   const [text, setText] = useState("");
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  // The dialog stays open with the text when it cannot be read, so it can be corrected (#53, #77).
+  // Leading blank lines are dropped: an XML declaration must be the very first thing (#78).
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    const errors = await importInputs([{ name: "pasted.txt", text: text.replace(/^\s+/, "") }], undefined, { quiet: true });
+    setBusy(false);
+    if (errors.length) setError(errors.join("\n"));
+    else onClose();
+  };
   return (
     <Modal
       title={t("Import from pasted text")}
@@ -64,13 +76,31 @@ function PasteImport({ onClose }: { onClose(): void }) {
       footer={
         <>
           <Button onClick={onClose}>{t("Cancel")}</Button>
-          <Button variant="primary" disabled={!text.trim()} onClick={() => (onClose(), void importInputs([{ name: "pasted.txt", text }]))}>
+          <Button variant="primary" disabled={!text.trim() || busy} onClick={() => void submit()}>
             {t("Import")}
           </Button>
         </>
       }
     >
-      <textarea className="input" aria-label={t("Text to import")} style={{ minHeight: 260, fontFamily: "var(--mono)" }} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+      <textarea
+        className="input"
+        aria-label={t("Text to import")}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? "paste-error" : undefined}
+        style={{ minHeight: 260, fontFamily: "var(--mono)" }}
+        value={text}
+        onChange={(e) => (setText(e.target.value), setError(undefined))}
+        // Code, not prose: no smart dashes or quotes, which would break arrows like -->.
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        autoFocus
+      />
+      {error && (
+        <div id="paste-error" role="alert" className="callout danger" data-testid="paste-error" style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>
+          {error}
+        </div>
+      )}
     </Modal>
   );
 }
@@ -134,7 +164,20 @@ function ViewTabs() {
           const v = views[id];
           const active = id === activeView;
           return (
-            <div key={id} className="view-tab" data-active={active || undefined} data-view-tab={id}>
+            <div
+              key={id}
+              className="view-tab"
+              data-active={active || undefined}
+              data-view-tab={id}
+              // Middle-click closes a tab, as in browsers. mouseup rather than auxclick: WebKit's
+              // auxclick support varies, and mousedown's default would start autoscroll.
+              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+              onMouseUp={(e) => {
+                if (e.button !== 1) return;
+                e.preventDefault();
+                closeViewTab(id);
+              }}
+            >
               <button type="button" className="view-tab-btn" aria-current={active ? "page" : undefined} onClick={() => (openViewTab(id), select())}>
                 <span className="view-tab-title">{v.name}</span>
               </button>
@@ -211,7 +254,7 @@ function ExportMenu() {
   );
 }
 
-function TitleBar({ problemCount }: { problemCount: number }) {
+function TitleBar({ problemCount, infoCount }: { problemCount: number; infoCount: number }) {
   const s = useApp();
   const name = useModel((ws) => ws.name);
   useModel((ws) => ws); // refresh undo/redo availability
@@ -255,7 +298,8 @@ function TitleBar({ problemCount }: { problemCount: number }) {
       <span className="toolbar-sep" />
       <IconButton
         icon={CircleAlert}
-        label={t("Problems ({count})", { count: problemCount })}
+        // The badge counts errors and warnings; the label gives the same total as the Problems panel.
+        label={infoCount ? t("Problems ({count}): {issues} errors and warnings, {info} info", { count: problemCount + infoCount, issues: problemCount, info: infoCount }) : t("Problems ({count})", { count: problemCount })}
         pressed={s.problemsOpen}
         onClick={() => set({ problemsOpen: !s.problemsOpen, page: "diagram" })}
         badge={problemCount ? <span className="count danger" style={{ position: "absolute", top: -3, right: -5, transform: "scale(.85)" }}>{problemCount}</span> : undefined}
@@ -519,6 +563,8 @@ export function App() {
   const page = pages.find((p) => p.id === s.page);
   const real = problems.filter((p) => p.severity !== "info").length;
   const CodePane = extensions.codePane;
+  // Focus mode keeps the tabs and diagram toolbar (so it can be switched off) and hides the rest of the chrome.
+  const bare = s.presenting || s.focus;
 
   return (
     <TooltipProvider>
@@ -539,9 +585,9 @@ export function App() {
           void importInputs(inputs);
         }}
       >
-        <TitleBar problemCount={real} />
+        <TitleBar problemCount={real} infoCount={problems.length - real} />
         <div className="flex flex-1" style={{ minHeight: 0 }}>
-          <Rail />
+          {!s.focus && <Rail />}
           {page ? (
             <main className="flex-1 scroll" style={{ minWidth: 0 }} key={page.id}>
               <ErrorBoundary scope={page.label()} resetKey={page.id} onSave={saveNow}>
@@ -550,7 +596,7 @@ export function App() {
             </main>
           ) : (
             <>
-              {s.sidebarOpen && (
+              {s.sidebarOpen && !s.focus && (
                 <>
                   <Sidebar width={layout.sidebar} />
                   {!s.presenting && (
@@ -578,7 +624,7 @@ export function App() {
                       <NoActiveView />
                     )}
                   </div>
-                  {s.codeOpen && s.activeView && CodePane && !s.presenting && (
+                  {s.codeOpen && s.activeView && CodePane && !bare && (
                     <>
                       <ResizeHandle
                         orientation="vertical"
@@ -595,7 +641,7 @@ export function App() {
                     </>
                   )}
                 </div>
-                {s.problemsOpen && !s.presenting && (
+                {s.problemsOpen && !bare && (
                   <>
                     <ResizeHandle
                       orientation="horizontal"
@@ -610,7 +656,7 @@ export function App() {
                   </>
                 )}
               </main>
-              {s.inspectorOpen && !s.presenting && (
+              {s.inspectorOpen && !bare && (
                 <>
                   <ResizeHandle
                     orientation="vertical"
@@ -637,7 +683,7 @@ export function App() {
             </>
           )}
         </div>
-        {!page && !s.presenting && <StatusBar />}
+        {!page && !bare && <StatusBar />}
         {s.presenting && <Button icon={X} style={{ position: "fixed", top: 12, right: 12, zIndex: 30 }} onClick={() => set({ presenting: false })}>{t("Exit presentation")}</Button>}
         {s.commandOpen && <CommandPalette />}
         {s.searchOpen && <SearchDialog />}

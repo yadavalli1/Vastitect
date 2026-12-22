@@ -30,6 +30,8 @@ const ALGORITHMS: Record<string, { label: string; options: Record<string, string
   // Without compaction ELK sizes every ring for the largest node, so one big container spreads the
   // whole view out until it is unreadable at fit (#48).
   radial: { label: "Radial", hierarchical: false, options: { "elk.algorithm": "radial", "elk.spacing.nodeNode": "50", "elk.radial.compactor": "WEDGE_COMPACTION" } },
+  // Packs elements into rows, ignoring relationships: a quick tidy-up for catalogues and capability maps.
+  box: { label: "Box", hierarchical: false, options: { "elk.algorithm": "box", "elk.spacing.nodeNode": "30", "elk.aspectRatio": "1.6" } },
 };
 
 const PADDING = "[top=46,left=24,bottom=24,right=24]";

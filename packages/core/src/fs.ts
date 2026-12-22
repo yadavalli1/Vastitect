@@ -168,6 +168,11 @@ export class Persister {
     return r.workspace;
   }
 
+  /** The file an entity is stored in (`adr:<id>` for a decision), once it has been loaded or saved. */
+  pathOf(key: string): string | undefined {
+    return this.index[key];
+  }
+
   /** Which entity a workspace file holds (for full-text search hits). */
   entityAt(path: string): { kind: "element" | "view" | "adr"; id: string } | undefined {
     for (const [id, p] of Object.entries(this.index))

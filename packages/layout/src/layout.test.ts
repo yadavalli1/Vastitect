@@ -7,7 +7,7 @@ const overlap = (a: { x: number; y: number; w?: number; h?: number }, b: typeof 
   a.x < b.x + b.w! && b.x < a.x + a.w! && a.y < b.y + b.h! && b.y < a.y + a.h!;
 
 describe("layout", () => {
-  it.each(["layered", "force", "radial"])("%s places nodes without overlap", async (id) => {
+  it.each(["layered", "force", "radial", "box"])("%s places nodes without overlap", async (id) => {
     const nodes = Array.from({ length: 12 }, (_, i) => ({ id: `n${i}`, w: 120, h: 60 }));
     const edges = nodes.slice(1).map((n, i) => ({ id: `e${i}`, source: `n${Math.floor(i / 2)}`, target: n.id }));
     const r = await engines.find((e) => e.id === id)!.layout({ nodes, edges });

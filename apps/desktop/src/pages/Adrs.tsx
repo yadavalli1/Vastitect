@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import type { Adr } from "@vastitecture/core";
+import { slugify, type Adr } from "@vastitecture/core";
 import { markdownToHtml } from "@vastitecture/render";
-import { dispatch, model, select, set, useApp, useModel, today } from "../state";
+import { dispatch, model, select, set, storedPath, useApp, useModel, today } from "../state";
 import { Field } from "../panels/Properties";
 import { t } from "../i18n";
 import { NotebookPen, Plus, X } from "lucide-react";
@@ -17,6 +17,7 @@ export function AdrsPage() {
   const adrs = useModel((ws) => ws.adrs);
   const elements = useModel((ws) => ws.elements);
   const openId = useApp((s) => s.openAdr);
+  useApp((s) => s.saveState); // the stored path is known once the decision is saved
   const list = useMemo(() => Object.values(adrs).sort((a, b) => a.id.localeCompare(b.id)), [adrs]);
   const cur = (openId && adrs[openId]) || list[0];
   const [preview, setPreview] = useState(true);
@@ -75,7 +76,7 @@ export function AdrsPage() {
               <button type="button" className={`seg${preview ? " on" : ""}`} aria-pressed={preview} onClick={() => setPreview(true)}>{t("Preview")}</button>
               <button type="button" className={`seg${!preview ? " on" : ""}`} aria-pressed={!preview} onClick={() => setPreview(false)}>{t("Edit")}</button>
             </div>
-            <span className="faint mono" style={{ fontSize: 11, marginLeft: "auto" }}>{t("Stored as adrs/{file}.md", { file: `${cur.id}-${cur.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` })}</span>
+            <span className="faint mono" style={{ fontSize: 11, marginLeft: "auto" }}>{t("Stored as {path}", { path: storedPath("adr:" + cur.id) ?? `adrs/${slugify(`${cur.id}-${cur.title}`)}.md` })}</span>
           </div>
           {preview ? (
             <article className="adr-body card card-pad" data-testid="adr-preview" style={{ marginTop: 10 }} dangerouslySetInnerHTML={{ __html: markdownToHtml(cur.body) }} />

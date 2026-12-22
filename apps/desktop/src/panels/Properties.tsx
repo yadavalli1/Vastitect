@@ -117,6 +117,16 @@ function ElementProps({ el }: { el: Element }) {
             up({ lifecycle: { ...el.lifecycle, dates } });
           }} />
         ))}
+        {(() => {
+          const d = el.lifecycle?.dates ?? {};
+          const set = LIFECYCLE_PHASES.filter((p) => d[p]);
+          const i = set.findIndex((p, k) => k > 0 && d[p]! < d[set[k - 1]]!);
+          return i > 0 ? (
+            <div role="alert" className="hint sev-warning" data-testid="lifecycle-order">
+              {t("Dates out of order: {later} is before {earlier}.", { later: phaseLabel(set[i]), earlier: phaseLabel(set[i - 1]) })}
+            </div>
+          ) : null;
+        })()}
       </details>
       {[...groups.entries()].map(([g, defs]) => (
         <div key={g}>

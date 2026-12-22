@@ -28,9 +28,10 @@ type Tab = "changes" | "plateaus" | "structure" | "data" | "costs";
 const inAYear = () => new Date(Date.now() + 365 * 86_400_000).toISOString().slice(0, 10);
 
 /** Draw an analysis over the canvas, on the view that shows most of the marked elements. */
-function showOnCanvas(overlay: Overlay) {
-  const ids = Object.keys(overlay.elements);
+export function showOnCanvas(build: Overlay | ((ws: Workspace) => Overlay)) {
   const ws = model.state;
+  const overlay = typeof build === "function" ? { ...build(ws), rebuild: build } : build;
+  const ids = Object.keys(overlay.elements);
   const score = (vid: Id) => ws.views[vid].nodes.filter((n) => overlay.elements[n.element]).length;
   const current = app.getState().activeView;
   const best = Object.keys(ws.views).sort((a, b) => score(b) - score(a))[0];
@@ -71,12 +72,13 @@ function ChangesTab() {
       setError(String(e));
     }
   };
-  const overlay = (): Overlay => {
+  const overlay = (now: Workspace): Overlay => {
+    const diff = diffWorkspaces(base!.ws, now);
     const elements: Overlay["elements"] = {};
     const relationships: NonNullable<Overlay["relationships"]> = {};
-    for (const a of diff!.added) if (a.kind === "element") elements[a.id] = { tone: "add", badge: t("new") };
+    for (const a of diff.added) if (a.kind === "element") elements[a.id] = { tone: "add", badge: t("new") };
     else if (a.kind === "relationship") relationships[a.id] = "add";
-    for (const c of diff!.changed) if (c.kind === "element") elements[c.id] = { tone: "change", badge: c.fields.map((f) => f.field).slice(0, 2).join(", ") };
+    for (const c of diff.changed) if (c.kind === "element") elements[c.id] = { tone: "change", badge: c.fields.map((f) => f.field).slice(0, 2).join(", ") };
     else if (c.kind === "relationship") relationships[c.id] = "change";
     return { title: t("Changes since {base}", { base: base!.label }), elements, relationships };
   };
@@ -104,7 +106,7 @@ function ChangesTab() {
       {diff && (
         <div data-testid="changes">
           <h3>{t("Since {base}", { base: base!.label })}: <span style={{ color: "var(--ok)" }}>+{diff.added.length}</span> · <span style={{ color: "var(--warn)" }}>~{diff.changed.length}</span> · <span style={{ color: "var(--danger)" }}>−{diff.removed.length}</span></h3>
-          {!!(diff.added.length + diff.changed.length) && <button className="btn primary" onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</button>}
+          {!!(diff.added.length + diff.changed.length) && <button className="btn primary" onClick={() => showOnCanvas(overlay)}>{t("Show on the diagrams")}</button>}
           <ul className="prose-list" style={{ fontSize: 13 }}>
             {diff.added.map((a) => <li key={a.kind + a.id} style={{ color: "var(--ok)" }}>+ {a.kind}: {a.label}</li>)}
             {diff.changed.map((c) => <li key={c.kind + c.id} style={{ color: "var(--warn)" }}>~ {c.kind}: {c.label} ({c.fields.map((f) => f.field).join(", ")})</li>)}
@@ -123,7 +125,9 @@ function PlateausTab() {
   const [to, setTo] = useState(inAYear());
   const d = useMemo(() => comparePlateaus(ws, from, to, registry), [ws, from, to]);
   const dated = Object.values(ws.elements).filter((e) => e.lifecycle?.dates && Object.keys(e.lifecycle.dates).length).length;
-  const overlay = (): Overlay => ({
+  const overlay = (now: Workspace): Overlay => {
+    const d = comparePlateaus(now, from, to, registry);
+    return {
     title: t("Migration {from} → {to}", { from, to }),
     elements: Object.fromEntries([
       ...d.introduced.map((id) => [id, { tone: "add" as const, badge: t("new by {date}", { date: to }) }]),
@@ -132,7 +136,8 @@ function PlateausTab() {
       ...d.broken.map((b) => [b.dependent, { tone: "warn" as const, badge: t("at risk") }]),
     ]),
     relationships: Object.fromEntries(d.broken.map((b) => [b.relationship, "warn" as const])),
-  });
+    };
+  };
   const migrationView = () => {
     const asIs = makeElement("archimate:Plateau", t("As-is {date}", { date: from }));
     const toBe = makeElement("archimate:Plateau", t("To-be {date}", { date: to }));
@@ -155,7 +160,7 @@ function PlateausTab() {
       <div className="flex gap-2 items-center">
         <label>{t("As-is")} <input className="input" type="date" aria-label={t("As-is date")} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>{t("To-be")} <input className="input" type="date" aria-label={t("To-be date")} value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        <Button icon={Eye} onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</Button>
+        <Button icon={Eye} onClick={() => showOnCanvas(overlay)}>{t("Show on the diagrams")}</Button>
         <button className="btn" disabled={!dated} onClick={migrationView}>{t("Create migration view…")}</button>
       </div>
       <div className="grid-2" style={{ marginTop: 16 }} data-testid="plateaus">
@@ -174,18 +179,21 @@ function PlateausTab() {
 function StructureTab() {
   const ws = useModel((w) => w);
   const s = useMemo(() => structure(ws, registry), [ws]);
-  const cut = [...s.metrics].filter(([, m]) => m.cutVertex).map(([id]) => id);
-  const overlay = (): Overlay => ({
+  const overlay = (now: Workspace): Overlay => {
+    const s = structure(now, registry);
+    const cut = [...s.metrics].filter(([, m]) => m.cutVertex).map(([id]) => id);
+    return {
     title: t("Structure: single points of failure and cycles"),
     elements: Object.fromEntries([
       ...s.cycles.flat().map((id) => [id, { tone: "change" as const, badge: t("cycle") }]),
       ...cut.map((id) => [id, { tone: "warn" as const, badge: t("connects {n}", { n: s.metrics.get(id)!.reach }) }]),
     ]),
-  });
+    };
+  };
   return (
     <div data-testid="structure">
       <p className="muted">{t("Dependencies only (containment is not counted). Reach is how many elements depend on an element, directly or indirectly. An element that connects otherwise separate parts is a single point of failure.")}</p>
-      <Button icon={Eye} onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</Button>
+      <Button icon={Eye} onClick={() => showOnCanvas(overlay)}>{t("Show on the diagrams")}</Button>
       <h4>{t("Hotspots")}</h4>
       <div className="card" style={{ overflow: "hidden" }}><table className="data-table">
         <thead><tr><th>{t("Element")}</th><th>{t("Reach")}</th><th>{t("Used by")}</th><th>{t("Depends on")}</th><th>{t("Instability")}</th><th>{t("Notes")}</th></tr></thead>
@@ -211,17 +219,20 @@ function DataTab() {
   const ws = useModel((w) => w);
   const x = useMemo(() => dataExposure(ws), [ws]);
   const classified = Object.values(ws.elements).filter((e) => CLASSIFICATIONS.includes(String(e.properties.dataClassification ?? "").toLowerCase() as never));
-  const overlay = (): Overlay => ({
+  const overlay = (now: Workspace): Overlay => {
+    const x = dataExposure(now);
+    return {
     title: t("Where classified data goes"),
     elements: Object.fromEntries([
       ...[...x.handles].filter(([, h]) => h.level !== "public").map(([id, h]) => [id, { tone: "info" as const, badge: h.level }]),
       ...x.findings.map((f) => [f.element, { tone: "warn" as const, badge: f.external ? t("{level} → external", { level: f.level }) : t("{level} > cleared {cleared}", { level: f.level, cleared: f.cleared ?? "" }) }]),
     ]),
-  });
+    };
+  };
   return (
     <div data-testid="data">
       <p className="muted">{t("Set the property dataClassification (public, internal, confidential, restricted) on elements that hold data, and external: true on systems outside the organisation. Data is followed along relationships, except those with dataFlow: none.")}</p>
-      <p>{t("{count} element(s) are classified.", { count: classified.length })} <Button icon={Eye} onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</Button></p>
+      <p>{t("{count} element(s) are classified.", { count: classified.length })} <Button icon={Eye} onClick={() => showOnCanvas(overlay)}>{t("Show on the diagrams")}</Button></p>
       <h4 className={x.findings.length ? "sev-error" : undefined}>{t("Findings ({count})", { count: x.findings.length })}</h4>
       <ul className="prose-list">
         {x.findings.map((f) => (
@@ -242,17 +253,24 @@ function CostsTab() {
   const currency = new Set(rows.map(([id]) => String(ws.elements[id]?.properties.costCurrency ?? "")).filter(Boolean));
   const cur = currency.size === 1 ? [...currency][0] : "";
   const fmt = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}${cur ? ` ${cur}` : ""}`;
-  const max = rows[0]?.[1].total ?? 0;
-  const overlay = (): Overlay => ({
-    title: t("Monthly cost (including contents)"),
-    elements: Object.fromEntries(rows.map(([id, c]) => [id, { tone: (c.total >= max * 0.5 ? "warn" : "info") as "warn" | "info", badge: fmt(c.total) }])),
-  });
+  const overlay = (now: Workspace): Overlay => {
+    // Amounts and their currency are both read from the model as it is now.
+    const rows = [...costRollup(now)].filter(([, c]) => c.total > 0).sort((a, b) => b[1].total - a[1].total);
+    const max = rows[0]?.[1].total ?? 0;
+    const currency = new Set(rows.map(([id]) => String(now.elements[id]?.properties.costCurrency ?? "")).filter(Boolean));
+    const cur = currency.size === 1 ? [...currency][0] : "";
+    const fmt = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}${cur ? ` ${cur}` : ""}`;
+    return {
+      title: t("Monthly cost (including contents)"),
+      elements: Object.fromEntries(rows.map(([id, c]) => [id, { tone: (c.total >= max * 0.5 ? "warn" : "info") as "warn" | "info", badge: fmt(c.total) }])),
+    };
+  };
   return (
     <div data-testid="costs">
       <p className="muted">{t("Costs come from the monthlyCost property, set by the Cloud costs connector or by hand, and are added up through containment.")}</p>
       {!rows.length ? <p>{t("No element has a monthlyCost yet.")}</p> : (
         <>
-          <Button icon={Eye} onClick={() => showOnCanvas(overlay())}>{t("Show on the diagrams")}</Button>
+          <Button icon={Eye} onClick={() => showOnCanvas(overlay)}>{t("Show on the diagrams")}</Button>
           <div className="card mt-3" style={{ overflow: "hidden" }}><table className="data-table">
             <thead><tr><th>{t("Element")}</th><th>{t("Own")}</th><th>{t("Including contents")}</th></tr></thead>
             <tbody>{rows.slice(0, 50).map(([id, c]) => <tr key={id}><td><Name id={id} /></td><td>{c.own ? fmt(c.own) : ""}</td><td>{fmt(c.total)}</td></tr>)}</tbody>

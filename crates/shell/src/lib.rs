@@ -98,6 +98,11 @@ fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) -> Result<
 
 /// Read every workspace file in one call so the webview gets a single batched payload.
 pub fn read_all(root: &Path) -> Result<BTreeMap<String, String>> {
+    // A folder that is gone (renamed, deleted, unmounted) is an error, never an empty workspace:
+    // otherwise a stale recent entry would open as a blank "Untitled" model.
+    if !fs::metadata(root).map(|m| m.is_dir()).unwrap_or(false) {
+        return Err(format!("Folder not found: {}", root.display()));
+    }
     let mut out = BTreeMap::new();
     let settings = root.join("vastitecture.yaml");
     if fs::symlink_metadata(&settings).map(|m| m.is_file()).unwrap_or(false) {
@@ -667,6 +672,7 @@ mod tests {
         fs::write(dir.join("ws/comments/01a.yaml"), "id: 01a\n").unwrap();
         let files = read_all(&dir.join("ws")).unwrap();
         assert!(files.contains_key("comments/01a.yaml"));
+        assert!(read_all(&dir.join("missing")).unwrap_err().contains("Folder not found"));
         fs::write(dir.join("repo/k8s/app.yaml"), "kind: Deployment\n").unwrap();
         fs::write(dir.join("repo/main.go"), "package main").unwrap();
         fs::write(dir.join("repo/node_modules/x/index.json"), "{}").unwrap();
