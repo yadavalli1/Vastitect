@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.2
+
+### Fixes
+- A view opened for you (by discovery, an overlay, a link from another page) keeps only the selection it
+  shows, so the inspector never edits an element the canvas does not show (#84).
+- PNG and SVG exports keep a short relationship's line and arrowhead visible: the label moves beside the
+  line when it would cover it, and arrowheads are drawn over labels (#85).
+- Mermaid flowcharts keep their direction: LR, RL and BT are laid out that way and written back (#86).
+- Running a connector again offers to remove what the source no longer has (a removed service or
+  depends_on), listed in the review before anything changes. Relationships a person drew are kept; ones
+  discovered by 0.8.1 or earlier cannot be told apart from those and are kept too (#87).
+- A workspace that cannot be opened (not a workspace, or a recent folder that was moved) says so at the
+  top of the Workspace dialog and in a notice; the current workspace stays open (#57, #58).
+- GitHub discovery: a failed request names its cause (timeout, DNS, TLS…), the rate limit is recognised
+  from GitHub's headers with its reset time, a 403 says what GitHub answered, and connector fields are no
+  longer capitalised or autocorrected (#73).
+- About and Copy version name the exact build: its release tag and commit (#54).
+- Tab adds a connected element only when the canvas has focus (after a search it moves focus as usual),
+  and the shortcut is listed in Keyboard shortcuts (#55).
+- A whole-workspace Structurizr JSON or DSL export reports the elements, relationships and views it leaves
+  out, by name (#56).
+
 ## 0.8.1
 
 ### Fixes

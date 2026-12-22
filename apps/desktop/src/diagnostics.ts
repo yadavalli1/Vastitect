@@ -1,3 +1,4 @@
+import { buildId } from "./version";
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export interface DiagnosticEntry {
@@ -28,7 +29,7 @@ export function recentDiagnostics(): DiagnosticEntry[] {
 export async function collectDiagnostics(summary?: Record<string, unknown>): Promise<string> {
   const lines: string[] = [
     `Vastitecture Diagnostics (${new Date().toISOString()})`,
-    `Version: ${typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown"}`,
+    `Version: ${typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown"} (${buildId()})`,
     `Platform: ${typeof navigator !== "undefined" ? navigator.platform : "unknown"}`,
     `UserAgent: ${typeof navigator !== "undefined" ? navigator.userAgent : "unknown"}`,
     `Runtime: ${isTauri ? "tauri-desktop" : "web"}`,

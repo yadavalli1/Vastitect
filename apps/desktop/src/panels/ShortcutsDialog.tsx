@@ -32,6 +32,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
         { label: t("Paste"), keys: [`${MOD}V`] },
         { label: t("Duplicate selection"), keys: [`${MOD}D`] },
         { label: t("Rename"), keys: ["F2"] },
+        { label: t("Add a connected element (canvas focused)"), keys: ["Tab"] },
         { label: t("Delete from view"), keys: ["Del"] },
         { label: t("Delete from model"), keys: ["⇧Del"] },
       ],

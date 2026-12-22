@@ -379,6 +379,21 @@ model.subscribe(() => {
   if (elements.length !== cur.elements.length || relationships.length !== cur.relationships.length) set({ selection: { elements, relationships } });
 });
 
+// The canvas, its selection count and the inspector agree: when the diagram page shows a view (opened
+// by discovery, an overlay, a link from another page…), only what that view places stays selected, so
+// an edit in the inspector never lands on an element the canvas does not show (#84).
+app.subscribe((s, prev) => {
+  if (s.page !== "diagram" || !s.activeView || (s.activeView === prev.activeView && prev.page === "diagram")) return;
+  const view = model.state.views[s.activeView];
+  if (!view) return;
+  const cur = s.selection;
+  const placed = new Set(view.nodes.map((n) => n.element));
+  const drawn = new Set(view.edges.map((e) => e.relationship));
+  const elements = cur.elements.filter((id) => placed.has(id));
+  const relationships = cur.relationships.filter((id) => drawn.has(id));
+  if (elements.length !== cur.elements.length || relationships.length !== cur.relationships.length) set({ selection: { elements, relationships } });
+});
+
 // An analysis drawn over the diagrams follows the model: recomputed after each change (an edit, undo,
 // a reload), and cleared once nothing is left to mark.
 model.subscribe((ws) => {

@@ -10,6 +10,8 @@ declare module "monaco-editor/esm/vs/editor/editor.worker?worker" {
   export default WorkerFactory;
 }
 declare const __APP_VERSION__: string;
+/** The release tag and commit this build came from; empty strings when unknown. */
+declare const __APP_BUILD__: { commit: string; tag: string };
 declare module "*?worker" {
   const WorkerFactory: new () => Worker;
   export default WorkerFactory;

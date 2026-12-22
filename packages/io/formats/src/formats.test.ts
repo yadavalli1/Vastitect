@@ -278,3 +278,15 @@ describe("Mermaid flowchart links (#76)", () => {
     expect(parseMermaidFlowchart("graph LR\nA[Retail \u2014 online]").elements![0].name).toBe("Retail \u2014 online");
   });
 });
+
+describe("Mermaid flowchart direction (#86)", () => {
+  it("keeps TD, LR, RL and BT on the view, and writes them back", () => {
+    for (const [dir, expected] of [["TD", undefined], ["TB", undefined], ["LR", "RIGHT"], ["RL", "LEFT"], ["BT", "UP"]] as const) {
+      const p = parseMermaidFlowchart(`flowchart ${dir}\nA[QA Mermaid Start]\nB[QA Mermaid End]\nA -->|calls| B`);
+      expect(p.views![0].properties.direction, dir).toBe(expected);
+      const ws = apply(p);
+      const out = writeMermaidFlowchart(ws, Object.keys(ws.views)[0]);
+      expect(out.split("\n")[0], dir).toBe(`flowchart ${dir === "TB" ? "TD" : dir}`);
+    }
+  });
+});

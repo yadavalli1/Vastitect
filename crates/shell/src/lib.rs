@@ -206,6 +206,47 @@ pub fn write_binary_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Validate that an outgoing HTTP bridge URL uses http:// or https:// and contains no control characters.
+/// An error with every cause it wraps, so "error sending request for url (…)" says why (a timeout,
+/// a refused connection, a DNS or TLS failure) instead of ending there (#73).
+pub fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        let text = c.to_string();
+        if !text.is_empty() && !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        cur = c.source();
+    }
+    out
+}
+
+#[cfg(test)]
+mod error_chain_tests {
+    use super::error_chain;
+    use std::fmt;
+
+    #[derive(Debug)]
+    struct Outer(std::io::Error);
+    impl fmt::Display for Outer {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "error sending request for url (https://api.github.com/)")
+        }
+    }
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn names_the_cause() {
+        let e = Outer(std::io::Error::new(std::io::ErrorKind::TimedOut, "operation timed out"));
+        assert_eq!(error_chain(&e), "error sending request for url (https://api.github.com/): operation timed out");
+    }
+}
+
 pub fn validate_http_url(url: &str) -> Result<()> {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();

@@ -37,7 +37,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   const relationships: Relationship[] = [];
   const nodes = new Map<string, Element>();
   const groups: Element[] = [];
-  let direction: "DOWN" | "RIGHT" = "DOWN";
+  let direction: "DOWN" | "RIGHT" | "LEFT" | "UP" = "DOWN";
   const node = (tok: { id: string; label?: string; type?: string }) => {
     let e = nodes.get(tok.id);
     if (!e) {
@@ -57,7 +57,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line)) continue;
     const head = /^(graph|flowchart)\s*(TD|TB|BT|LR|RL)?/i.exec(line);
     if (head) {
-      direction = /LR|RL/i.test(head[2] ?? "") ? "RIGHT" : "DOWN";
+      direction = ({ LR: "RIGHT", RL: "LEFT", BT: "UP" } as const)[(head[2] ?? "").toUpperCase() as "LR"] ?? "DOWN";
       continue;
     }
     const sg = /^subgraph\s+([\w.-]+)?\s*(?:\[(.*)\])?\s*(.*)$/.exec(line);
@@ -98,7 +98,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   const view = makeView("generic", "Mermaid flowchart", { viewpoint: "generic:flowchart" });
   view.nodes = elements.map((e) => ({ element: e.id, x: 0, y: 0, w: (SIZE[e.type] ?? [140, 70])[0], h: (SIZE[e.type] ?? [140, 70])[1], ...(e.parent && ids.has(e.parent) ? { parent: e.parent } : {}) }));
   view.edges = relationships.map((r) => ({ relationship: r.id }));
-  if (direction === "RIGHT") view.properties.direction = "RIGHT";
+  if (direction !== "DOWN") view.properties.direction = direction;
   report.unshift(`Mermaid flowchart: ${elements.length} nodes, ${relationships.length} links`);
   return { elements, relationships, views: [view], layout: [view.id], report };
 }
@@ -118,7 +118,7 @@ export function writeMermaidFlowchart(ws: Workspace, viewId: Id): string {
   const kids = new Map<Id | undefined, typeof view.nodes>();
   for (const n of view.nodes) if (ws.elements[n.element]) kids.set(n.parent, [...(kids.get(n.parent) ?? []), n]);
   const q = (s: string) => `"${s.replace(/[\r\n\u000b\u000c\u0085\u2028\u2029]+/g, " ").replace(/"/g, "#quot;")}"`;
-  const out = [`flowchart ${view.properties.direction === "RIGHT" ? "LR" : "TD"}`];
+  const out = [`flowchart ${({ RIGHT: "LR", LEFT: "RL", UP: "BT" } as Record<string, string>)[String(view.properties.direction)] ?? "TD"}`];
   const write = (parent: Id | undefined, ind: string) => {
     for (const n of (kids.get(parent) ?? []).sort((a, b) => a.y - b.y || a.x - b.x)) {
       const e = ws.elements[n.element];

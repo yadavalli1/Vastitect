@@ -23,6 +23,9 @@ export type ShapeKind =
   | "document"
   | "wave";
 
+/** Which way a layered layout grows: a view may set its own in `properties.direction` (a Mermaid `flowchart LR`). */
+export type LayoutDirection = "DOWN" | "RIGHT" | "LEFT" | "UP";
+
 export interface PropertyDef {
   key: string;
   label: string;
@@ -100,7 +103,7 @@ export interface ViewpointDef {
   relationshipTypes?: TypeId[];
   /** "board" and "form" are rendered by dedicated host views instead of the node canvas. */
   kind?: "diagram" | "board" | "form";
-  layout?: { algorithm?: string; direction?: "DOWN" | "RIGHT" };
+  layout?: { algorithm?: string; direction?: LayoutDirection };
   /** For kind "form": the card's sections. Fields edit properties of the view's subject element. */
   form?: { subjectTypes: TypeId[]; sections: { title: string; fields: PropertyDef[] }[] };
   /** Draw a left-to-right timeline behind the diagram (event storming). */
@@ -241,7 +244,7 @@ export interface Connector {
 export interface LayoutGraph {
   nodes: { id: string; w: number; h: number; parent?: string }[];
   edges: { id: string; source: string; target: string }[];
-  direction?: "DOWN" | "RIGHT";
+  direction?: LayoutDirection;
 }
 export type LayoutResult = Record<string, { x: number; y: number; w?: number; h?: number }>;
 

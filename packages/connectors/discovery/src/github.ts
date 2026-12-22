@@ -106,7 +106,13 @@ export async function fetchGithub(fetch: Fetch, o: { org: string; token?: string
   const get = async (url: string) => {
     const res = await fetch(url, { headers });
     if (res.status === 401) throw new Error("GitHub rejected the token");
-    if (res.status === 403 && /rate limit/i.test(res.text)) throw new Error("GitHub's rate limit was reached. Add a token (read-only, metadata and contents) to raise it.");
+    const h = Object.fromEntries(Object.entries(res.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+    if (res.status === 429 || ((res.status === 403 || res.status === 429) && (/rate limit/i.test(res.text) || h["x-ratelimit-remaining"] === "0"))) {
+      const reset = Number(h["x-ratelimit-reset"]);
+      const when = Number.isFinite(reset) && reset > 0 ? ` It resets at ${new Date(reset * 1000).toLocaleTimeString()}.` : "";
+      throw new Error(`GitHub's rate limit was reached.${when} Add a token (read-only, metadata and contents) to raise it.`);
+    }
+    if (res.status === 403) throw new Error(`GitHub refused the request (403): ${res.text.slice(0, 200)}`);
     return res;
   };
   const repos: Repo[] = [];

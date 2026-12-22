@@ -15,6 +15,7 @@ import {
   type TypeId,
   type View,
   type ViewNode,
+  type LayoutDirection,
 } from "@vastitecture/core";
 import { DARK, LIGHT, clearOffset, findFreeSpot, hiddenNodes, viewToSvg, type FramedRect } from "@vastitecture/render";
 import { createElkEngines } from "@vastitecture/layout";
@@ -494,7 +495,7 @@ export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | 
   const hasKids = new Set(view.nodes.filter((n) => n.parent && !hidden.has(n.element)).map((n) => n.parent!));
   try {
     const result = await engine.layout({
-      direction: vp?.layout?.direction ?? "DOWN",
+      direction: (["DOWN", "RIGHT", "LEFT", "UP"].includes(String(view.properties.direction)) ? (view.properties.direction as LayoutDirection) : undefined) ?? vp?.layout?.direction ?? "DOWN",
       nodes: view.nodes.filter((n) => !hidden.has(n.element)).map((n) => ({ id: n.element, w: n.w, h: n.h, parent: n.parent })),
       edges: view.edges
         .map((e) => model.state.relationships[e.relationship])

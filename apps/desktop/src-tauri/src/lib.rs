@@ -505,11 +505,11 @@ async fn http_fetch(
     if let Some(b) = body {
         req = req.body(b);
     }
-    let mut res = req.send().await.map_err(|e| e.to_string())?;
+    let mut res = req.send().await.map_err(|e| shell::error_chain(&e))?;
     let status = res.status().as_u16();
     let headers = res.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string())).collect();
     let mut buf = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = res.chunk().await.map_err(|e| shell::error_chain(&e))? {
         if buf.len().saturating_add(chunk.len()) > MAX_HTTP_BYTES {
             return Err(format!("Response exceeded {MAX_HTTP_BYTES} byte limit"));
         }

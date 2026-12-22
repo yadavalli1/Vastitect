@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { describeFieldChange, diffPatch, type Command } from "@vastitecture/core";
 import { app, blankWorkspace, model, openViewTab, openWorkspace, quitNow, resolveConflict, saveNow, set, toast, useApp } from "../state";
 import { LocalStorageFS, TauriFS, canPickFolder, explainFsError, isTauri, lastWorkspace, pickFolder, revealFolder } from "../platform";
@@ -8,6 +8,7 @@ import { runLayout } from "../ops";
 import { collectDiagnostics } from "../diagnostics";
 import { BrandMark } from "../BrandMark";
 import { t } from "../i18n";
+import { buildId, versionLine } from "../version";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Check, Copy, Folder, FolderOpen, FolderPlus, HardDrive, Keyboard, X } from "lucide-react";
 import { Button, IconButton } from "../ui";
@@ -49,6 +50,10 @@ export function WorkspaceDialog() {
   const [name, setName] = useState("my-architecture");
   const [template, setTemplate] = useState("blank");
   const [error, setError] = useState<string>();
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   const [failedRecent, setFailedRecent] = useState<string>();
   const [forgotten, setForgotten] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -82,6 +87,8 @@ export function WorkspaceDialog() {
     } catch (e) {
       console.error(e);
       setError(explainFsError(e));
+      // Also as a notice, so it is still seen if the dialog is closed right away.
+      toast(explainFsError(e), "danger");
       if (recentPath) setFailedRecent(recentPath);
     } finally {
       setBusy(false);
@@ -98,6 +105,25 @@ export function WorkspaceDialog() {
   };
   return (
     <Modal title={t("Workspace")} onClose={close} wide>
+      {/* At the top, where it is seen at once: below the two cards it was off screen (#57, #58). */}
+      {error && (
+        <div role="alert" className="callout danger" data-testid="workspace-error" ref={errorRef} tabIndex={-1} style={{ whiteSpace: "pre-wrap", marginBottom: 16 }}>
+          <div style={{ flex: 1 }}>{error}</div>
+          {failedRecent && (
+            <Button
+              size="sm"
+              onClick={() => {
+                lastWorkspace.forget(failedRecent);
+                setForgotten((f) => [...f, failedRecent]);
+                setFailedRecent(undefined);
+                setError(undefined);
+              }}
+            >
+              {t("Remove from recent")}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="callout" data-testid="workspace-location" style={{ marginBottom: 16 }}>
         {inFolder ? <FolderOpen size={16} strokeWidth={1.8} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden /> : <HardDrive size={16} strokeWidth={1.8} className="muted" style={{ flex: "none", marginTop: 1 }} aria-hidden />}
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -167,24 +193,6 @@ export function WorkspaceDialog() {
           </div>
         </section>
       </div>
-      {error && (
-        <div role="alert" className="callout danger" data-testid="workspace-error" style={{ whiteSpace: "pre-wrap", marginTop: 12 }}>
-          <div style={{ flex: 1 }}>{error}</div>
-          {failedRecent && (
-            <Button
-              size="sm"
-              onClick={() => {
-                lastWorkspace.forget(failedRecent);
-                setForgotten((f) => [...f, failedRecent]);
-                setFailedRecent(undefined);
-                setError(undefined);
-              }}
-            >
-              {t("Remove from recent")}
-            </Button>
-          )}
-        </div>
-      )}
     </Modal>
   );
 }
@@ -351,7 +359,7 @@ export function CloseConfirmDialog() {
 export function AboutDialog({ onClose }: { onClose(): void }) {
   const copyVersion = () =>
     void navigator.clipboard
-      .writeText(`Vastitecture ${__APP_VERSION__}`)
+      .writeText(versionLine())
       .then(() => toast(t("Copied version"), "ok"))
       .catch(() => {});
 
@@ -383,6 +391,7 @@ export function AboutDialog({ onClose }: { onClose(): void }) {
         <div>
           <strong style={{ fontSize: 16 }}>{t("Vastitecture")}</strong>
           <div className="faint">{t("Version {version}", { version: __APP_VERSION__ })}</div>
+          <div className="faint mono" style={{ fontSize: 11 }} data-testid="about-build">{buildId()}</div>
         </div>
       </div>
       <p>{t("An open-source, local-first workspace for modelling architecture in ArchiMate, C4, DDD and TOGAF. Model once, view many.")}</p>
