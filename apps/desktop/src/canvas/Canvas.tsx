@@ -554,7 +554,8 @@ function Inner({ viewId }: { viewId: Id }) {
         set({ renaming: sel.elements[0] });
         e.preventDefault();
       }
-    } else if (e.key === "Tab" && sel.elements.length === 1) {
+    } else if (e.key === "Tab" && !e.shiftKey && sel.elements.length === 1 && target !== document.body) {
+      // Only with the canvas focused: elsewhere (after a search, say) Tab moves focus as usual (#55).
       createConnected(viewId, sel.elements[0]);
       e.preventDefault();
     } else if (e.key.startsWith("Arrow") && !e.altKey && !e.ctrlKey && !e.metaKey) {

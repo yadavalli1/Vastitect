@@ -1,4 +1,5 @@
 import type { ExportResult, Exporter, ImportInput, Importer, ModelPatch } from "@vastitecture/core";
+import { exportOmissions } from "@vastitecture/core";
 import { app, model, registry, set, toast } from "./state";
 import { pickFiles, saveFile } from "./platform";
 import { contributeCommands } from "./commands";
@@ -79,6 +80,30 @@ export async function saveExport(result: ExportResult, base: string, extension: 
   await saveFile(`${base}.zip`, zip(result), MIME.zip);
 }
 
+/**
+ * A whole-workspace export into a format the app can also read (Structurizr JSON or DSL) is read back,
+ * and what did not make it is reported, with counts and names, instead of being left out silently (#56).
+ */
+async function reportOmissions(exp: Exporter, result: ExportResult) {
+  const imp = registry.importers.get(exp.id);
+  if (exp.scope !== "workspace" || !imp || typeof result !== "string") return;
+  try {
+    const back = await imp.import({ name: `export.${exp.extension}`, text: result }, model.state);
+    const o = exportOmissions(model.state, back);
+    const total = o.elements.length + o.relationships.length + o.views.length;
+    if (!total) return;
+    const list = (xs: string[]) => (xs.length > 3 ? `${xs.slice(0, 3).join(", ")}…` : xs.join(", "));
+    const parts = [
+      o.elements.length && t("{count} element(s): {names}", { count: o.elements.length, names: list(o.elements) }),
+      o.relationships.length && t("{count} relationship(s): {names}", { count: o.relationships.length, names: list(o.relationships) }),
+      o.views.length && t("{count} view(s): {names}", { count: o.views.length, names: list(o.views) }),
+    ].filter(Boolean);
+    toast(t("{format} has no place for some of the model, so the file leaves out {parts}.", { format: exp.label, parts: parts.join("; ") }), "info");
+  } catch {
+    // The file was saved; a check that cannot read it back says nothing rather than something wrong.
+  }
+}
+
 export async function runExporter(chosen: Exporter) {
   // Menus and commands hold the definition they were built with. If the plugin was reloaded since (a
   // built-in worker restart, developer mode), use the one registered now rather than a dead one.
@@ -91,6 +116,7 @@ export async function runExporter(chosen: Exporter) {
     const result = await exp.export(model.state, { view: view?.id });
     const base = (view?.name ?? model.state.name).replace(/[^\w.-]+/g, "-").toLowerCase() || "export";
     await saveExport(result, base, exp.extension);
+    await reportOmissions(exp, result);
   } catch (e) {
     console.error(e);
     toast(t("Export failed: {error}", { error: e instanceof Error ? e.message : String(e) }));

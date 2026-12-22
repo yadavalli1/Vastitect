@@ -1,5 +1,5 @@
 import { impliedRelationships, presentationType, resolveLook, type Registry, type View, type ViewNode, type Workspace } from "@vastitecture/core";
-import { contrastInk, dashArray, edgePoints, endLabelPoint, markerGeom, midPoint, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
+import { contrastInk, dashArray, edgePoints, endLabelPoint, labelPoint, markerGeom, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -119,18 +119,19 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     const pts = edgePoints(sr, tr, waypoints);
     const dash = implied ? "2 4" : dashArray(def?.line);
     body.push(`<path d="${pointsToPath(pts)}" fill="none" stroke="${theme.stroke}" stroke-width="1.3"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
+    if (label) {
+      const p = labelPoint(pts, label.length * 6 + 8, 16);
+      const w = label.length * 6 + 8;
+      body.push(`<rect x="${(p.x - w / 2).toFixed(1)}" y="${(p.y - 9).toFixed(1)}" width="${w}" height="16" fill="${theme.background}" fill-opacity="0.85"/>`);
+      body.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 3).toFixed(1)}" text-anchor="middle" font-size="11" fill="${theme.text}">${esc(label)}</text>`);
+    }
+    // Ends last, so a label never covers an arrowhead.
     for (const [kind, tip, from] of [
       [def?.targetMarker ?? "arrow", pts[pts.length - 1], pts[pts.length - 2]],
       [def?.sourceMarker, pts[0], pts[1]],
     ] as const) {
       const m = markerGeom(kind, tip, from);
       if (m) body.push(`<path d="${m.d}" fill="${m.fill === "stroke" ? theme.stroke : m.fill === "bg" ? theme.background : "none"}" stroke="${theme.stroke}" stroke-width="1.3"/>`);
-    }
-    if (label) {
-      const m = midPoint(pts);
-      const w = label.length * 6 + 8;
-      body.push(`<rect x="${m.x - w / 2}" y="${m.y - 9}" width="${w}" height="16" fill="${theme.background}" fill-opacity="0.85"/>`);
-      body.push(`<text x="${m.x}" y="${m.y + 3}" text-anchor="middle" font-size="11" fill="${theme.text}">${esc(label)}</text>`);
     }
     for (const end of ["source", "target"] as const) {
       const txt = ends?.[end];

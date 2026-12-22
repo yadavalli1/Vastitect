@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { reconcilePatch, type ConnectorCli, type ImportInput, type WriteBackItem } from "@vastitecture/core";
+import { reconcilePatch, staleDiscovered, withStaleRemoved, type ConnectorCli, type ImportInput, type WriteBackItem } from "@vastitecture/core";
 import { model, registry, set, toast, useRegistryVersion } from "../state";
 import { canPickFolder, isTauri, pickFiles, pickFolderTree, secrets } from "../platform";
 import { MANIFESTS } from "@vastitecture/connectors-discovery";
@@ -97,7 +97,13 @@ export function DiscoverPage() {
       const cleanConfig = await storeSecrets();
       const draft = await c.discover({ files, config: cleanConfig }, model.state);
       // Re-running updates the same elements (matched by external id) and the same draft views.
-      const patch = reconcilePatch(model.state, draft);
+      const reconciled = reconcilePatch(model.state, draft);
+      // What an earlier run found and this one no longer reports is offered for removal in the review.
+      const stale = staleDiscovered(model.state, reconciled);
+      const count = stale.removeElements.length + stale.removeRelationships.length;
+      const patch = count
+        ? { ...withStaleRemoved(model.state, reconciled), report: [...(reconciled.report ?? []), t("{count} item(s) found by an earlier run are no longer in the source and will be removed.", { count })] }
+        : reconciled;
       set({ review: { title: t("Discover: {name}", { name: c.label }), patch, layoutViews: patch.layout } });
     } catch (e) {
       toast(t("Discovery failed: {error}", { error: e instanceof Error ? e.message : String(e) }), "danger");
@@ -189,6 +195,10 @@ export function DiscoverPage() {
                 className="input"
                 type={f.type === "secret" ? "password" : "text"}
                 autoComplete={f.type === "secret" ? "off" : undefined}
+                // Names, hosts and ids: the OS must not capitalise or correct them (#73: "yadavalli1" became "Yadavalli1").
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder={f.type === "secret" && stored[f.key] ? t("Stored in the keychain (type to replace)") : f.placeholder}
                 value={config[f.key] ?? ""}
                 onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })}

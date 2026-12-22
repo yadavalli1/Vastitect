@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { pack as archimatePack } from "@vastitecture/notation-archimate";
-import { ModelStore, Registry, diffPatch, emptyWorkspace, reconcilePatch, validate, type ImportInput, type ModelPatch, type Workspace } from "@vastitecture/core";
+import { ModelStore, Registry, diffPatch, emptyWorkspace, makeRelationship, reconcilePatch, staleDiscovered, withStaleRemoved, validate, type ImportInput, type ModelPatch, type Workspace } from "@vastitecture/core";
 import { discoverApis, discoverBackstage, discoverCompose, discoverKubernetes, discoverTerraform } from "./index";
 
 const require = createRequire(import.meta.url);
@@ -134,6 +134,41 @@ describe("Backstage", () => {
 });
 
 describe("re-running a connector", () => {
+  it("offers to remove what the source no longer has, and leaves hand-drawn relationships (#87)", () => {
+    const compose = (text: string) => discoverCompose([{ name: "compose.yaml", text }], { system: "QA Compose System", environment: "Local" });
+    const v1 = "services:\n  web:\n    image: nginx:alpine\n    depends_on: [api]\n  api:\n    image: example/api:latest\n";
+    const v2 = "services:\n  web:\n    image: nginx:1.27\n  api:\n    image: example/api:latest\n  worker:\n    image: example/worker:latest\n";
+    let ws = apply(compose(v1));
+    const byName = (n: string) => Object.values(ws.elements).find((e) => e.name === n)!;
+    // A person draws their own relationship between two discovered containers.
+    const drawn = makeRelationship("c4:Uses", byName("Api").id, byName("Web").id, { label: "Calls back" });
+    ws = { ...ws, relationships: { ...ws.relationships, [drawn.id]: drawn } };
+
+    // depends_on removed: the Web -> Api relationship is offered for removal, the drawn one is not.
+    let patch = reconcilePatch(ws, compose(v2));
+    let stale = staleDiscovered(ws, patch);
+    expect(stale.removeElements).toEqual([]);
+    expect(stale.removeRelationships.map((id) => ws.relationships[id].label)).toEqual(["Uses"]);
+    let diff = diffPatch(ws, { ...patch, ...stale });
+    expect(diff.removed.map((r) => r.kind)).toEqual(["relationship"]);
+    ws = apply(withStaleRemoved(ws, patch), ws);
+    expect(rels(ws)).toEqual(["Api -> Web (Calls back)"]);
+
+    // worker removed: offered for removal, and gone from the discovered views once applied.
+    patch = reconcilePatch(ws, compose(v1));
+    stale = staleDiscovered(ws, patch);
+    expect(stale.removeElements.map((id) => ws.elements[id].name)).toEqual(["Worker"]);
+    diff = diffPatch(ws, { ...patch, ...stale });
+    expect(diff.removed.map((r) => r.label)).toContain("Worker");
+    ws = apply(withStaleRemoved(ws, patch), ws);
+    expect(names(ws, "c4:Container")).toEqual(["Api", "Web"]);
+    for (const v of Object.values(ws.views)) for (const n of v.nodes) expect(ws.elements[n.element], v.name).toBeTruthy();
+    expect(rels(ws)).toEqual(["Api -> Web (Calls back)", "Web -> Api (Uses)"]);
+
+    // Running the same file again removes nothing.
+    expect(staleDiscovered(ws, reconcilePatch(ws, compose(v1)))).toEqual({ removeElements: [], removeRelationships: [] });
+  });
+
   it("updates the same elements instead of adding duplicates, and keeps user edits", () => {
     const discovered = apply(discoverCompose([fixture("compose.yaml")]));
     // the user documents one container, then the compose file changes and discovery runs again
@@ -401,6 +436,19 @@ describe("GitHub organisation", () => {
     expect(repos[0]).toMatchObject({ fullName: "acme/a", topics: ["system-x"], codeowners: "* @acme/x-team\n" });
     expect(urls.filter((u) => u.includes("docs/CODEOWNERS"))).toEqual([]);
     await expect(fetchGithub(fake, { org: "bad name!" })).rejects.toThrow(/organisation or user/);
+  });
+
+  it("names the rate limit from GitHub's headers, and a plain 403 as a refusal (#73)", async () => {
+    const limited = async () => ({ status: 403, text: '{"message":"Forbidden"}', headers: { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1767000000" } });
+    await expect(fetchGithub(limited, { org: "acme" })).rejects.toThrow(/rate limit was reached\. It resets at .*Add a token/);
+    const tooMany = async () => ({ status: 429, text: "slow down" });
+    await expect(fetchGithub(tooMany, { org: "acme" })).rejects.toThrow(/rate limit/);
+    const refused = async () => ({ status: 403, text: "Request forbidden by administrative rules. Please make sure your request has a User-Agent header" });
+    await expect(fetchGithub(refused, { org: "acme" })).rejects.toThrow(/refused the request \(403\): Request forbidden/);
+    // Each request names the app, as GitHub requires.
+    const seen: Record<string, string>[] = [];
+    await fetchGithub(async (_u, init) => (seen.push(init?.headers ?? {}), { status: 200, text: "[]" }), { org: "acme" }).catch(() => {});
+    expect(seen[0]["User-Agent"]).toMatch(/^Vastitecture/);
   });
 });
 

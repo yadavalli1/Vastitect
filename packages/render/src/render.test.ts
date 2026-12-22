@@ -34,6 +34,31 @@ describe("svg export", () => {
     expect(svg.match(/<path d="M/g)!.length).toBeGreaterThanOrEqual(3);
   });
 
+  it("keeps a short edge's line and arrowhead visible beside its label (#85)", () => {
+    const reg = new Registry();
+    reg.registerPack({ id: "x", name: "X", elementTypes: [{ id: "x:Box", name: "Box", shape: "rect" }], relationshipTypes: [{ id: "x:Uses", name: "Uses" }], viewpoints: [] });
+    const ws = emptyWorkspace();
+    const a = makeElement("x:Box", "Web"), b = makeElement("x:Box", "Api");
+    const r = makeRelationship("x:Uses", a.id, b.id, { label: "Uses" });
+    Object.assign(ws.elements, { [a.id]: a, [b.id]: b });
+    ws.relationships[r.id] = r;
+    // Web straight above Api, 30px apart: the gap a generated container view leaves.
+    const v = makeView("x", "V", { nodes: [{ element: a.id, x: 0, y: 0, w: 160, h: 80 }, { element: b.id, x: 0, y: 110, w: 160, h: 80 }], edges: [{ relationship: r.id }] });
+    const svg = viewToSvg(ws, v, reg);
+    const rect = /<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.]+)" height="16"[^>]*fill-opacity="0.85"/.exec(svg)!;
+    const [x, w] = [Number(rect[1]), Number(rect[3])];
+    // The vertical line runs at x = 80; the label box is beside it, not over it.
+    expect(x > 80 || x + w < 80).toBe(true);
+    // The arrowhead is drawn after the label.
+    expect(svg.lastIndexOf("<path")).toBeGreaterThan(svg.indexOf('fill-opacity="0.85"'));
+
+    // A long edge keeps its label in the middle, over the line.
+    const far = makeView("x", "V", { nodes: [{ element: a.id, x: 0, y: 0, w: 160, h: 80 }, { element: b.id, x: 0, y: 400, w: 160, h: 80 }], edges: [{ relationship: r.id }] });
+    const r2 = /<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.]+)" height="16"/.exec(viewToSvg(ws, far, reg))!;
+    expect(Number(r2[1])).toBeLessThan(80);
+    expect(Number(r2[1]) + Number(r2[3])).toBeGreaterThan(80);
+  });
+
   it("writes relationship multiplicities at the ends they belong to", () => {
     const reg = new Registry();
     reg.registerPack({ id: "x", name: "X", elementTypes: [{ id: "x:Box", name: "Box", shape: "rect" }], relationshipTypes: [{ id: "x:Uses", name: "Uses" }], viewpoints: [] });

@@ -49,6 +49,8 @@ export class Draft {
     const key = `${type}|${source.id}|${target.id}`;
     if (this.relationships.has(key)) return this.relationships.get(key);
     const r = makeRelationship(type, source.id, target.id, extra);
+    // Marked like elements, so running the connector again can tell what it found from what a person drew.
+    r.properties = { ...r.properties, discoveredBy: this.source };
     this.relationships.set(key, r);
     return r;
   }

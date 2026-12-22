@@ -261,6 +261,77 @@ function describeValueChange(before: unknown, after: unknown): string {
 }
 
 /**
+ * What an earlier run of the same connector found that this run no longer reports (#87): elements it
+ * discovered under a parent this run reports again (a service removed from a Compose file), and
+ * relationships it discovered between two elements this run reports again (a removed depends_on).
+ * Hand-drawn relationships are left alone, and so are relationships found before connectors marked
+ * theirs (0.8.1 and earlier), since they cannot be told apart. Give it the reconciled patch; the result goes in the patch's
+ * remove lists, so the review shows each removal before anything changes.
+ */
+export function staleDiscovered(ws: Workspace, patch: ModelPatch): { removeElements: Id[]; removeRelationships: Id[] } {
+  const sources = new Set((patch.elements ?? []).map((e) => e.properties.discoveredBy).filter((x): x is string => typeof x === "string"));
+  const reported = new Set((patch.elements ?? []).map((e) => e.id));
+  const reportedRels = new Set((patch.relationships ?? []).map((r) => r.id));
+  const by = (e: Element | undefined) => (e && typeof e.properties.discoveredBy === "string" && sources.has(e.properties.discoveredBy) ? e.properties.discoveredBy : undefined);
+  const removeElements = Object.values(ws.elements)
+    .filter((e) => !reported.has(e.id) && by(e) && e.parent && reported.has(e.parent) && by(ws.elements[e.parent]) === by(e))
+    .map((e) => e.id);
+  const gone = new Set(removeElements);
+  const removeRelationships = Object.values(ws.relationships)
+    .filter((r) => {
+      if (reportedRels.has(r.id) || !reported.has(r.source) || !reported.has(r.target)) return false;
+      const s = by(ws.elements[r.source]);
+      if (!s || by(ws.elements[r.target]) !== s) return false;
+      return r.properties.discoveredBy === s;
+    })
+    .map((r) => r.id)
+    .filter((id) => !gone.has(ws.relationships[id].source) && !gone.has(ws.relationships[id].target));
+  return { removeElements, removeRelationships };
+}
+
+/**
+ * What a workspace export left out (#56), found by reading the exported file back with its importer:
+ * the model's elements, relationships and views that have no counterpart in `readBack`, matched by
+ * name (relationships by both ends' names and label). Placements of exported elements in a view that
+ * was not exported count with that view, not as omitted elements.
+ */
+export function exportOmissions(ws: Workspace, readBack: ModelPatch): { elements: string[]; relationships: string[]; views: string[] } {
+  const take = (pool: Map<string, number>, key: string) => {
+    const n = pool.get(key) ?? 0;
+    if (n > 0) pool.set(key, n - 1);
+    return n > 0;
+  };
+  const count = (keys: string[]) => keys.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map<string, number>());
+  const back = readBack.elements ?? [];
+  const nameOf = new Map(back.map((e) => [e.id, e.name]));
+  const els = count(back.map((e) => e.name));
+  const rels = count((readBack.relationships ?? []).map((r) => `${nameOf.get(r.source)}→${nameOf.get(r.target)}`));
+  const views = count((readBack.views ?? []).map((v) => v.name));
+  const n = (id: Id) => ws.elements[id]?.name ?? id;
+  return {
+    elements: Object.values(ws.elements).filter((e) => !take(els, e.name)).map((e) => e.name),
+    relationships: Object.values(ws.relationships)
+      .filter((r) => !take(rels, `${n(r.source)}→${n(r.target)}`))
+      .map((r) => `${n(r.source)} → ${n(r.target)}${r.label ? ` (${r.label})` : ""}`),
+    views: Object.values(ws.views).filter((v) => !take(views, v.name)).map((v) => v.name),
+  };
+}
+
+/** The reconciled patch with `staleDiscovered`'s removals added, and taken out of the patch's views too. */
+export function withStaleRemoved(ws: Workspace, patch: ModelPatch): ModelPatch {
+  const stale = staleDiscovered(ws, patch);
+  if (!stale.removeElements.length && !stale.removeRelationships.length) return patch;
+  const gone = new Set(stale.removeElements);
+  const goneRels = new Set([...stale.removeRelationships, ...Object.values(ws.relationships).filter((r) => gone.has(r.source) || gone.has(r.target)).map((r) => r.id)]);
+  return {
+    ...patch,
+    removeElements: [...(patch.removeElements ?? []), ...stale.removeElements],
+    removeRelationships: [...(patch.removeRelationships ?? []), ...stale.removeRelationships],
+    views: (patch.views ?? []).map((v) => ({ ...v, nodes: v.nodes.filter((n) => !gone.has(n.element)), edges: v.edges.filter((e) => !goneRels.has(e.relationship)) })),
+  };
+}
+
+/**
  * Re-key a freshly discovered patch onto existing model ids so re-running a connector updates
  * instead of duplicating. Elements match on `properties.externalId`, else on type + name;
  * relationships on type + source + target. User-edited fields the patch leaves empty are kept.

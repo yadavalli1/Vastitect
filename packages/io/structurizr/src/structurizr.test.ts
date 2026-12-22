@@ -396,3 +396,34 @@ describe("identity in DSL round trips (third review)", async () => {
     expect(store.state.relationships[returns.id].label).toBe("Refunds");
   });
 });
+
+describe("what a Structurizr export leaves out (#56)", async () => {
+  const { exportOmissions, makeRelationship, makeView } = await import("@vastitecture/core");
+  const mixed = () => {
+    const store = new ModelStore(emptyWorkspace("Mixed", ["c4", "generic"]));
+    const person = makeElement("c4:Person", "Person");
+    const system = makeElement("c4:SoftwareSystem", "Software System");
+    const data = makeElement("generic:Data", "Data");
+    const uses = makeRelationship("c4:Uses", person.id, system.id, { label: "Uses" });
+    const arrow = makeRelationship("generic:Arrow", system.id, data.id);
+    const landscape = makeView("c4", "System Landscape", { viewpoint: "c4:landscape", nodes: [person, system].map((e, i) => ({ element: e.id, x: i * 200, y: 0, w: 150, h: 80 })), edges: [{ relationship: uses.id }] });
+    const board = makeView("generic", "Whiteboard", { nodes: [system, data].map((e, i) => ({ element: e.id, x: i * 200, y: 0, w: 150, h: 80 })), edges: [{ relationship: arrow.id }] });
+    store.dispatch({ type: "applyPatch", patch: { elements: [person, system, data], relationships: [uses, arrow], views: [landscape, board] } });
+    return store.state;
+  };
+  it("names the omitted element, relationship and view, and not the exported system", () => {
+    const ws = mixed();
+    for (const text of [writeWorkspaceJson(ws, { typeOf: c4TypeOf(ws) }), writeDsl(ws, { typeOf: c4TypeOf(ws) })]) {
+      const back = text.trim().startsWith("{") ? parseWorkspaceJson(text) : parseDsl(text);
+      expect(exportOmissions(ws, back)).toEqual({ elements: ["Data"], relationships: ["Software System → Data"], views: ["Whiteboard"] });
+    }
+  });
+  it("reports nothing for a C4-only workspace", () => {
+    const ws = mixed();
+    const c4only = new ModelStore(ws);
+    c4only.dispatch([{ type: "removeView", id: Object.values(ws.views).find((v) => v.name === "Whiteboard")!.id }, { type: "removeElement", id: Object.values(ws.elements).find((e) => e.name === "Data")!.id }]);
+    const s = c4only.state;
+    const back = parseWorkspaceJson(writeWorkspaceJson(s, { typeOf: c4TypeOf(s) }));
+    expect(exportOmissions(s, back)).toEqual({ elements: [], relationships: [], views: [] });
+  });
+});

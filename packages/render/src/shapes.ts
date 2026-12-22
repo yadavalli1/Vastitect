@@ -210,6 +210,30 @@ export function midPoint(pts: Point[]): Point {
 }
 
 /**
+ * Where to centre a w×h label on an edge: its middle, unless the label would cover so much of a short
+ * edge that its line and arrowhead could not be seen (two stacked boxes a small gap apart). Then the
+ * label sits beside the line, clear of it (#85).
+ */
+export function labelPoint(pts: Point[], w: number, h: number): Point {
+  const m = midPoint(pts);
+  let total = 0;
+  let seg = { dx: 0, dy: 0, len: 0 };
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y, len = Math.hypot(dx, dy);
+    total += len;
+    if (len > seg.len) seg = { dx, dy, len };
+  }
+  if (!seg.len) return m;
+  const [ux, uy] = [seg.dx / seg.len, seg.dy / seg.len];
+  const along = Math.abs(ux) * w + Math.abs(uy) * h;
+  // Leave at least 14px of visible line on each side of the label for the line and its arrowhead.
+  if (along <= total - 28) return m;
+  const across = Math.abs(uy) * w + Math.abs(ux) * h;
+  const off = across / 2 + 6;
+  return { x: m.x - uy * off, y: m.y + ux * off };
+}
+
+/**
  * A spot for a new w×h box inside `visible` (the part of the diagram on screen) that overlaps none of
  * `taken`, keeping a gap. Spots nearest the middle of the screen win. When the screen is full, the
  * middle of the screen is returned, so the box is at least visible.
