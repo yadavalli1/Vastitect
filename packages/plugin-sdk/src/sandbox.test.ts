@@ -1,7 +1,18 @@
 import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, type NotationPack } from "@vastitecture/core";
-import { DEFAULT_CALL_TIMEOUTS_MS, PluginHost, guestMain, parseManifest, type Port, type PluginManifest } from "./index";
+import { DEFAULT_CALL_TIMEOUTS_MS, PluginHost, guestMain, hostAllowed, parseManifest, type Port, type PluginManifest } from "./index";
+
+describe("approved hosts", () => {
+  it("match whole names only, whatever the case or trailing dot", () => {
+    expect(hostAllowed(["api.example.com"], "API.example.com.")).toBe(true);
+    expect(hostAllowed(["*.example.com"], "a.b.example.com.")).toBe(true);
+    expect(hostAllowed(["*"], "anything.test")).toBe(true);
+    expect(hostAllowed(["*.example.com"], "example.com")).toBe(false);
+    expect(hostAllowed(["*.example.com"], "evilexample.com")).toBe(false);
+    for (const host of ["evil.test", "evil.test.", "", "."]) expect(hostAllowed(["*.", ""], host), host).toBe(false);
+  });
+});
 
 /** Wire a host and a guest together over a real MessageChannel, so everything is structured-cloned. */
 function sandbox(manifest: PluginManifest, plugin: { activate(ctx: any): unknown }, services = {}) {

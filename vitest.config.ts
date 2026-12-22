@@ -14,5 +14,5 @@ export default defineConfig({
       "@vastitecture/spec": p("./packages/spec/src/index.ts"),
     },
   },
-  test: { include: ["packages/**/*.test.ts"], environment: "node" },
+  test: { include: ["packages/**/*.test.ts", "apps/desktop/src/**/*.test.ts"], environment: "node" },
 });

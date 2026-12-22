@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   DEFAULT_MAPPINGS,
@@ -65,6 +65,7 @@ export async function createRegistry(): Promise<Registry> {
   return reg;
 }
 
+/** Read the workspace files. Symbolic links are skipped, as in the app: one could lead to any file on this computer. */
 export async function readWorkspaceFiles(dir: string): Promise<FileMap> {
   const files: FileMap = {};
   const walk = async (d: string) => {
@@ -72,7 +73,7 @@ export async function readWorkspaceFiles(dir: string): Promise<FileMap> {
       if (ent.name.startsWith(".") || ent.name === "node_modules") continue;
       const full = join(d, ent.name);
       if (ent.isDirectory()) await walk(full);
-      else {
+      else if (ent.isFile()) {
         const rel = relative(dir, full).split(sep).join("/");
         if (isWorkspacePath(rel)) files[rel] = await readFile(full, "utf8");
       }
@@ -159,6 +160,14 @@ skill install  copies the Vastitecture modelling skill to Claude Code, Codex or 
 export async function run(argv: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = argv;
   const { pos, opt } = flags(rest);
+  return execute(cmd, pos, opt, io);
+}
+
+/**
+ * Run a command whose arguments are already separated. The MCP server calls this directly: values from
+ * an AI tool must never pass through `flags`, where text such as "--out=/path" would become an option.
+ */
+export async function execute(cmd: string | undefined, pos: string[], opt: Record<string, string | true>, io: Io): Promise<number> {
   const dirArg = (i = 0) => resolve(io.cwd, pos[i] ?? ".");
   try {
     switch (cmd) {
@@ -333,6 +342,24 @@ async function exportCmd(dir: string, opt: Record<string, string | true>, io: Io
   return 0;
 }
 
+/**
+ * The place of a workspace file under `root`. Like `resolve` in crates/shell it refuses paths that
+ * leave the folder and paths through a symbolic link: names come from the workspace's own files, and
+ * a workspace may be someone else's repository.
+ */
+async function workspacePath(root: string, path: string): Promise<string> {
+  const parts = path.split("/").filter(Boolean);
+  if (!isWorkspacePath(path) || path.includes("\\") || parts.some((p) => p === "." || p === "..")) throw new Error(`Refusing to write outside the workspace: ${path}`);
+  let cur = root;
+  for (const part of parts) {
+    cur = join(cur, part);
+    const st = await lstat(cur).catch(() => undefined);
+    if (!st) break; // the rest does not exist yet, so it cannot be a link
+    if (st.isSymbolicLink()) throw new Error(`Refusing a path through a symbolic link: ${path}`);
+  }
+  return join(root, ...parts);
+}
+
 /** Node filesystem for the Persister, so `apply` writes only changed files and removes deleted ones. */
 export class NodeFS implements WorkspaceFS {
   constructor(public label: string) {}
@@ -340,12 +367,12 @@ export class NodeFS implements WorkspaceFS {
     return readWorkspaceFiles(this.label);
   }
   async write(path: string, content: string) {
-    const p = join(this.label, path);
+    const p = await workspacePath(this.label, path);
     await mkdir(dirname(p), { recursive: true });
     await writeFile(p, content);
   }
   async remove(path: string) {
-    await rm(join(this.label, path), { force: true });
+    await rm(await workspacePath(this.label, path), { force: true });
   }
 }
 
@@ -437,11 +464,8 @@ async function newCmd(dir: string, opt: Record<string, string | true>, io: Io) {
   if (existing.some((f) => !f.startsWith("."))) throw new UsageError(`${dir} is not empty; choose an empty or new folder`);
   const ws: Workspace = sample ? sample.build() : { ...emptyWorkspace(dir.split(sep).pop() || "workspace", ["archimate", "c4", "ddd", "togaf", "generic", "orbit"]), mappings: DEFAULT_MAPPINGS };
   const { files } = toFiles(ws);
-  for (const [name, text] of Object.entries(files)) {
-    const p = join(dir, name);
-    await mkdir(dirname(p), { recursive: true });
-    await writeFile(p, text);
-  }
+  const fs = new NodeFS(dir);
+  for (const [name, text] of Object.entries(files)) await fs.write(name, text);
   io.err(`Created ${sample ? `the ${sample.industry} sample (${sample.name})` : "a blank workspace"} in ${dir}: ${Object.keys(files).length} file(s).`);
   return 0;
 }
@@ -454,7 +478,7 @@ async function rulesInit(dir: string, io: Io) {
     return 0;
   }
   const settings = toFiles({ ...workspace, rules: STARTER_RULES }).files[SETTINGS_FILE];
-  await writeFile(join(dir, SETTINGS_FILE), settings);
+  await new NodeFS(dir).write(SETTINGS_FILE, settings);
   io.err(`Added ${STARTER_RULES.length} starter rules to ${join(dir, SETTINGS_FILE)}. Edit them to suit your architecture.`);
   return 0;
 }

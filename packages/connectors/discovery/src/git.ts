@@ -39,6 +39,29 @@ function dependencies(f: ImportInput): string[] {
 export const MANIFESTS = /(^|\/)(package\.json|requirements\.txt|pyproject\.toml|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|[^/]+\.csproj|composer\.json|catalog-info\.ya?ml|\.git\/config)$/;
 
 /**
+ * The web address of a Git remote, without credentials: people clone with `https://user:token@host/…`,
+ * and what is returned here is saved in the model and committed. The user name of an ssh:// address is
+ * kept, because it is part of the address ("git") and not a secret; its password is not.
+ */
+export function remoteHref(remote: string): string {
+  const scp = /^[^@/\s]+@([^:/\s]+):(?!\/\/)(.+)$/.exec(remote);
+  let href = scp ? `https://${scp[1]}/${scp[2]}` : remote;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(href)) {
+    try {
+      const u = new URL(href);
+      u.password = "";
+      if (u.protocol !== "ssh:") u.username = "";
+      u.search = u.hash = "";
+      href = u.href;
+    } catch {
+      // Not a valid address: drop everything up to the last "@", which is where credentials would be.
+      href = href.replace(/^([a-z][a-z0-9+.-]*:\/\/).*@/i, "$1").replace(/[?#].*$/, "");
+    }
+  }
+  return href.replace(/\/$/, "").replace(/\.git$/, "");
+}
+
+/**
  * A repository folder becomes a link on an element: detected languages, declared dependencies and the
  * remote URL. Only file names are needed for languages; manifests are read for dependencies.
  */
@@ -55,7 +78,7 @@ export function discoverGit(files: ImportInput[], config: { element?: string; re
   const deps = [...new Set(src.filter((f) => MANIFESTS.test(f.name)).flatMap(dependencies))].sort();
   const gitConfig = files.find((f) => /(^|\/)\.git\/config$/.test(f.name))?.text ?? "";
   const remote = config.repo || /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(gitConfig)?.[1];
-  const href = remote?.replace(/^git@([^:]+):/, "https://$1/").replace(/\.git$/, "");
+  const href = remote && remoteHref(remote);
   const top = files[0]?.name.split("/")[0] ?? "repository";
   const repoName = href?.split("/").pop() ?? (files.every((f) => f.name.startsWith(top + "/")) ? top : "repository");
   const name = config.element || titleCase(repoName);

@@ -264,7 +264,7 @@ Design points:
 - **Sandbox.** Logic capabilities run in a dedicated Web Worker per plugin; UI capabilities run in an `<iframe sandbox>` with a strict CSP. Both talk to the host over a `MessageChannel` RPC generated from the SDK types. No DOM, no Tauri IPC, no ambient `fetch`.
 - **Permissions.** `permissions: { fs: ["read:workspace", "read:pick"], network: ["api.example.com"], secrets: ["my-token"] }`. Host-mediated `ctx.fs` / `ctx.net` / `ctx.secrets` enforce them; the user approves at install and on any permission increase. Built-in plugins are pre-approved but declare permissions the same way.
 - **Versioning.** `apiVersion` is semver; the host supports the current major and refuses others with a clear message. `plugin-sdk` ships a headless test harness so plugins are unit-testable without the app.
-- **Loading.** The Rust side enumerates `~/.vastitecture/plugins` and `<workspace>/.vastitecture/plugins` and serves files over a custom protocol scoped to the plugin folder. Nothing is fetched remotely. Developer mode watches plugin folders and hot-reloads.
+- **Loading.** The Rust side enumerates `~/.vastitecture/plugins` and `<workspace>/.vastitecture/plugins` and serves files over a custom protocol scoped to the plugin folder. Symbolic links in a workspace's plugin folder are skipped. Nothing is fetched remotely. Developer mode watches plugin folders and hot-reloads.
 - **Built-ins** live in this repo and are bundled, but are loaded by the same host through the same RPC boundary. A CI test loads each built-in pack through the public harness only.
 
 ### ArchiMate pack specifics

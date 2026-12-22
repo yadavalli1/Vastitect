@@ -82,6 +82,8 @@ jobs:
       - name: Build the desktop app
         working-directory: apps/desktop
         run: pnpm tauri build --no-bundle
+      - name: Unit tests of the native commands
+        run: cargo test --release -p vastitecture --lib
       - run: cargo install tauri-driver --locked
       - name: Create, edit and reopen a folder workspace in the real app
         run: |
