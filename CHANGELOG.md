@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
 ### Fixes
 - Open folder refuses a folder that is not a workspace, and a recent workspace whose folder was moved or
