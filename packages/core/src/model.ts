@@ -216,7 +216,8 @@ export interface ModelPatch {
   sourceKeys?: Record<Id, string>;
 }
 
-export const packOf = (type: TypeId): string => type.slice(0, type.indexOf(":"));
+/** The part before the ":", or "" when the type has none. */
+export const packOf = (type: TypeId): string => type.slice(0, Math.max(0, type.indexOf(":")));
 export const localName = (type: TypeId): string => type.slice(type.indexOf(":") + 1);
 
 export function makeElement(type: TypeId, name: string, extra: Partial<Element> = {}): Element {

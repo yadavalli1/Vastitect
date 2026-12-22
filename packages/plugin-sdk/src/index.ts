@@ -79,9 +79,20 @@ export interface HostServices {
 
 export class PermissionError extends Error {}
 
-/** True when `host` matches one of a manifest's network entries: an exact name, `*`, or `*.suffix`. */
+/**
+ * True when `host` matches one of a manifest's network entries: an exact name, `*`, or `*.suffix`.
+ * Case and the trailing dot of a fully qualified name do not matter; `*.` alone matches nothing.
+ * The desktop app checks again with the same rules (`host_allowed` in crates/shell).
+ */
 export function hostAllowed(allowed: readonly string[], host: string): boolean {
-  return allowed.some((h) => h === "*" || h === host || (h.startsWith("*.") && host.endsWith(h.slice(1))));
+  const bare = (h: string) => h.replace(/\.$/, "").toLowerCase();
+  const name = bare(host);
+  return allowed.some((h) => {
+    if (h === "*") return true;
+    if (!h.startsWith("*.")) return name !== "" && bare(h) === name;
+    const suffix = bare(h.slice(2));
+    return suffix !== "" && name.endsWith(`.${suffix}`);
+  });
 }
 
 /** The request options a plugin may set: method, string headers and a string body. Anything else is dropped. */

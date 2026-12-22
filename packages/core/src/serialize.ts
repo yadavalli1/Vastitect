@@ -158,7 +158,13 @@ function unique(path: string, used: Set<string>, ext: string): string {
   return p;
 }
 
-export const elementDir = (type: string) => `model/elements/${packOf(type)}/${kebab(localName(type))}/`;
+/**
+ * One folder name out of text a workspace file supplies. Notation ids are kept as they are; anything
+ * else (separators, "..", spaces) becomes a slug, so a type or notation cannot name another folder.
+ */
+const folderName = (s: string) => (/^[A-Za-z0-9_][\w-]*(\.[\w-]+)*$/.test(s) ? s : slugify(s));
+
+export const elementDir = (type: string) => `model/elements/${folderName(packOf(type))}/${kebab(localName(type))}/`;
 
 /**
  * Serialise a workspace to its on-disk files. Deterministic: same workspace and index give identical bytes.
@@ -203,7 +209,7 @@ export function toFiles(ws: Workspace, index: PathIndex = {}, reserved: Readonly
   );
   files[RELATIONSHIPS_FILE] = rels.length ? toYaml(rels.map(relationshipDoc)) : "[]\n";
 
-  for (const v of known(Object.values(ws.views))) files[place(v.id, `views/${v.notation}/`, v.name, ".yaml")] = toYaml(viewDoc(v));
+  for (const v of known(Object.values(ws.views))) files[place(v.id, `views/${folderName(v.notation)}/`, v.name, ".yaml")] = toYaml(viewDoc(v));
   for (const a of known(Object.values(ws.adrs))) files[place("adr:" + a.id, "adrs/", `${a.id}-${a.title}`, ".md")] = adrToMarkdown(a);
   for (const c of Object.values(ws.comments ?? {}))
     files[`comments/${slugify(c.id)}.yaml`] = toYaml(ordered({ ...c }, ["id", "target", "replyTo", "author", "date", "resolved", "text"], REQUIRED_IN_COMMENT));

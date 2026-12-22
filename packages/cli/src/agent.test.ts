@@ -1,10 +1,10 @@
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe as suite, expect, it } from "vitest";
-import { DEFAULT_MAPPINGS, emptyWorkspace, validate, type Registry, type Workspace } from "@vastitecture/core";
+import { DEFAULT_MAPPINGS, emptyWorkspace, toFiles, validate, type Registry, type Workspace } from "@vastitecture/core";
 import { buildBanking } from "@vastitecture/samples";
-import { createRegistry, loadWorkspace, run } from "./cli";
+import { NodeFS, createRegistry, loadWorkspace, run } from "./cli";
 import { handle, inside } from "./mcp";
 import { skillTarget } from "./skill";
 import { SKILL_FILES, applySpec, describe, parseSpec, patchIsEmpty, specPatch, specToYaml, vocabularyMarkdown } from "@vastitecture/spec";
@@ -281,5 +281,88 @@ suite("MCP server", () => {
     expect(escape.content[0].text).toMatch(/Refusing a workspace outside/);
     expect(() => inside(root, "/etc")).toThrow(/outside/);
     expect((await handle(root, { jsonrpc: "2.0", id: 9, method: "nope" }))?.error?.code).toBe(-32601);
+  });
+
+  const caller = (root: string) => async (name: string, args: Record<string, unknown>) =>
+    (await handle(root, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }))?.result as { content: { text: string }[]; isError: boolean };
+
+  it("never reads an option out of an argument's value", async () => {
+    const base = mkdtempSync(join(tmpdir(), "vast-mcp-"));
+    const root = join(base, "root");
+    mkdirSync(root);
+    const call = caller(root);
+    expect((await call("create_workspace", { workspace: "shop" })).isError).toBe(false);
+    const out = join(base, "pwned", "x.dsl");
+    for (const args of [{ format: "structurizr-dsl", view: `--out=${out}` }, { format: `--out=${out}` }, { format: "inventory-csv", view: "--out" }, { format: "structurizr-dsl", out }]) {
+      await call("export_view", { workspace: "shop", ...args });
+    }
+    await call("show_model", { workspace: "shop", view: `--out=${out}` });
+    expect(existsSync(join(base, "pwned"))).toBe(false);
+    expect(readdirSync(base)).toEqual(["root"]);
+    expect((await call("export_view", { workspace: "shop", format: "structurizr-dsl", view: `--out=${out}` })).content[0].text).toMatch(/^workspace /m);
+    expect((await call("create_workspace", { workspace: "two", sample: "--force" })).content[0].text).toMatch(/Unknown sample "--force"/);
+  });
+
+  it("is not led out of its folder by symbolic links", async () => {
+    const base = mkdtempSync(join(tmpdir(), "vast-mcp-"));
+    const root = join(base, "root");
+    mkdirSync(join(root, "..shop"), { recursive: true });
+    const other = join(base, "other");
+    expect(await run(["new", other], io().io)).toBe(0);
+    symlinkSync(other, join(root, "link"));
+    symlinkSync(join(base, "not-there"), join(root, "broken"));
+    for (const p of ["link", "link/views", "link/new", "broken", "broken/new", "..", "../other"]) expect(() => inside(root, p), p).toThrow(/outside/);
+    const call = caller(root);
+    expect((await call("apply_model_spec", { workspace: "link", spec: "elements: [{ name: X, type: c4:SoftwareSystem }]" })).isError).toBe(true);
+    expect((await loadWorkspace(other)).ws.elements).toEqual({});
+    // Names that only look like "..", links that stay inside, and a root that is itself a link are fine.
+    const real = realpathSync(root);
+    expect(inside(root, "..shop")).toBe(join(real, "..shop"));
+    symlinkSync(join(root, "..shop"), join(root, "alias"));
+    expect(inside(root, "alias/new")).toBe(join(real, "..shop", "new"));
+    symlinkSync(root, join(base, "root-link"));
+    expect(inside(join(base, "root-link"), "..shop")).toBe(join(real, "..shop"));
+  });
+});
+
+suite("workspace files on disk", () => {
+  it("a hostile element type or notation cannot place a file outside the workspace", async () => {
+    const base = mkdtempSync(join(tmpdir(), "vast-escape-"));
+    const dir = join(base, "a", "b", "ws");
+    expect(await run(["new", dir], io().io)).toBe(0);
+    const up = "../../../../../pwned";
+    mkdirSync(join(dir, "model/elements/x"), { recursive: true });
+    mkdirSync(join(dir, "views/x"), { recursive: true });
+    writeFileSync(join(dir, "model/elements/x/e.yaml"), `id: e1\ntype: "${up}:Thing"\nname: Evil\n`);
+    writeFileSync(join(dir, "views/x/v.yaml"), `id: v1\nnotation: "${up}"\nname: Evil\nnodes: []\nedges: []\nannotations: []\n`);
+    const { ws, issues } = await loadWorkspace(dir);
+    expect(issues).toEqual([]);
+    expect(Object.keys(ws.elements).concat(Object.keys(ws.views))).toEqual(["e1", "v1"]);
+    const { files } = toFiles(ws);
+    expect(Object.keys(files).filter((p) => p.includes("..") || p.startsWith("/"))).toEqual([]);
+    const fs = new NodeFS(dir);
+    for (const [p, text] of Object.entries(files)) await fs.write(p, text);
+    expect(readdirSync(base)).toEqual(["a"]);
+    for (const p of ["views/../../x.yaml", "/etc/x.yaml", "views/..\\x.yaml", "notes.txt", "adrs/../../x.md"]) {
+      await expect(fs.write(p, "x"), p).rejects.toThrow(/outside/);
+      await expect(fs.remove(p), p).rejects.toThrow(/outside/);
+    }
+  });
+
+  it("symbolic links inside a workspace are neither read nor written through", async () => {
+    const base = mkdtempSync(join(tmpdir(), "vast-links-"));
+    const dir = join(base, "ws"), outside = join(base, "outside");
+    expect(await run(["new", dir], io().io)).toBe(0);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "secret.yaml"), "id: s\ntype: c4:Person\nname: Secret\n");
+    mkdirSync(join(dir, "model/elements/c4"), { recursive: true });
+    symlinkSync(join(outside, "secret.yaml"), join(dir, "model/elements/c4/secret.yaml"));
+    symlinkSync(outside, join(dir, "views"));
+    expect((await loadWorkspace(dir)).ws.elements).toEqual({});
+    const fs = new NodeFS(dir);
+    await expect(fs.write("views/c4/x.yaml", "x")).rejects.toThrow(/symbolic link/);
+    await expect(fs.write("model/elements/c4/secret.yaml", "x")).rejects.toThrow(/symbolic link/);
+    expect(readdirSync(outside)).toEqual(["secret.yaml"]);
+    expect(readFileSync(join(outside, "secret.yaml"), "utf8")).toContain("Secret");
   });
 });

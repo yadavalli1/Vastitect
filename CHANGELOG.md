@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Security
+
+- A workspace's own Git configuration can no longer run a program when the app reads its history,
+  status or changes: content filters are switched off and nothing is ever fetched.
+- Saving never follows a symbolic link planted under a temporary file name.
+- MCP server: a tool argument can no longer add a command-line option (such as an output path), and a
+  symbolic link can no longer lead it out of its folder.
+- The desktop app reads and changes only folders you picked, confirmed or named on the command line. A
+  recent folder from an earlier version asks once.
+- `gcloud` and `az` run only commands from a fixed list.
+- Requests: a plugin's approved hosts are checked on the first address as well as on redirects, keys in
+  headers are not sent on to another site, and cloud metadata addresses are blocked.
+- Discovery and workspace plugins skip symbolic links, pipes and devices; the command-line tool skips
+  links in a workspace.
+- Git discovery leaves user names, passwords and tokens out of the repository address. If you ran it on a
+  repository cloned with a token in its URL, remove the token from the saved model and revoke it.
+- An element type or notation in a workspace file can no longer place files outside the workspace.
+
 ### Fixes
 - Files changed both here and on disk stay as they are on disk until you choose a version for each one: autosave, or
   resolving one of several conflicts, no longer overwrites the others. Resolve them before switching workspace.

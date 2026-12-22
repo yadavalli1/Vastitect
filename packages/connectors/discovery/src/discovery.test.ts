@@ -249,6 +249,30 @@ describe("AWS", () => {
 });
 
 describe("Git repository", () => {
+  it("never puts the credentials of a remote into the model", () => {
+    const clean = "https://github.com/acme/shop";
+    for (const [url, want] of [
+      ["https://jo:ghp_SECRET@github.com/acme/shop.git", clean],
+      ["https://ghp_SECRET@github.com/acme/shop.git", clean],
+      ["https://jo:p%40SECRET@github.com/acme/shop.git", clean],
+      ["https://jo:SEC@SECRET@github.com/acme/shop", clean],
+      ["https://github.com/acme/shop.git?private_token=SECRET#SECRET", clean],
+      ["https://jo:SECRET/x@github.com:bad/acme/shop.git", undefined],
+      ["jo:SECRET@github.com:acme/shop.git", clean],
+      ["ssh://git:SECRET@github.com/acme/shop.git", "ssh://git@github.com/acme/shop"],
+      // unchanged, so an element discovered before is still recognised
+      ["ssh://git@github.com:22/acme/shop.git", "ssh://git@github.com:22/acme/shop"],
+      ["git@github.com:acme/shop.git", clean],
+      ["https://github.com/acme/shop.git", clean],
+      ["../shop.git", "../shop"],
+    ] as const) {
+      for (const patch of [discoverGit([{ name: "shop/.git/config", text: `[remote "origin"]\n\turl = ${url}\n` }]), discoverGit([{ name: "shop/a.ts", text: "" }], { repo: url })]) {
+        expect(JSON.stringify(patch), url).not.toContain("SECRET");
+        if (want) expect(patch.elements![0]).toMatchObject({ properties: { externalId: `git:${want}`, repository: want }, links: [{ kind: "repo", href: want }] });
+      }
+    }
+  });
+
   it("detects languages, dependencies and the remote, and links them to an element", () => {
     const files = [
       { name: "shop/.git/config", text: '[remote "origin"]\n\turl = git@github.com:acme/shop.git\n' },

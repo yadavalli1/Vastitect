@@ -1,9 +1,9 @@
 //! Native services kept deliberately thin. All domain logic lives in TypeScript;
 //! this crate only moves bytes, indexes text and shells out to Git.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -25,16 +25,27 @@ fn temp_sibling(path: &Path) -> Result<PathBuf> {
     Ok(dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
 }
 
+/// Create a temp file next to `path`. `create_new` refuses a name that already exists, symbolic links
+/// included, so a link committed under a guessable temp name is never followed out of the workspace.
+fn create_temp(path: &Path) -> Result<(PathBuf, fs::File)> {
+    for _ in 0..1000 {
+        let tmp = temp_sibling(path)?;
+        match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Err(format!("Could not create a temporary file next to {}", path.display()))
+}
+
 /// Write and flush `bytes` to a fresh temp file next to `path`, returning the temp path.
 fn stage(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = path.parent().ok_or("No parent directory")?;
     fs::create_dir_all(dir).map_err(err)?;
-    let tmp = temp_sibling(path)?;
-    let res = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()
-    })();
+    let (tmp, mut f) = create_temp(path)?;
+    let res = f.write_all(bytes).and_then(|_| f.sync_all());
+    drop(f);
     if let Err(e) = res {
         let _ = fs::remove_file(&tmp);
         return Err(err(e));
@@ -89,7 +100,7 @@ fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) -> Result<
             continue;
         } else if ty.is_dir() {
             walk(&entry.path(), &format!("{rel}/"), out)?;
-        } else if is_workspace_path(&rel) {
+        } else if ty.is_file() && is_workspace_path(&rel) {
             out.insert(rel, fs::read_to_string(entry.path()).map_err(err)?);
         }
     }
@@ -313,7 +324,9 @@ pub struct GitInfo {
 }
 
 /// Settings a repository's own `.git/config` could use to run a program. The workspace may come from
-/// someone else (an archive with its `.git` folder), so these are overridden on every call.
+/// someone else (an archive with its `.git` folder), so these are overridden on every call. Settings
+/// whose names the repository chooses (`filter.<name>.*`, `protocol.<name>.allow`) cannot be listed
+/// here: see `filter_overrides` and the environment set in `git_command`.
 const GIT_SAFE: [&str; 16] = [
     "-c", "core.fsmonitor=false",
     "-c", "core.hooksPath=",
@@ -325,22 +338,68 @@ const GIT_SAFE: [&str; 16] = [
     "-c", "core.sshCommand=false",
 ];
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .args(GIT_SAFE)
+fn git_command(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(GIT_SAFE)
+        .arg("--no-pager")
         .arg("-C")
         .arg(root)
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_EXTERNAL_DIFF")
-        .output()
-        .ok()?;
+        // An empty list allows no transport at all, and unlike `protocol.allow` the repository's
+        // `protocol.<name>.allow` cannot override it: a partial clone that fetches a missing object
+        // would otherwise run its `remote.<name>.uploadpack` or an `ext::` command.
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Do not write a refreshed index: these calls only read.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env_remove("GIT_EXTERNAL_DIFF");
+    cmd
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let out = git_command(root).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// `-c` options that switch off every content filter configured for the repository. `git status` and
+/// `git diff` run `filter.<name>.clean` or `.process` on changed files that `.gitattributes` assigns to
+/// it. None when the filters cannot be listed or switched off, in which case neither command may run.
+fn filter_overrides(root: &Path) -> Option<Vec<String>> {
+    let out = git_command(root).args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."]).output().ok()?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Some(vec![]), // no filter is configured
+        _ => return None,
+    }
+    let keys = String::from_utf8(out.stdout).ok()?;
+    let mut names: Vec<&str> = keys.split('\0').filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.').map(|(name, _)| name)).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut opts = Vec::with_capacity(names.len() * 8);
+    for name in names {
+        // `-c` ends the key at the first `=`, so such a filter would stay active.
+        if name.contains(['=', '\n']) {
+            return None;
+        }
+        for (key, value) in [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")] {
+            opts.push("-c".to_string());
+            opts.push(format!("filter.{name}.{key}={value}"));
+        }
+    }
+    Some(opts)
+}
+
+/// Run a Git command that compares the working tree, with every content filter switched off.
+/// Submodules are left out: Git would inspect each one with that repository's own configuration.
+fn git_worktree(root: &Path, command: &str, args: &[&str]) -> Option<String> {
+    let overrides = filter_overrides(root)?;
+    let out = git_command(root).args(overrides).args([command, "--ignore-submodules=all"]).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 /// Read-only Git status for the workspace. Pull, commit and push are left to the user's own tooling.
 pub fn git_status(root: &Path) -> GitInfo {
-    let Some(porcelain) = git(root, &["status", "--porcelain", "--untracked-files=all", "--", "."]) else {
+    let Some(porcelain) = git_worktree(root, "status", &["--porcelain", "--untracked-files=all", "--", "."]) else {
         return GitInfo::default();
     };
     GitInfo {
@@ -357,7 +416,7 @@ pub fn git_status(root: &Path) -> GitInfo {
 /// Unified diff of one workspace file against HEAD.
 pub fn git_diff(root: &Path, rel: &str) -> Result<String> {
     resolve(root, rel)?;
-    Ok(git(root, &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", rel]).unwrap_or_default())
+    Ok(git_worktree(root, "diff", &["--no-ext-diff", "--no-textconv", "HEAD", "--", rel]).unwrap_or_default())
 }
 
 /// A revision name a user may pick: a commit hash, branch, tag or HEAD~n. Never an option.
@@ -393,7 +452,21 @@ const SKIP_DIRS: [&str; 9] = ["node_modules", "vendor", "dist", "build", "target
 const TEXT_EXT: [&str; 13] = ["yaml", "yml", "json", "tfstate", "xml", "xmi", "csv", "toml", "gradle", "mod", "md", "txt", "lock"];
 const TEXT_NAMES: [&str; 6] = ["Dockerfile", "CODEOWNERS", "Gemfile", "Makefile", "Procfile", "config"];
 
+const MAX_TREE_TEXT: u64 = 2_000_000;
+
+/// The text of a file of at most `MAX_TREE_TEXT` bytes. The limit is on what is read, not on the size
+/// the file system reports.
+fn read_small_text(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(MAX_TREE_TEXT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_TREE_TEXT {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Read a folder for the discovery connectors, depth-first, at most `limit` entries and 2 MB per file.
+/// Symbolic links, pipes and devices are skipped: a link could lead anywhere on this computer.
 pub fn read_tree(root: &Path, limit: usize) -> Result<Vec<TreeFile>> {
     let base = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let mut out = Vec::new();
@@ -416,13 +489,12 @@ pub fn read_tree(root: &Path, limit: usize) -> Result<Vec<TreeFile>> {
                 }
                 continue;
             }
-            if in_git && name != "config" {
+            if !ty.is_file() || (in_git && name != "config") {
                 continue;
             }
             let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
             let wanted = TEXT_EXT.contains(&ext.as_str()) || TEXT_NAMES.contains(&name.as_str());
-            let small = entry.metadata().map(|m| m.len() <= 2_000_000).unwrap_or(false);
-            out.push(TreeFile { path: rel, text: if wanted && small { fs::read_to_string(entry.path()).ok() } else { None } });
+            out.push(TreeFile { path: rel, text: if wanted { read_small_text(&entry.path()) } else { None } });
         }
     }
     Ok(out)
@@ -465,8 +537,82 @@ pub fn path_key(root: &Path) -> String {
 }
 
 /// True when `host` matches one of a plugin manifest's network entries: an exact name, `*`, or `*.suffix`.
+/// Case and the trailing dot of a fully qualified name do not matter; `*.` alone matches nothing.
 pub fn host_allowed(allowed: &[String], host: &str) -> bool {
-    allowed.iter().any(|h| h == "*" || h == host || (h.starts_with("*.") && host.ends_with(&h[1..])))
+    let bare = |h: &str| h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase();
+    let host = bare(host);
+    allowed.iter().any(|entry| match entry.strip_prefix("*.") {
+        Some(suffix) => {
+            let suffix = bare(suffix);
+            !suffix.is_empty() && host.strip_suffix(&suffix).is_some_and(|rest| rest.ends_with('.'))
+        }
+        None => entry == "*" || (!host.is_empty() && bare(entry) == host),
+    })
+}
+
+/// Addresses where cloud machines serve their own credentials without a password. Nothing the app
+/// connects to lives there, so requests to them are always refused. The whole link-local range counts.
+pub fn is_metadata_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    match ip {
+        // Alibaba Cloud and Azure use addresses outside the link-local range.
+        IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200) || v4 == Ipv4Addr::new(168, 63, 129, 16),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_metadata_ip(IpAddr::V4(v4)),
+            None => (v6.segments()[0] & 0xffc0) == 0xfe80 || v6 == Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254),
+        },
+    }
+}
+
+/// `is_metadata_ip` for the host part of a URL: an address (IPv6 in brackets) or Google's metadata name.
+pub fn is_metadata_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    host == "metadata.google.internal" || host == "metadata" || host.parse().is_ok_and(is_metadata_ip)
+}
+
+/// The folders this app may read and change: those the user picked in a native dialog, confirmed, or
+/// passed on the command line. The webview names a folder on every call, so without this list a
+/// compromised page could name any folder on the computer.
+#[derive(Default)]
+pub struct FolderGrants {
+    session: BTreeSet<PathBuf>,
+    remembered: BTreeSet<PathBuf>,
+    store: Option<PathBuf>,
+}
+
+impl FolderGrants {
+    /// Grants remembered in `store` (one path per line), which later remembered grants are written to.
+    pub fn open(store: PathBuf) -> Self {
+        let remembered = fs::read_to_string(&store).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+        Self { session: BTreeSet::new(), remembered, store: Some(store) }
+    }
+
+    /// Allow `folder` until the app quits, or from now on with `remember` (workspaces reopen at start-up).
+    pub fn grant(&mut self, folder: &Path, remember: bool) -> Result<()> {
+        let path = fs::canonicalize(folder).map_err(|_| format!("Folder not found: {}", folder.display()))?;
+        self.session.insert(path.clone());
+        // A path that is not one line of UTF-8 cannot be stored: it is allowed for this session only.
+        let storable = path.to_str().is_some_and(|p| !p.contains(['\n', '\r']));
+        if remember && storable && self.remembered.insert(path) {
+            if let Some(store) = &self.store {
+                let text: String = self.remembered.iter().map(|p| format!("{}\n", p.display())).collect();
+                write_binary_atomic(store, text.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn allows(&self, folder: &Path) -> bool {
+        fs::canonicalize(folder).is_ok_and(|p| self.session.contains(&p) || self.remembered.contains(&p))
+    }
+
+    /// An error the user can act on, unless `folder` is allowed.
+    pub fn check(&self, folder: &Path) -> Result<()> {
+        if !folder.is_dir() {
+            return Err(format!("Folder not found: {}", folder.display()));
+        }
+        if self.allows(folder) { Ok(()) } else { Err(format!("This folder has not been opened in Vastitecture: {}. Choose it with \u{201c}Open folder\u{2026}\u{201d} first.", folder.display())) }
+    }
 }
 
 /// Full-text index over the workspace files. A cache: it can be deleted at any time and is rebuilt from the files.
@@ -702,6 +848,174 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A repository with one commit whose `vastitecture.yaml` has since changed.
+    #[cfg(unix)]
+    fn changed_repo() -> (tempfile::TempDir, PathBuf, impl Fn(&[&str])) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("views")).unwrap();
+        let at = root.clone();
+        let run = move |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&at).args(args).output().unwrap().status.success(), "git {args:?}");
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "t"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        fs::write(root.join("vastitecture.yaml"), "name: A\n").unwrap();
+        fs::write(root.join("views/v.yaml"), "id: v\n").unwrap();
+        fs::write(root.join(".gitattributes"), "*.yaml filter=evil\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "first"]);
+        fs::write(root.join("vastitecture.yaml"), "name: Changed\n").unwrap();
+        (dir, root, run)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_never_runs_a_content_filter_the_repository_configures() {
+        for key in ["filter.evil.clean", "filter.evil.process", "filter.EVIL two.clean"] {
+            let (dir, root, run) = changed_repo();
+            let mark = dir.path().join("ran");
+            run(&["config", key, &format!("touch '{}'; cat", mark.display())]);
+            run(&["config", "filter.evil.required", "true"]);
+            let info = git_status(&root);
+            assert_eq!(info.files, vec![GitFile { status: "M".into(), path: "vastitecture.yaml".into() }]);
+            assert!(git_diff(&root, "vastitecture.yaml").unwrap().contains("+name: Changed"));
+            assert!(!mark.exists(), "{key} ran");
+        }
+        // A name that cannot be overridden on the command line: Git is not run at all.
+        let (dir, root, run) = changed_repo();
+        let mark = dir.path().join("ran");
+        fs::write(root.join(".gitattributes"), "*.yaml filter=a=b\n").unwrap();
+        run(&["config", "filter.a=b.clean", &format!("touch '{}'; cat", mark.display())]);
+        assert!(!git_status(&root).is_repo);
+        assert_eq!(git_diff(&root, "vastitecture.yaml").unwrap(), "");
+        assert!(!mark.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_never_fetches_missing_objects_through_a_program_the_repository_configures() {
+        for url in ["upstream", "ext"] {
+            let (dir, root, run) = changed_repo();
+            let mark = dir.path().join("ran");
+            let up = dir.path().join("up.git");
+            run(&["clone", "-q", "--bare", ".", up.to_str().unwrap()]);
+            // A partial clone that lacks the commit's files and may use any transport.
+            for (k, v) in [("core.repositoryformatversion", "1"), ("extensions.partialclone", "origin"), ("remote.origin.promisor", "true"), ("protocol.file.allow", "always"), ("protocol.ext.allow", "always")] {
+                run(&["config", k, v]);
+            }
+            let touch = format!("touch {}", mark.display());
+            if url == "ext" {
+                run(&["config", "remote.origin.url", &format!("ext::{touch}")]);
+            } else {
+                run(&["config", "remote.origin.url", up.to_str().unwrap()]);
+                run(&["config", "remote.origin.uploadpack", &format!("{touch}; git-upload-pack")]);
+            }
+            let rev = |r: &str| String::from_utf8(Command::new("git").arg("-C").arg(&root).args(["rev-parse", r]).output().unwrap().stdout).unwrap().trim().to_string();
+            let missing = [rev("HEAD:vastitecture.yaml"), rev("HEAD:views")];
+            for id in &missing {
+                fs::remove_file(root.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+            }
+            let _ = git_files_at(&root, "HEAD");
+            let _ = git_log(&root, 5);
+            let _ = git_status(&root);
+            let _ = git_diff(&root, "vastitecture.yaml");
+            assert!(!mark.exists(), "{url}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_never_follow_a_link_planted_under_a_temp_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "keep").unwrap();
+        let ws = dir.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let link = |name: String| std::os::unix::fs::symlink(&victim, ws.join(name)).unwrap();
+        link(".vastitecture.yaml.tmp".into());
+        // The names the next writes will try; other tests may use some of the numbers meanwhile.
+        let probe = temp_sibling(&ws.join("vastitecture.yaml")).unwrap();
+        let next: u64 = probe.to_str().unwrap().rsplit('.').nth(1).unwrap().parse().unwrap();
+        for n in next + 1..next + 200 {
+            link(format!(".vastitecture.yaml.{}.{n}.tmp", std::process::id()));
+        }
+        write_file(&ws, "vastitecture.yaml", "name: x\n").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(fs::symlink_metadata(ws.join("vastitecture.yaml")).unwrap().is_file());
+        assert_eq!(fs::read_to_string(ws.join("vastitecture.yaml")).unwrap(), "name: x\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_folders_skips_links_and_pipes_and_caps_what_is_read() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("secret.yaml"), "password: x\n").unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join("views")).unwrap();
+        symlink(dir.path().join("secret.yaml"), repo.join("docker-compose.yaml")).unwrap();
+        symlink("/dev/zero", repo.join("zero.json")).unwrap();
+        for pipe in ["pipe.yaml", "views/pipe.yaml"] {
+            assert!(Command::new("mkfifo").arg(repo.join(pipe)).status().unwrap().success());
+        }
+        fs::write(repo.join("ok.yaml"), "a: 1\n").unwrap();
+        fs::write(repo.join("big.json"), vec![b' '; MAX_TREE_TEXT as usize + 1]).unwrap();
+        fs::write(repo.join("vastitecture.yaml"), "name: A\n").unwrap();
+        // On a thread: opening a pipe nobody writes to would block for ever.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = repo.clone();
+        std::thread::spawn(move || tx.send((read_tree(&root, 100).unwrap(), read_all(&root).unwrap())));
+        let (tree, all) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("reading must not block");
+        let got: Vec<_> = tree.iter().map(|f| (f.path.as_str(), f.text.is_some())).collect();
+        assert_eq!(got, vec![("repo/big.json", false), ("repo/ok.yaml", true), ("repo/vastitecture.yaml", true)]);
+        assert_eq!(all.keys().collect::<Vec<_>>(), vec!["vastitecture.yaml"]);
+    }
+
+    #[test]
+    fn plugin_hosts_match_whole_names_only() {
+        let ok = |entry: &str, host: &str| host_allowed(&[entry.to_string()], host);
+        assert!(ok("api.example.com", "API.example.com."));
+        assert!(ok("*.example.com", "a.b.example.com."));
+        assert!(ok("*", "anything.test"));
+        assert!(!ok("*.example.com", "example.com"));
+        assert!(!ok("*.example.com", "evilexample.com"));
+        for host in ["evil.test", "evil.test.", "", "."] {
+            assert!(!ok("*.", host), "{host}");
+            assert!(!ok("", host), "{host}");
+        }
+    }
+
+    #[test]
+    fn metadata_addresses_are_recognised_however_written() {
+        for h in ["169.254.169.254", "[::ffff:169.254.169.254]", "[fe80::1]", "[fd00:ec2::254]", "100.100.100.200", "metadata.google.internal", "Metadata.Google.Internal."] {
+            assert!(is_metadata_host(h), "{h}");
+        }
+        for h in ["localhost", "127.0.0.1", "10.0.0.5", "[::1]", "example.com"] {
+            assert!(!is_metadata_host(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn only_granted_folders_are_allowed_and_remembered_ones_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["ws", "once", "other"] {
+            fs::create_dir_all(dir.path().join(d).join("sub")).unwrap();
+        }
+        let (ws, once, other) = (dir.path().join("ws"), dir.path().join("once"), dir.path().join("other"));
+        let store = dir.path().join("config/folders");
+        let mut g = FolderGrants::open(store.clone());
+        assert!(g.check(&ws).is_err());
+        g.grant(&ws, true).unwrap();
+        g.grant(&once, false).unwrap();
+        assert!(g.allows(&ws) && g.allows(&once) && g.allows(&ws.join("sub/..")));
+        assert!(!g.allows(&other) && !g.allows(dir.path()) && !g.allows(&ws.join("sub")) && !g.allows(&ws.join("../other")));
+        assert!(g.grant(&dir.path().join("missing"), true).is_err());
+        let g = FolderGrants::open(store);
+        assert!(g.allows(&ws) && !g.allows(&once));
+        assert!(g.check(&dir.path().join("missing")).unwrap_err().contains("Folder not found"));
+    }
+
     #[test]
     fn read_all_includes_comments_and_read_tree_skips_build_output() {
         let dir = std::env::temp_dir().join(format!("vast-tree-{}", std::process::id()));
@@ -751,14 +1065,27 @@ pub struct PluginFolder {
     pub source: String,
 }
 
-/// Find plugin folders (those containing a plugin.json) directly under `dir`.
-pub fn list_plugins(dir: &Path, source: &str) -> Vec<PluginFolder> {
+const PLUGINS_DIR: &str = ".vastitecture/plugins";
+
+/// Plugin folders (those containing a plugin.json) of the user's home folder.
+pub fn user_plugins(home: &Path) -> Vec<PluginFolder> {
+    // The user made whatever links are here, for example to a plugin they are developing.
+    list_plugins(&home.join(PLUGINS_DIR), "user", true)
+}
+
+/// Plugin folders of a workspace. A workspace may come from someone else's repository, so symbolic
+/// links are skipped at every level.
+pub fn workspace_plugins(workspace: &Path) -> Vec<PluginFolder> {
+    resolve(workspace, PLUGINS_DIR).map(|dir| list_plugins(&dir, "workspace", false)).unwrap_or_default()
+}
+
+fn list_plugins(dir: &Path, source: &str, follow_links: bool) -> Vec<PluginFolder> {
     let Ok(entries) = fs::read_dir(dir) else { return vec![] };
     let mut out: Vec<PluginFolder> = entries
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
+        .filter(|e| if follow_links { e.path().is_dir() } else { e.file_type().is_ok_and(|t| t.is_dir()) })
         .filter_map(|e| {
-            let manifest = fs::read_to_string(e.path().join("plugin.json")).ok()?;
+            let manifest = read_inside(&e.path(), "plugin.json").ok()?;
             Some(PluginFolder { dir: e.path().to_string_lossy().to_string(), manifest, source: source.to_string() })
         })
         .collect();
@@ -766,9 +1093,29 @@ pub fn list_plugins(dir: &Path, source: &str) -> Vec<PluginFolder> {
     out
 }
 
-/// Read one file from inside a plugin folder. Nothing outside the folder is reachable.
-pub fn read_plugin_file(plugin_dir: &Path, rel: &str) -> Result<String> {
-    fs::read_to_string(resolve(plugin_dir, rel.trim_start_matches("./"))?).map_err(err)
+/// Read a regular file from inside `dir`. Nothing outside it is reachable, also not through a link.
+fn read_inside(dir: &Path, rel: &str) -> Result<String> {
+    let path = resolve(dir, rel.trim_start_matches("./"))?;
+    if !fs::symlink_metadata(&path).map_err(err)?.is_file() {
+        return Err(format!("Not a file: {rel}"));
+    }
+    fs::read_to_string(path).map_err(err)
+}
+
+/// Read one file of a plugin. `plugin_dir` must be a folder directly under the home folder's plugins, or
+/// under those of a workspace the user has opened (`allowed`).
+pub fn read_plugin_file(plugin_dir: &Path, rel: &str, home: Option<&Path>, allowed: impl Fn(&Path) -> bool) -> Result<String> {
+    let refuse = || format!("Not a plugin folder: {}", plugin_dir.display());
+    let name = plugin_dir.file_name().and_then(|n| n.to_str()).ok_or_else(refuse)?;
+    let is_plugin_of = |base: &Path| base.join(PLUGINS_DIR).join(name) == plugin_dir;
+    if !home.is_some_and(is_plugin_of) {
+        let workspace = plugin_dir.ancestors().nth(3).ok_or_else(refuse)?;
+        if !is_plugin_of(workspace) || !allowed(workspace) {
+            return Err(refuse());
+        }
+        resolve(workspace, &format!("{PLUGINS_DIR}/{name}"))?;
+    }
+    read_inside(plugin_dir, rel)
 }
 
 #[cfg(test)]
@@ -777,21 +1124,55 @@ mod plugin_tests {
 
     #[test]
     fn lists_plugin_folders_and_confines_reads() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("hello")).unwrap();
-        fs::create_dir_all(dir.path().join("not-a-plugin")).unwrap();
-        fs::write(dir.path().join("hello/plugin.json"), "{\"id\":\"hello\"}").unwrap();
-        fs::write(dir.path().join("hello/index.js"), "export default {}").unwrap();
-        let found = list_plugins(dir.path(), "user");
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(PLUGINS_DIR);
+        fs::create_dir_all(dir.join("hello")).unwrap();
+        fs::create_dir_all(dir.join("not-a-plugin")).unwrap();
+        fs::write(dir.join("hello/plugin.json"), "{\"id\":\"hello\"}").unwrap();
+        fs::write(dir.join("hello/index.js"), "export default {}").unwrap();
+        let found = user_plugins(home.path());
         assert_eq!(found.len(), 1);
-        assert_eq!(read_plugin_file(Path::new(&found[0].dir), "./index.js").unwrap(), "export default {}");
-        assert!(read_plugin_file(Path::new(&found[0].dir), "../not-a-plugin/x").is_err());
+        let hello = Path::new(&found[0].dir);
+        assert_eq!(read_plugin_file(hello, "./index.js", Some(home.path()), |_| false).unwrap(), "export default {}");
+        assert!(read_plugin_file(hello, "../not-a-plugin/x", Some(home.path()), |_| false).is_err());
+        // The same folder as a workspace: only once the user has opened it.
+        assert!(read_plugin_file(hello, "index.js", None, |_| false).is_err());
+        assert!(read_plugin_file(hello, "index.js", None, |w| w == home.path()).is_ok());
+        // Any other folder is refused, however it is spelled.
+        fs::write(home.path().join("secret.txt"), "s").unwrap();
+        assert!(read_plugin_file(home.path(), "secret.txt", Some(home.path()), |_| true).is_err());
+        assert!(read_plugin_file(&hello.join("../../.."), "secret.txt", Some(home.path()), |_| true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_plugins_never_follow_links() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("plugin.json"), "{}").unwrap();
+        fs::write(outside.path().join("index.js"), "secret").unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let plugins = ws.path().join(PLUGINS_DIR);
+        fs::create_dir_all(plugins.join("manifest-link")).unwrap();
+        fs::create_dir_all(plugins.join("entry-link")).unwrap();
+        symlink(outside.path(), plugins.join("linked")).unwrap();
+        symlink(outside.path().join("plugin.json"), plugins.join("manifest-link/plugin.json")).unwrap();
+        fs::write(plugins.join("entry-link/plugin.json"), "{}").unwrap();
+        symlink(outside.path().join("index.js"), plugins.join("entry-link/index.js")).unwrap();
+        let found = workspace_plugins(ws.path());
+        assert_eq!(found.iter().map(|f| Path::new(&f.dir).file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), vec!["entry-link"]);
+        assert!(read_plugin_file(&plugins.join("entry-link"), "index.js", None, |_| true).is_err());
+        assert!(read_plugin_file(&plugins.join("linked"), "index.js", None, |_| true).is_err());
+
+        let ws2 = tempfile::tempdir().unwrap();
+        symlink(ws.path().join(".vastitecture"), ws2.path().join(".vastitecture")).unwrap();
+        assert!(workspace_plugins(ws2.path()).is_empty());
     }
 }
 
 /// Only read-only AWS CLI operations may run: describe-*, list-* and sts get-caller-identity.
 pub fn aws_read_only(service: &str, operation: &str) -> bool {
-    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let word = |s: &str| !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     word(service)
         && word(operation)
         && (operation.starts_with("describe-") || operation.starts_with("list-") || (service == "sts" && operation == "get-caller-identity"))
@@ -857,26 +1238,37 @@ pub fn reveal_folder(path: &Path) -> Result<()> {
     Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("Could not open the folder: {e}"))
 }
 
-/// Words that make a cloud CLI change something (as a command or a command prefix such as `create-for-rbac`).
-/// `run` is not listed: it is also the Cloud Run command group (`gcloud run services list`).
-const MUTATING: [&str; 61] = [
-    "create", "delete", "set", "unset", "update", "add", "remove", "start", "stop", "restart", "deploy", "import",
-    "export", "reset", "enable", "disable", "attach", "detach", "assign", "grant", "revoke", "apply", "patch",
-    "replace", "exec", "execute", "invoke", "move", "copy", "cp", "rm", "mv", "upload", "download", "login",
-    "logout", "activate", "purge", "rotate", "renew", "regenerate", "scale", "resize", "upgrade", "rollback",
-    "restore", "failover", "promote", "cancel", "approve", "reject", "publish", "sign", "swap", "mount", "unmount",
-    "lock", "unlock", "ssh", "connect", "register",
+/// The `gcloud` commands that may run, in full. Listed one by one because a command cannot be judged by
+/// its words: `gcloud builds submit list` ends in a read verb and still starts a build.
+const GCLOUD_READ: &[&str] = &[
+    "config get-value project", "projects list", "services list",
+    "compute instances list", "compute networks list", "compute networks subnets list", "compute addresses list",
+    "compute disks list", "compute firewall-rules list", "compute forwarding-rules list", "compute backend-services list",
+    "compute url-maps list", "compute instance-groups list", "compute routers list", "compute vpn-tunnels list",
+    "container clusters list", "run services list", "run jobs list", "functions list", "app services list",
+    "sql instances list", "spanner instances list", "bigtable instances list", "firestore databases list", "redis instances list",
+    "memcache instances list", "filestore instances list", "storage buckets list", "pubsub topics list", "pubsub subscriptions list",
+    "tasks queues list", "scheduler jobs list", "workflows list", "eventarc triggers list", "dataflow jobs list",
+    "api-gateway gateways list", "api-gateway apis list", "endpoints services list", "artifacts repositories list",
+    "dns managed-zones list", "iam service-accounts list",
 ];
 
-fn mutating_verb(word: &str) -> bool {
-    MUTATING.iter().any(|v| word == *v || word.starts_with(&format!("{v}-")))
-}
+/// The `az` commands that may run, in full. None of them returns keys, passwords or connection strings.
+const AZ_READ: &[&str] = &[
+    "account show", "account list", "group list", "resource list",
+    "vm list", "vmss list", "disk list", "aks list", "acr list", "container list", "containerapp list", "containerapp env list",
+    "network vnet list", "network nsg list", "network public-ip list", "network lb list", "network application-gateway list",
+    "network private-endpoint list", "network dns zone list", "network front-door list", "network nic list",
+    "webapp list", "functionapp list", "appservice plan list", "staticwebapp list", "logicapp list", "apim list",
+    "sql server list", "sql mi list", "postgres flexible-server list", "mysql flexible-server list", "cosmosdb list", "redis list",
+    "storage account list", "servicebus namespace list", "eventhubs namespace list", "eventgrid topic list", "keyvault list",
+    "search service list", "monitor log-analytics workspace list",
+];
 
-/// Read-only cloud CLI calls for discovery. Only listing and describing verbs are accepted, flags come
-/// from a short allow-list, and every value is restricted to a safe character set, so no plugin or
-/// connector can make the user's cloud login change anything.
+/// Read-only cloud CLI calls for discovery. `gcloud` and `az` commands and all flags come from
+/// allow-lists, AWS operations must be `describe-*` or `list-*`, and every value is restricted to a safe
+/// character set, so no plugin or connector can make the user's cloud login change anything.
 pub fn cloud_read_only(tool: &str, args: &[String]) -> Result<()> {
-    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     // kubectl takes a comma-separated resource list: `get deployments,services`.
     let resources = |s: &str| !s.is_empty() && s.len() <= 200 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ',' || c == '.');
     if tool == "kubectl" {
@@ -886,22 +1278,15 @@ pub fn cloud_read_only(tool: &str, args: &[String]) -> Result<()> {
             Err(format!("Refusing kubectl {}: only `kubectl get <resources>` (never secrets) is allowed", args.join(" ")))
         };
     }
-    if args.is_empty() || args.len() > 6 || !args.iter().all(|a| word(a) && !a.starts_with('-')) {
-        return Err(format!("Refusing {tool} command: arguments must be plain lowercase words, without options"));
-    }
-    // The read verb must be the last word, and nothing before it may be a verb that changes something:
-    // otherwise `gcloud config set project list` or `az group delete show` would pass the last-word check.
-    if args[..args.len() - 1].iter().any(|a| mutating_verb(a)) {
-        return Err(format!("Refusing {tool} {}: only read-only list/describe/show commands are allowed", args.join(" ")));
-    }
-    let verb = args.last().unwrap().as_str();
+    let command = args.join(" ");
     let ok = match tool {
-        "aws" => args.len() == 2 && (verb.starts_with("describe-") || verb.starts_with("list-") || (args[0] == "sts" && verb == "get-caller-identity")),
-        "gcloud" => matches!(verb, "list" | "describe") || args == ["config", "get-value", "project"],
-        "az" => matches!(verb, "list" | "show"),
+        "aws" => args.len() == 2 && aws_read_only(&args[0], &args[1]),
+        // Compared word by word: one argument that contains spaces is not a command.
+        "gcloud" => GCLOUD_READ.iter().any(|c| c.split(' ').eq(args.iter().map(String::as_str))),
+        "az" => AZ_READ.iter().any(|c| c.split(' ').eq(args.iter().map(String::as_str))),
         _ => return Err(format!("Unknown cloud CLI {tool}")),
     };
-    if ok { Ok(()) } else { Err(format!("Refusing {tool} {}: only read-only list/describe/show commands are allowed", args.join(" "))) }
+    if ok { Ok(()) } else { Err(format!("Refusing {tool} {command}: it is not on the list of read-only commands")) }
 }
 
 /// Run one read-only cloud CLI command with the user's own login and return its JSON output.
@@ -987,6 +1372,18 @@ mod cloud_tests {
         for c in [&["postgres", "flexible-server", "list"][..], &["servicebus", "namespace", "list"], &["resource", "list"], &["functionapp", "list"]] {
             assert!(cloud_read_only("az", &a(c)).is_ok(), "{c:?}");
         }
+        // read verbs at the end of commands that run, submit, clone or destroy something
+        for c in [
+            &["workflows", "run", "list"][..], &["builds", "submit", "list"], &["source", "repos", "clone", "list"], &["functions", "call", "list"],
+            &["kms", "keys", "versions", "destroy", "list"], &["components", "install", "list"], &["compute", "instances", "suspend", "list"],
+            &["compute instances", "list"], &["list"], &[],
+        ] {
+            assert!(cloud_read_only("gcloud", &a(c)).is_err(), "{c:?}");
+        }
+        for c in [&["vm", "run-command", "show"][..], &["vm", "deallocate", "list"], &["rest", "show"], &["keyvault", "secret", "show"], &["storage", "account", "keys", "list"]] {
+            assert!(cloud_read_only("az", &a(c)).is_err(), "{c:?}");
+        }
+        assert!(cloud_read_only("aws", &a(&["--debug", "list-buckets"])).is_err());
         assert!(cloud_cli("az", &a(&["vm", "list"]), &[("--resource-group".into(), "x".into())]).is_err());
         assert!(cloud_cli("gcloud", &a(&["compute", "instances", "list"]), &[("--project".into(), "a;b".into())]).is_err());
     }

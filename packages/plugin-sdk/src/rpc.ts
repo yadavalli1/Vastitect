@@ -353,7 +353,7 @@ export function newId() {
   return out;
 }
 export const slugify = (s) => s.normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "unnamed";
-export const packOf = (type) => type.slice(0, type.indexOf(":"));
+export const packOf = (type) => type.slice(0, Math.max(0, type.indexOf(":")));
 export const localName = (type) => type.slice(type.indexOf(":") + 1);
 export const makeElement = (type, name, extra = {}) => ({ id: newId(), type, name, tags: [], properties: {}, links: [], ...extra });
 export const makeRelationship = (type, source, target, extra = {}) => ({ id: newId(), type, source, target, properties: {}, ...extra });
