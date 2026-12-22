@@ -3,10 +3,11 @@
  * speak MCP (Claude Desktop, Claude Code, Codex, Cursor and others) can read and change workspaces with
  * the same commands as the CLI. Every path is confined to the folder the server was started in.
  */
-import { isAbsolute, relative, resolve } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { applyToFolder, run } from "./cli";
+import { applyToFolder, execute } from "./cli";
 
 const VERSION = "0.8.3";
 const PROTOCOL = "2025-06-18";
@@ -104,27 +105,42 @@ export async function handle(root: string, msg: Rpc): Promise<{ result?: unknown
   }
 }
 
-/** A folder inside the server's root. Anything that would leave it is refused. */
+/** Where a path really is, with symbolic links followed. The end of it may not exist yet. Undefined for a broken link. */
+function realPath(path: string): string | undefined {
+  const missing: string[] = [];
+  for (let cur = path; ; cur = dirname(cur)) {
+    try {
+      return join(realpathSync(cur), ...missing);
+    } catch {
+      if (dirname(cur) === cur || lstatSync(cur, { throwIfNoEntry: false })) return undefined;
+      missing.unshift(basename(cur));
+    }
+  }
+}
+
+/** A folder inside the server's root. Anything that would leave it, also through a symbolic link, is refused. */
 export function inside(root: string, p: unknown): string {
-  const target = resolve(root, typeof p === "string" && p ? p : ".");
-  const rel = relative(root, target);
-  if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`Refusing a workspace outside ${root}: ${String(p)}`);
+  const target = realPath(resolve(root, typeof p === "string" && p ? p : "."));
+  const rel = target === undefined ? ".." : relative(realpathSync(root), target);
+  if (target === undefined || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`Refusing a workspace outside ${root}: ${String(p)}`);
   return target;
 }
 
-async function cli(argv: string[]) {
+/** Run a CLI command. Options are passed by name, never as text to parse, so a value cannot add an option such as --out. */
+async function cli(cmd: string, dir: string | undefined, options: Record<string, string | undefined> = {}) {
   const out: string[] = [], err: string[] = [];
-  const code = await run(argv, { cwd: process.cwd(), out: (s) => out.push(s), err: (s) => err.push(s) });
+  const opt = Object.fromEntries(Object.entries(options).filter((e): e is [string, string] => e[1] !== undefined));
+  const code = await execute(cmd, dir === undefined ? [] : [dir], opt, { cwd: process.cwd(), out: (s) => out.push(s), err: (s) => err.push(s) });
   return { ok: code === 0, text: [...out, ...err].join("\n") };
 }
 
 async function callTool(root: string, name: string, a: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
-  const str = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : undefined);
+  const str = (k: string) => (typeof a[k] === "string" && a[k] ? (a[k] as string) : undefined);
   switch (name) {
     case "list_types":
-      return cli(["types", "--format", "json", ...(str("notation") ? ["--notation", str("notation")!] : [])]);
+      return cli("types", undefined, { format: "json", notation: str("notation") });
     case "show_model":
-      return cli(["show", inside(root, a.workspace), ...(str("view") ? ["--view", str("view")!] : [])]);
+      return cli("show", inside(root, a.workspace), { view: str("view") });
     case "apply_model_spec": {
       const spec = typeof a.spec === "string" ? a.spec : JSON.stringify(a.spec ?? {});
       const r = await applyToFolder(inside(root, a.workspace), spec, a.dry_run === true);
@@ -132,13 +148,13 @@ async function callTool(root: string, name: string, a: Record<string, unknown>):
       return { ok: true, text: `${r.report}\n${a.dry_run === true ? "Dry run: nothing written." : `Wrote ${r.changed.length} file(s).`}` };
     }
     case "check_model":
-      return cli(["check", inside(root, a.workspace), "--fail-on", "never"]);
+      return cli("check", inside(root, a.workspace), { "fail-on": "never" });
     case "create_workspace":
-      return cli(["new", inside(root, a.workspace), ...(str("sample") ? ["--sample", str("sample")!] : [])]);
+      return cli("new", inside(root, a.workspace), { sample: str("sample") });
     case "export_view":
-      return cli(["export", inside(root, a.workspace), "--format", String(a.format ?? ""), ...(str("view") ? ["--view", str("view")!] : [])]);
+      return cli("export", inside(root, a.workspace), { format: str("format"), view: str("view") });
     case "list_formats":
-      return cli(["formats"]);
+      return cli("formats", undefined);
     default:
       return { ok: false, text: `Unknown tool "${name}". Tools: ${TOOLS.map((t) => t.name).join(", ")}` };
   }

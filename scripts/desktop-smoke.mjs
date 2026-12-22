@@ -3,7 +3,7 @@
 // Usage: node scripts/desktop-smoke.mjs <path to app binary> <empty folder>
 // Needs tauri-driver running on 127.0.0.1:4444 (and a display, e.g. Xvfb, on Linux).
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [app, dir] = process.argv.slice(2);
 const base = "http://127.0.0.1:4444";
@@ -14,8 +14,8 @@ const fail = (msg) => {
   process.exitCode = 1;
 };
 
-async function launch() {
-  const s = await call("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app } } } });
+async function launch(...args) {
+  const s = await call("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app, args } } } });
   if (!s?.sessionId) throw new Error("Could not start the app: " + JSON.stringify(s));
   const id = s.sessionId;
   const js = (script, ...args) => call("POST", `/session/${id}/execute/sync`, { script, args });
@@ -32,7 +32,9 @@ async function launch() {
 const walk = (d, p = "") => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name), p + e.name + "/") : [p + e.name]));
 
 // 1. Create a folder workspace from the sample: files must appear on disk.
-let a = await launch();
+// The folder is named on the command line, which allows the app to use it: any other folder needs the
+// user's answer in a native dialog.
+let a = await launch(dir);
 await a.js("window.__vastitecture.openFolder(arguments[0], true)", dir);
 await sleep(1500);
 const files = walk(dir);
@@ -49,6 +51,9 @@ await sleep(1500);
 const shopFile = join(dir, "model/elements/c4/software-system/online-shop.yaml");
 if (!existsSync(shopFile) || !readFileSync(shopFile, "utf8").includes("name: Web Store")) fail("the rename was not saved to " + shopFile);
 else console.log("rename saved to disk");
+const refused = await a.jsAsync("const cb = arguments[1]; window.__TAURI_INTERNALS__.invoke('ws_write', { root: arguments[0], path: 'vastitecture.yaml', content: 'x' }).then(() => cb(''), (e) => cb(String(e)))", dirname(dir));
+if (!/has not been opened/.test(refused)) fail(`a write to a folder the user has not opened was not refused: ${refused}`);
+else console.log("write to an unopened folder refused");
 const label = await a.js("return window.__vastitecture.app.getState().fsLabel");
 if (label !== dir) fail(`the app reports its workspace as ${label}, expected ${dir}`);
 

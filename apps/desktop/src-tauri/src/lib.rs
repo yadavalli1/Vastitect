@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use vastitecture_shell as shell;
 
-const MAX_HTTP_BYTES: usize = 25 * 1024 * 1024;
+mod http;
+
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,7 +58,9 @@ struct AppState {
     watcher_gen: Arc<AtomicU64>,
     search: Arc<Mutex<Option<(PathBuf, shell::SearchIndex)>>>,
     search_dirty: Arc<AtomicBool>,
-    http_client: reqwest::Client,
+    http_client: Result<reqwest::Client, String>,
+    /// Folders the user has opened or picked: the only ones the commands below act on.
+    folders: Arc<Mutex<shell::FolderGrants>>,
     launch_path: Option<String>,
     config_dir: Arc<Mutex<Option<PathBuf>>>,
     log_dir: Arc<Mutex<Option<PathBuf>>>,
@@ -68,18 +71,8 @@ struct AppState {
     quit_requested_at: Mutex<Option<std::time::Instant>>,
 }
 
-/// reqwest sends no User-Agent by default, and some APIs (GitHub's among them) refuse requests without one.
-const USER_AGENT: &str = concat!("Vastitecture/", env!("CARGO_PKG_VERSION"));
-
 impl Default for AppState {
     fn default() -> Self {
-        let http_client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::limited(10))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         let launch_path = std::env::args()
             .nth(1)
             .filter(|a| !a.starts_with('-'))
@@ -92,7 +85,8 @@ impl Default for AppState {
             watcher_gen: Arc::new(AtomicU64::new(0)),
             search: Arc::new(Mutex::new(None)),
             search_dirty: Arc::new(AtomicBool::new(true)),
-            http_client,
+            http_client: http::client().map_err(|e| shell::error_chain(&e)),
+            folders: Arc::new(Mutex::new(shell::FolderGrants::default())),
             launch_path,
             config_dir: Arc::new(Mutex::new(None)),
             log_dir: Arc::new(Mutex::new(None)),
@@ -103,54 +97,119 @@ impl Default for AppState {
     }
 }
 
-#[tauri::command]
-async fn ws_read_all(root: String) -> Result<BTreeMap<String, String>, String> {
-    tauri::async_runtime::spawn_blocking(move || shell::read_all(Path::new(&root)))
-        .await
-        .map_err(|e| e.to_string())?
+/// Ask in a native dialog, which the webview cannot answer, whether a folder may be opened. Needed for a
+/// folder the app has no record of the user choosing, such as a recent workspace from an earlier version.
+fn confirm_folder(app: &AppHandle, folder: &Path) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let mut dialog = app
+        .dialog()
+        .message(format!("Allow Vastitecture to read and change the files in this folder?\n\n{}", folder.display()))
+        .title("Open folder")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Open".into(), "Cancel".into()));
+    if let Some(win) = app.get_webview_window("main") {
+        dialog = dialog.parent(&win);
+    }
+    dialog.blocking_show()
 }
 
+/// Let the user pick a folder in the native dialog, and allow the app to use it. `remember` keeps a
+/// workspace allowed after a restart; a folder that is only read once (discovery) is not remembered.
 #[tauri::command]
-async fn ws_write(state: State<'_, AppState>, root: String, path: String, content: String) -> Result<(), String> {
-    let dirty = state.search_dirty.clone();
+async fn pick_folder(app: AppHandle, state: State<'_, AppState>, remember: bool) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let folders = state.folders.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        shell::write_file(Path::new(&root), &path, &content)?;
-        dirty.store(true, Ordering::SeqCst);
-        Ok(())
+        let mut dialog = app.dialog().file();
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        grant(&folders, &path, remember)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn ws_remove(state: State<'_, AppState>, root: String, path: String) -> Result<(), String> {
-    let dirty = state.search_dirty.clone();
+/// Allow a folder. Failing to remember it only means the user is asked again after a restart.
+fn grant(folders: &Mutex<shell::FolderGrants>, path: &Path, remember: bool) -> Result<(), String> {
+    let mut folders = lock_or_recover(folders);
+    match folders.grant(path, remember) {
+        Err(e) if !folders.allows(path) => Err(e),
+        Err(e) => {
+            if let Some(dir) = LOG_DIR.get() {
+                let _ = shell::append_log(dir, "warn", &format!("Could not remember an opened folder: {e}"));
+            }
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
+/// Run `work` on a blocking thread, if `root` is a folder the user has opened.
+async fn in_folder<T: Send + 'static>(state: &AppState, root: String, work: impl FnOnce(&Path) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let folders = state.folders.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        shell::remove_file(Path::new(&root), &path)?;
-        dirty.store(true, Ordering::SeqCst);
-        Ok(())
+        let root = Path::new(&root);
+        lock_or_recover(&folders).check(root)?;
+        work(root)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+/// Opening a workspace starts here, so this is the one command that asks about an unknown folder.
 #[tauri::command]
-async fn ws_apply_changes(state: State<'_, AppState>, root: String, writes: BTreeMap<String, String>, removes: Vec<String>) -> Result<Vec<String>, String> {
-    let dirty = state.search_dirty.clone();
+async fn ws_read_all(app: AppHandle, state: State<'_, AppState>, root: String) -> Result<BTreeMap<String, String>, String> {
+    let folders = state.folders.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let changed = shell::apply_changes(Path::new(&root), &writes, &removes)?;
+        let root = Path::new(&root);
+        let allowed = lock_or_recover(&folders).check(root);
+        if let Err(e) = allowed {
+            if !root.is_dir() || !confirm_folder(&app, root) {
+                return Err(e);
+            }
+            grant(&folders, root, true)?;
+        }
+        shell::read_all(root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn apply(state: &AppState, root: String, writes: BTreeMap<String, String>, removes: Vec<String>) -> Result<Vec<String>, String> {
+    let dirty = state.search_dirty.clone();
+    in_folder(state, root, move |root| {
+        let changed = shell::apply_changes(root, &writes, &removes)?;
         if !changed.is_empty() {
             dirty.store(true, Ordering::SeqCst);
         }
         Ok(changed)
     })
     .await
-    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ws_write(state: State<'_, AppState>, root: String, path: String, content: String) -> Result<(), String> {
+    apply(&state, root, BTreeMap::from([(path, content)]), vec![]).await.map(|_| ())
+}
+
+#[tauri::command]
+async fn ws_remove(state: State<'_, AppState>, root: String, path: String) -> Result<(), String> {
+    apply(&state, root, BTreeMap::new(), vec![path]).await.map(|_| ())
+}
+
+#[tauri::command]
+async fn ws_apply_changes(state: State<'_, AppState>, root: String, writes: BTreeMap<String, String>, removes: Vec<String>) -> Result<Vec<String>, String> {
+    apply(&state, root, writes, removes).await
 }
 
 /// Watch the workspace folder and emit a trailing-debounced "ws-changed" event (git pull, external editors).
 #[tauri::command]
 async fn ws_watch(app: AppHandle, state: State<'_, AppState>, root: String) -> Result<(), String> {
+    lock_or_recover(&state.folders).check(Path::new(&root))?;
     let watcher_slot = state.watcher.clone();
     let gen_counter = state.watcher_gen.clone();
     let search_dirty = state.search_dirty.clone();
@@ -334,38 +393,28 @@ fn extension_allowed(path: &Path, exts: &[&str]) -> bool {
 }
 
 #[tauri::command]
-async fn git_status(root: String) -> shell::GitInfo {
-    tauri::async_runtime::spawn_blocking(move || shell::git_status(Path::new(&root)))
-        .await
-        .unwrap_or_default()
+async fn git_status(state: State<'_, AppState>, root: String) -> Result<shell::GitInfo, String> {
+    in_folder(&state, root, |root| Ok(shell::git_status(root))).await
 }
 
 #[tauri::command]
-async fn git_diff(root: String, path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || shell::git_diff(Path::new(&root), &path))
-        .await
-        .map_err(|e| e.to_string())?
+async fn git_diff(state: State<'_, AppState>, root: String, path: String) -> Result<String, String> {
+    in_folder(&state, root, move |root| shell::git_diff(root, &path)).await
 }
 
 #[tauri::command]
-async fn git_files_at(root: String, rev: String) -> Result<BTreeMap<String, String>, String> {
-    tauri::async_runtime::spawn_blocking(move || shell::git_files_at(Path::new(&root), &rev))
-        .await
-        .map_err(|e| e.to_string())?
+async fn git_files_at(state: State<'_, AppState>, root: String, rev: String) -> Result<BTreeMap<String, String>, String> {
+    in_folder(&state, root, move |root| shell::git_files_at(root, &rev)).await
 }
 
 #[tauri::command]
-async fn read_tree(root: String) -> Result<Vec<shell::TreeFile>, String> {
-    tauri::async_runtime::spawn_blocking(move || shell::read_tree(Path::new(&root), 20_000))
-        .await
-        .map_err(|e| e.to_string())?
+async fn read_tree(state: State<'_, AppState>, root: String) -> Result<Vec<shell::TreeFile>, String> {
+    in_folder(&state, root, |root| shell::read_tree(root, 20_000)).await
 }
 
 #[tauri::command]
-async fn git_log(root: String) -> Vec<shell::GitCommit> {
-    tauri::async_runtime::spawn_blocking(move || shell::git_log(Path::new(&root), 30))
-        .await
-        .unwrap_or_default()
+async fn git_log(state: State<'_, AppState>, root: String) -> Result<Vec<shell::GitCommit>, String> {
+    in_folder(&state, root, |root| Ok(shell::git_log(root, 30))).await
 }
 
 /// Full-text search over the workspace files. The index is a cache in the app's cache folder
@@ -375,8 +424,8 @@ async fn search(app: AppHandle, state: State<'_, AppState>, root: String, query:
     let search_arc = state.search.clone();
     let dirty_flag = state.search_dirty.clone();
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("search");
-    tauri::async_runtime::spawn_blocking(move || {
-        let root_path = PathBuf::from(&root);
+    in_folder(&state, root, move |root| {
+        let root_path = root.to_path_buf();
         let mut guard = lock_or_recover(&search_arc);
         let switched = guard.as_ref().map(|(r, _)| r != &root_path).unwrap_or(true);
         if switched {
@@ -398,7 +447,6 @@ async fn search(app: AppHandle, state: State<'_, AppState>, root: String, query:
         index.search(&query, 50)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// The AI agent skill, compiled into the app so only these exact files can be installed.
@@ -461,15 +509,9 @@ async fn secret_set(name: String, value: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-#[derive(Serialize)]
-struct HttpResponse {
-    status: u16,
-    headers: HashMap<String, String>,
-    text: String,
-}
-
 /// HTTP bridge for connectors, plugins and the AI assistant. The webview checks plugin
-/// permissions before calling; the app itself never calls this unless the user runs one of those.
+/// permissions and passes the plugin's approved hosts, which are checked again here for the first
+/// address and every redirect; the app itself never calls this unless the user runs one of those.
 #[tauri::command]
 async fn http_fetch(
     state: State<'_, AppState>,
@@ -478,76 +520,41 @@ async fn http_fetch(
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
     allow_hosts: Option<Vec<String>>,
-) -> Result<HttpResponse, String> {
-    shell::validate_http_url(&url)?;
-    let method = reqwest::Method::from_bytes(method.unwrap_or_else(|| "GET".into()).as_bytes()).map_err(|e| e.to_string())?;
-    // For plugin calls the webview passes the plugin's approved hosts: every redirect must stay within them.
-    let client = match allow_hosts {
-        Some(allowed) => {
-            let policy = reqwest::redirect::Policy::custom(move |attempt| {
-                let ok = attempt.previous().len() < 10 && attempt.url().host_str().map(|h| shell::host_allowed(&allowed, h)).unwrap_or(false);
-                if ok { attempt.follow() } else { attempt.stop() }
-            });
-            reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .connect_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(60))
-                .redirect(policy)
-                .build()
-                .map_err(|e| e.to_string())?
-        }
-        None => state.http_client.clone(),
-    };
-    let mut req = client.request(method, &url);
-    for (k, v) in headers.unwrap_or_default() {
-        req = req.header(k, v);
-    }
-    if let Some(b) = body {
-        req = req.body(b);
-    }
-    let mut res = req.send().await.map_err(|e| shell::error_chain(&e))?;
-    let status = res.status().as_u16();
-    let headers = res.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string())).collect();
-    let mut buf = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|e| shell::error_chain(&e))? {
-        if buf.len().saturating_add(chunk.len()) > MAX_HTTP_BYTES {
-            return Err(format!("Response exceeded {MAX_HTTP_BYTES} byte limit"));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(HttpResponse { status, headers, text: String::from_utf8_lossy(&buf).into_owned() })
+) -> Result<http::HttpResponse, String> {
+    // Never fall back to a default client: it would follow redirects by itself.
+    let client = state.http_client.clone()?;
+    http::fetch(&client, &url, method, headers.unwrap_or_default(), body, allow_hosts.as_deref()).await
 }
 
 /// Plugin folders from ~/.vastitecture/plugins and <workspace>/.vastitecture/plugins.
 #[tauri::command]
-async fn plugins_list(app: AppHandle, workspace: Option<String>) -> Vec<shell::PluginFolder> {
+async fn plugins_list(app: AppHandle, state: State<'_, AppState>, workspace: Option<String>) -> Result<Vec<shell::PluginFolder>, String> {
     let home = app.path().home_dir().ok();
+    let folders = state.folders.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut out = vec![];
-        if let Some(h) = home {
-            out.extend(shell::list_plugins(&h.join(".vastitecture").join("plugins"), "user"));
-        }
-        if let Some(ws) = workspace {
-            out.extend(shell::list_plugins(&Path::new(&ws).join(".vastitecture").join("plugins"), "workspace"));
+        let mut out = home.map(|h| shell::user_plugins(&h)).unwrap_or_default();
+        if let Some(ws) = workspace.map(PathBuf::from).filter(|ws| lock_or_recover(&folders).allows(ws)) {
+            out.extend(shell::workspace_plugins(&ws));
         }
         out
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())
 }
 
+/// One file of a plugin listed by `plugins_list`; no other folder can be read.
 #[tauri::command]
-async fn plugin_read(dir: String, file: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || shell::read_plugin_file(Path::new(&dir), &file))
+async fn plugin_read(app: AppHandle, state: State<'_, AppState>, dir: String, file: String) -> Result<String, String> {
+    let home = app.path().home_dir().ok();
+    let folders = state.folders.clone();
+    tauri::async_runtime::spawn_blocking(move || shell::read_plugin_file(Path::new(&dir), &file, home.as_deref(), |ws| lock_or_recover(&folders).allows(ws)))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn reveal_folder(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || shell::reveal_folder(Path::new(&path)))
-        .await
-        .map_err(|e| e.to_string())?
+async fn reveal_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    in_folder(&state, path, shell::reveal_folder).await
 }
 
 /// Read-only cloud discovery through the user's own aws, gcloud or az CLI and local login.
@@ -768,6 +775,7 @@ pub fn run() {
             }
             if let Ok(cfg) = app.path().app_config_dir() {
                 *lock_or_recover(&state.config_dir) = Some(cfg.clone());
+                *lock_or_recover(&state.folders) = shell::FolderGrants::open(cfg.join("opened-folders"));
                 if let Some(ws) = load_window_state(&cfg) {
                     *lock_or_recover(&state.window_state) = Some(ws.clone());
                     if let Some(win) = app.get_webview_window("main") {
@@ -789,6 +797,10 @@ pub fn run() {
                         }
                     }
                 }
+            }
+            // A folder named on the command line was chosen by the user.
+            if let Some(path) = &state.launch_path {
+                let _ = grant(&state.folders, Path::new(path), true);
             }
             #[cfg(desktop)]
             {
@@ -833,6 +845,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             install_skill,
+            pick_folder,
             ws_read_all,
             ws_write,
             ws_remove,

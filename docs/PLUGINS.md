@@ -46,6 +46,8 @@ notation with a validator and a side panel.
 - `capabilities`: what the plugin may register: `notation`, `importer`, `exporter`, `validator`,
   `connector`, `layout`, `theme`, `panel`. Registering anything else fails the plugin.
 - `permissions.network`: host names `ctx.net.fetch` may contact (`*.example.com` matches subdomains).
+  Redirects must stay within these hosts too. In the web build a redirect always fails unless the list
+  contains `*`; your request headers are not sent on to another origin in the desktop app.
 - `permissions.secrets`: names of OS-keychain secrets `ctx.secrets.get` may read.
 
 The user sees the capabilities and permissions and must approve them before any plugin code runs.

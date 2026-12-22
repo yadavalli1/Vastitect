@@ -130,9 +130,8 @@ export class TauriFS implements WorkspaceFS {
 /** Ask the user for a workspace folder. Undefined when cancelled or unsupported. */
 export async function pickFolder(): Promise<WorkspaceFS | undefined> {
   if (isTauri) {
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const dir = await open({ directory: true, multiple: false });
-    return typeof dir === "string" ? new TauriFS(dir) : undefined;
+    const dir = await invoke<string | null>("pick_folder", { remember: true });
+    return dir ? new TauriFS(dir) : undefined;
   }
   const picker = (window as unknown as { showDirectoryPicker?: (o: object) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
   if (!picker) return undefined;
@@ -171,9 +170,8 @@ async function walkHandle(root: FileSystemDirectoryHandle, wanted: (path: string
 
 async function chooseDirectory(): Promise<string | FileSystemDirectoryHandle | undefined> {
   if (isTauri) {
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const dir = await open({ directory: true, multiple: false });
-    return typeof dir === "string" ? dir : undefined;
+    // Read once, so the native side allows the folder only until the app quits.
+    return (await invoke<string | null>("pick_folder", { remember: false })) ?? undefined;
   }
   const picker = (window as unknown as { showDirectoryPicker?: (o: object) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
   return picker ? picker({ mode: "read" }).catch(() => undefined) : undefined;
@@ -290,7 +288,7 @@ export const secrets = {
 };
 
 /** Network access for connectors, plugins and the AI assistant. Never called unless the user runs one. */
-/** `allowHosts` (set by the plugin host) limits redirects to the plugin's approved hosts. */
+/** `allowHosts` (set by the plugin host) limits the request and its redirects to the plugin's approved hosts. */
 export async function httpFetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; allowHosts?: string[]; signal?: AbortSignal }) {
   const { method, headers, body, allowHosts, signal } = init ?? {};
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -312,8 +310,12 @@ export async function httpFetch(url: string, init?: { method?: string; headers?:
       );
     });
   }
-  const r = await fetch(url, { method, headers, body, signal });
-  if (allowHosts && r.url && !hostAllowed(allowHosts, new URL(r.url).hostname)) throw new Error(`Redirected to ${new URL(r.url).hostname}, which this plugin is not allowed to contact`);
+  const host = new URL(url).hostname;
+  if (allowHosts && !hostAllowed(allowHosts, host)) throw new Error(`This plugin is not allowed to contact ${host}`);
+  // A page cannot see where a redirect leads until it has been followed, so a plugin with a list of
+  // hosts gets none at all (the desktop app checks each one instead).
+  const redirect = allowHosts && !allowHosts.includes("*") ? "error" : "follow";
+  const r = await fetch(url, { method, headers, body, signal, redirect });
   return { status: r.status, headers: Object.fromEntries(r.headers.entries()), text: await r.text() };
 }
 
