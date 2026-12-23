@@ -234,7 +234,7 @@ export async function execute(cmd: string | undefined, pos: string[], opt: Recor
         io.out(HELP);
         return 0;
       case "--version":
-        io.out("0.8.3");
+        io.out("0.8.4");
         return 0;
       default:
         throw new UsageError(`Unknown command "${cmd}"\n\n${HELP}`);

@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -174,7 +176,10 @@ pub fn apply_changes(root: &Path, writes: &BTreeMap<String, String>, removes: &[
         if !is_workspace_path(rel) {
             return Err(format!("Refusing non-workspace path: {rel}"));
         }
-        resolve(root, rel)?;
+        // A folder with a file's name could be neither replaced nor removed, halfway through the batch.
+        if resolve(root, rel)?.is_dir() {
+            return Err(format!("Could not write {rel}: a folder has that name"));
+        }
     }
     for (rel, content) in writes {
         let path = resolve(root, rel)?;
@@ -272,6 +277,23 @@ pub fn validate_http_url(url: &str) -> Result<()> {
 
 /// Append a log line to `vastitecture.log`, rotating to `vastitecture.log.1` when exceeding `max_bytes`.
 pub fn append_log_with_limit(log_dir: &Path, level: &str, message: &str, max_bytes: u64) -> Result<()> {
+    // One writer at a time: two that both find the log full would rotate twice, and the second rotation
+    // replaces the backup with an almost empty log. The wait is bounded because the panic hook logs too,
+    // possibly from a thread that holds the lock.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let mut turn = None;
+    for _ in 0..100 {
+        match WRITING.try_lock() {
+            Ok(guard) => turn = Some(guard),
+            Err(TryLockError::Poisoned(e)) => turn = Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        }
+        break;
+    }
+    let _turn = turn;
     fs::create_dir_all(log_dir).map_err(err)?;
     let path = log_dir.join("vastitecture.log");
     if fs::metadata(&path).map(|m| m.len() >= max_bytes).unwrap_or(false) {
@@ -399,17 +421,27 @@ fn git_worktree(root: &Path, command: &str, args: &[&str]) -> Option<String> {
 
 /// Read-only Git status for the workspace. Pull, commit and push are left to the user's own tooling.
 pub fn git_status(root: &Path) -> GitInfo {
-    let Some(porcelain) = git_worktree(root, "status", &["--porcelain", "--untracked-files=all", "--", "."]) else {
+    // `-z`: names as they are, not quoted and escaped when they contain anything but plain ASCII.
+    let Some(porcelain) = git_worktree(root, "status", &["--porcelain", "-z", "--untracked-files=all", "--", "."]) else {
         return GitInfo::default();
     };
+    // Status names files from the top of the repository, which may be above the workspace.
+    let prefix = git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    let prefix = prefix.trim_end_matches(['\r', '\n']);
+    let mut files = Vec::new();
+    let mut entries = porcelain.split('\0');
+    while let Some(entry) = entries.next() {
+        let (Some(status), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        // A rename or copy is followed by the name it had before.
+        if status.contains(['R', 'C']) {
+            entries.next();
+        }
+        files.push(GitFile { status: status.trim().to_string(), path: path.strip_prefix(prefix).unwrap_or(path).to_string() });
+    }
     GitInfo {
         is_repo: true,
         branch: git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default().trim().to_string(),
-        files: porcelain
-            .lines()
-            .filter(|l| l.len() > 3)
-            .map(|l| GitFile { status: l[..2].trim().to_string(), path: l[3..].to_string() })
-            .collect(),
+        files,
     }
 }
 
@@ -430,9 +462,9 @@ pub fn git_files_at(root: &Path, rev: &str) -> Result<std::collections::BTreeMap
     if !safe_rev(rev) {
         return Err(format!("Not a revision name: {rev}"));
     }
-    let list = git(root, &["ls-tree", "-r", "--name-only", rev, "--", "."]).ok_or_else(|| format!("{rev} is not a revision of this repository, or the workspace is not under Git"))?;
+    let list = git(root, &["ls-tree", "-r", "-z", "--name-only", rev, "--", "."]).ok_or_else(|| format!("{rev} is not a revision of this repository, or the workspace is not under Git"))?;
     let mut out = std::collections::BTreeMap::new();
-    for p in list.lines().filter(|p| is_workspace_path(p)) {
+    for p in list.split('\0').filter(|p| is_workspace_path(p)) {
         if let Some(text) = git(root, &["show", "--no-textconv", &format!("{rev}:./{p}")]) {
             out.insert(p.to_string(), text);
         }
@@ -618,28 +650,69 @@ impl FolderGrants {
 /// Full-text index over the workspace files. A cache: it can be deleted at any time and is rebuilt from the files.
 pub struct SearchIndex {
     conn: Connection,
+    db: Option<PathBuf>,
+}
+
+/// The database file itself is damaged (a crash, a full disk), as opposed to busy or not writable.
+fn is_damaged(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
 }
 
 impl SearchIndex {
     pub fn open(db: Option<&Path>) -> Result<Self> {
+        if let Some(dir) = db.and_then(Path::parent) {
+            fs::create_dir_all(dir).map_err(err)?;
+        }
+        let conn = match (Self::connect(db), db) {
+            (Err(e), Some(p)) if is_damaged(&e) => {
+                Self::delete(p)?;
+                Self::connect(db)
+            }
+            (other, _) => other,
+        }
+        .map_err(err)?;
+        Ok(Self { conn, db: db.map(Path::to_path_buf) })
+    }
+
+    fn connect(db: Option<&Path>) -> rusqlite::Result<Connection> {
         let conn = match db {
             Some(p) => {
-                if let Some(dir) = p.parent() {
-                    fs::create_dir_all(dir).map_err(err)?;
-                }
                 let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
                 Connection::open_with_flags(p, flags)
             }
             None => Connection::open_in_memory(),
-        }
-        .map_err(err)?;
+        }?;
         conn.execute_batch(
             "PRAGMA trusted_schema = OFF;
              CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(path UNINDEXED, body, tokenize='unicode61 remove_diacritics 2');
              CREATE TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY, hash INTEGER NOT NULL);",
-        )
-        .map_err(err)?;
-        Ok(Self { conn })
+        )?;
+        Ok(conn)
+    }
+
+    fn delete(db: &Path) -> Result<()> {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut name = db.as_os_str().to_owned();
+            name.push(suffix);
+            let _ = fs::remove_file(name);
+        }
+        fs::remove_file(db).map_err(|e| format!("Could not replace the damaged search index: {e}"))
+    }
+
+    /// Bring the index in line with the files and search it. A damaged index is a cache like any other:
+    /// it is deleted and built again.
+    pub fn sync_and_search(&mut self, files: &BTreeMap<String, String>, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let first = self.try_sync(files).and_then(|_| self.try_search(query, limit));
+        match (first, self.db.clone()) {
+            (Err(e), Some(db)) if is_damaged(&e) => {
+                // Close it first: Windows does not delete an open file.
+                self.conn = Connection::open_in_memory().map_err(err)?;
+                Self::delete(&db)?;
+                self.conn = Self::connect(Some(&db)).map_err(err)?;
+                self.try_sync(files).and_then(|_| self.try_search(query, limit)).map_err(err)
+            }
+            (other, _) => other.map_err(err),
+        }
     }
 
     fn hash(s: &str) -> i64 {
@@ -654,13 +727,17 @@ impl SearchIndex {
 
     /// Bring the index in line with the files. Returns how many documents were (re)indexed.
     pub fn sync(&mut self, files: &BTreeMap<String, String>) -> Result<usize> {
-        let tx = self.conn.transaction().map_err(err)?;
+        self.try_sync(files).map_err(err)
+    }
+
+    fn try_sync(&mut self, files: &BTreeMap<String, String>) -> rusqlite::Result<usize> {
+        let tx = self.conn.transaction()?;
         let mut changed = 0;
         {
             let mut known: BTreeMap<String, i64> = BTreeMap::new();
-            let mut stmt = tx.prepare("SELECT path, hash FROM seen").map_err(err)?;
-            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(err)? {
-                let (p, h) = row.map_err(err)?;
+            let mut stmt = tx.prepare("SELECT path, hash FROM seen")?;
+            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+                let (p, h) = row?;
                 known.insert(p, h);
             }
             for (path, body) in files {
@@ -668,21 +745,25 @@ impl SearchIndex {
                 if known.remove(path) == Some(h) {
                     continue;
                 }
-                tx.execute("DELETE FROM docs WHERE path = ?1", params![path]).map_err(err)?;
-                tx.execute("INSERT INTO docs(path, body) VALUES (?1, ?2)", params![path, body]).map_err(err)?;
-                tx.execute("INSERT OR REPLACE INTO seen(path, hash) VALUES (?1, ?2)", params![path, h]).map_err(err)?;
+                tx.execute("DELETE FROM docs WHERE path = ?1", params![path])?;
+                tx.execute("INSERT INTO docs(path, body) VALUES (?1, ?2)", params![path, body])?;
+                tx.execute("INSERT OR REPLACE INTO seen(path, hash) VALUES (?1, ?2)", params![path, h])?;
                 changed += 1;
             }
             for path in known.keys() {
-                tx.execute("DELETE FROM docs WHERE path = ?1", params![path]).map_err(err)?;
-                tx.execute("DELETE FROM seen WHERE path = ?1", params![path]).map_err(err)?;
+                tx.execute("DELETE FROM docs WHERE path = ?1", params![path])?;
+                tx.execute("DELETE FROM seen WHERE path = ?1", params![path])?;
             }
         }
-        tx.commit().map_err(err)?;
+        tx.commit()?;
         Ok(changed)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.try_search(query, limit).map_err(err)
+    }
+
+    fn try_search(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<SearchHit>> {
         // Quote each term so user input is never parsed as FTS syntax; the last term is a prefix match.
         let terms: Vec<String> = query.split_whitespace().map(|t| format!("\"{}\"", t.replace('"', ""))).collect();
         if terms.is_empty() {
@@ -692,11 +773,11 @@ impl SearchIndex {
         let mut stmt = self
             .conn
             .prepare("SELECT path, snippet(docs, 1, '[', ']', '…', 12) FROM docs WHERE docs MATCH ?1 ORDER BY rank LIMIT ?2")
-            .map_err(err)?;
+            ?;
         let rows = stmt
             .query_map(params![q, limit as i64], |r| Ok(SearchHit { path: r.get(0)?, snippet: r.get(1)? }))
-            .map_err(err)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+            ?;
+        rows.collect()
     }
 }
 
@@ -1180,29 +1261,8 @@ pub fn aws_read_only(service: &str, operation: &str) -> bool {
 
 /// Run one read-only AWS CLI call with the user's local profile and return its JSON output.
 pub fn aws_cli(service: &str, operation: &str, profile: Option<&str>, region: Option<&str>) -> Result<String> {
-    if !aws_read_only(service, operation) {
-        return Err(format!("Refusing AWS operation {service} {operation}: only read-only describe-/list- calls are allowed"));
-    }
-    let profile_ok = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    let mut cmd = Command::new("aws");
-    cmd.args([service, operation, "--output", "json", "--no-cli-pager"]);
-    if let Some(p) = profile.filter(|p| !p.is_empty()) {
-        if !profile_ok(p) {
-            return Err("Invalid profile name".into());
-        }
-        cmd.args(["--profile", p]);
-    }
-    if let Some(r) = region.filter(|r| !r.is_empty()) {
-        if !profile_ok(r) {
-            return Err("Invalid region".into());
-        }
-        cmd.args(["--region", r]);
-    }
-    let out = cmd.output().map_err(|e| format!("Could not run the AWS CLI ({e}). Is it installed and on PATH?"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    let flags = [("--profile", profile), ("--region", region)].map(|(name, value)| (name.to_string(), value.unwrap_or_default().to_string()));
+    cloud_cli("aws", &[service.to_string(), operation.to_string()], &flags)
 }
 
 #[cfg(test)]
@@ -1235,7 +1295,79 @@ pub fn reveal_folder(path: &Path) -> Result<()> {
     } else {
         "xdg-open"
     };
-    Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("Could not open the folder: {e}"))
+    // An absolute path never starts with `-`, so a folder's name is not taken for an option.
+    let path = std::path::absolute(path).map_err(err)?;
+    let mut child = Command::new(program).arg(path).spawn().map_err(|e| format!("Could not open the folder: {e}"))?;
+    // Collect its exit status, or it stays in the process table until the app quits.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// A path without the `\\?\` prefix that Windows adds when it resolves one: other programs, and people
+/// reading it, do not expect it. Any other path is returned as it is.
+pub fn without_verbatim_prefix(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else { return path.to_string() };
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}");
+    }
+    // Only a drive path means the same without the prefix.
+    let drive = rest.as_bytes();
+    if drive.len() >= 3 && drive[0].is_ascii_alphabetic() && drive[1] == b':' && drive[2] == b'\\' { rest.to_string() } else { path.to_string() }
+}
+
+/// How long one cloud command may take, and how much it may print.
+const CLI_TIMEOUT: Duration = Duration::from_secs(180);
+const CLI_MAX_OUTPUT: u64 = 64 * 1024 * 1024;
+
+/// Run a command to its end and return what it printed. It gets no input, so it cannot wait for an
+/// answer, and it is stopped after `timeout` or when it prints more than `max_output` bytes.
+fn run_limited(mut cmd: Command, name: &str, timeout: Duration, max_output: u64) -> Result<String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run {name} ({e}). Is it installed, on PATH, and signed in?"))?;
+    // Each stream is read on its own thread: a program blocks once a pipe nobody reads is full.
+    fn read(from: Option<impl Read + Send + 'static>, max: u64) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(from) = from {
+                let _ = from.take(max + 1).read_to_end(&mut bytes);
+            }
+            let _ = tx.send(bytes);
+        });
+        rx
+    }
+    let stdout = read(child.stdout.take(), max_output);
+    let stderr = read(child.stderr.take(), 1024 * 1024);
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let stop = |mut child: std::process::Child, why: String| {
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(why)
+    };
+    let too_slow = || format!("{name} did not finish within {} seconds and was stopped", timeout.as_secs());
+    // The output ends when the program does (or when the limit is reached).
+    let Ok(out) = stdout.recv_timeout(left()) else { return stop(child, too_slow()) };
+    if out.len() as u64 > max_output {
+        return stop(child, format!("{name} returned more than {} MB and was stopped", max_output / (1024 * 1024)));
+    }
+    let status = loop {
+        match child.try_wait().map_err(err)? {
+            Some(status) => break status,
+            None if left().is_zero() => return stop(child, too_slow()),
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    if !status.success() {
+        let text = stderr.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text).trim().to_string();
+        return Err(if text.is_empty() { format!("{name} failed ({status})") } else { text });
+    }
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 /// The `gcloud` commands that may run, in full. Listed one by one because a command cannot be judged by
@@ -1300,14 +1432,15 @@ pub fn cloud_cli(tool: &str, args: &[String], flags: &[(String, String)]) -> Res
         "kubectl" => &["--context", "--namespace"],
         _ => &[],
     };
-    let safe = |s: &str| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c));
+    // Never something the tool would read as another option, and never only spaces.
+    let safe = |s: &str| s.len() <= 128 && s.starts_with(|c: char| c.is_ascii_alphanumeric() || "_.".contains(c)) && s.chars().all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c));
     let mut cmd = Command::new(if cfg!(windows) && (tool == "gcloud" || tool == "az") { format!("{tool}.cmd") } else { tool.to_string() });
     cmd.args(args);
     match tool {
         "aws" => cmd.args(["--output", "json", "--no-cli-pager"]),
         "gcloud" => cmd.args(["--format=json", "--quiet"]),
         "kubectl" => {
-            if !flags.iter().any(|(n, v)| n == "--namespace" && !v.is_empty()) {
+            if !flags.iter().any(|(n, v)| n == "--namespace" && !v.trim().is_empty()) {
                 cmd.arg("--all-namespaces");
             }
             cmd.args(["-o", "json", "--request-timeout=20s"])
@@ -1315,19 +1448,16 @@ pub fn cloud_cli(tool: &str, args: &[String], flags: &[(String, String)]) -> Res
         _ => cmd.args(["-o", "json", "--only-show-errors"]),
     };
     for (name, value) in flags {
+        let value = value.trim();
         if value.is_empty() {
             continue;
         }
         if !allowed.contains(&name.as_str()) || !safe(value) {
             return Err(format!("Refusing flag {name} for {tool}"));
         }
-        cmd.args([name.as_str(), value.as_str()]);
+        cmd.args([name.as_str(), value]);
     }
-    let out = cmd.output().map_err(|e| format!("Could not run {tool} ({e}). Is it installed, on PATH, and signed in?"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    run_limited(cmd, tool, CLI_TIMEOUT, CLI_MAX_OUTPUT)
 }
 
 #[cfg(test)]
@@ -1417,6 +1547,12 @@ mod cloud_tests {
         assert_eq!(fs::read_to_string(root.join("vastitecture.yaml")).unwrap(), "format: 1\nname: Batch\n");
         assert!(fs::read_dir(&root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
         fs::remove_file(root.join("views/c4")).unwrap();
+        // So does one that could not be put in place (its name is taken by a folder).
+        fs::create_dir_all(root.join("views/z.yaml")).unwrap();
+        let taken = BTreeMap::from([("vastitecture.yaml".to_string(), "name: Changed\n".to_string()), ("views/z.yaml".to_string(), "id: z\n".to_string())]);
+        assert!(apply_changes(&root, &taken, &[]).is_err());
+        assert_eq!(fs::read_to_string(root.join("vastitecture.yaml")).unwrap(), "format: 1\nname: Batch\n");
+        fs::remove_dir(root.join("views/z.yaml")).unwrap();
 
         let removes = vec!["model/elements/c4/container/api.yaml".into()];
         apply_changes(&root, &BTreeMap::new(), &removes).unwrap();
@@ -1440,3 +1576,116 @@ mod cloud_tests {
     }
 }
 
+
+#[cfg(test)]
+mod shell_review_tests {
+    use super::*;
+
+    #[test]
+    fn git_reports_names_that_are_not_ascii_relative_to_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("modèle");
+        fs::create_dir_all(ws.join("views")).unwrap();
+        let run = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(dir.path()).args(args).output().unwrap().status.success(), "git {args:?}");
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "t"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        fs::write(ws.join("views/übersicht.yaml"), "id: v\nname: A view with some text\n").unwrap();
+        fs::write(ws.join("views/plain.yaml"), "id: p\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "first"]);
+        let at_head = git_files_at(&ws, "HEAD").unwrap();
+        assert_eq!(at_head.keys().collect::<Vec<_>>(), vec!["views/plain.yaml", "views/übersicht.yaml"]);
+        assert!(git_status(&ws).files.is_empty());
+
+        run(&["mv", "modèle/views/übersicht.yaml", "modèle/views/größe.yaml"]);
+        fs::write(ws.join("views/plain.yaml"), "id: changed\n").unwrap();
+        fs::write(ws.join("views/新.yaml"), "id: n\n").unwrap();
+        let mut files: Vec<_> = git_status(&ws).files.into_iter().map(|f| (f.status, f.path)).collect();
+        files.sort();
+        let expected = [("??", "views/新.yaml"), ("M", "views/plain.yaml"), ("R", "views/größe.yaml")];
+        assert_eq!(files, expected.map(|(s, p)| (s.to_string(), p.to_string())));
+    }
+
+    #[test]
+    fn a_damaged_search_index_is_built_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("i.sqlite");
+        let files: BTreeMap<String, String> = (0..400).map(|i| (format!("views/{i}.yaml"), format!("name: Order {i} {}", "word ".repeat(50)))).collect();
+        // Not a database at all.
+        fs::write(&db, "x".repeat(5000)).unwrap();
+        let mut idx = SearchIndex::open(Some(&db)).unwrap();
+        idx.sync(&files).unwrap();
+        drop(idx);
+        // A database with a readable start and damaged pages.
+        let mut bytes = fs::read(&db).unwrap();
+        let keep = 4096;
+        bytes[keep..].fill(0xAB);
+        fs::write(&db, bytes).unwrap();
+        let mut idx = SearchIndex::open(Some(&db)).unwrap();
+        assert_eq!(idx.sync_and_search(&files, "order 17", 10).unwrap()[0].path, "views/17.yaml");
+        drop(idx);
+        assert!(!SearchIndex::open(Some(&db)).unwrap().search("order", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn logging_from_many_threads_rotates_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let logs = dir.path().join(round.to_string());
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join("vastitecture.log"), format!("history{}\n", ".".repeat(5000))).unwrap();
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        start.wait();
+                        append_log_with_limit(&logs, "info", "line", 5000).unwrap();
+                    });
+                }
+            });
+            assert!(fs::read_to_string(logs.join("vastitecture.log.1")).unwrap().starts_with("history"), "round {round} lost the log");
+            assert_eq!(fs::read_to_string(logs.join("vastitecture.log")).unwrap().lines().count(), 8);
+        }
+    }
+
+    #[test]
+    fn cloud_flag_values_are_never_options_or_blank() {
+        let list = ["vm".to_string(), "list".to_string()];
+        let refused = |v: &str| cloud_cli("az", &list, &[("--subscription".into(), v.into())]).is_err_and(|e| e.starts_with("Refusing flag"));
+        assert!(refused("--debug") && refused("-h"));
+        // Blank is the same as left out, and an ordinary name with spaces is fine.
+        assert!(!refused("   ") && !refused("My Subscription 1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_hangs_or_floods_is_stopped() {
+        let sh = |script: &str, max: u64| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let began = Instant::now();
+            let result = run_limited(cmd, "tool", Duration::from_secs(1), max);
+            assert!(began.elapsed() < Duration::from_secs(10), "{script}");
+            result
+        };
+        assert_eq!(sh("echo ok; echo noise >&2", 100).unwrap(), "ok\n");
+        assert_eq!(sh("cat", 100).unwrap(), "", "no input to wait for");
+        assert_eq!(sh("echo bad >&2; exit 3", 100).unwrap_err(), "bad");
+        assert!(sh("exit 3", 100).unwrap_err().contains("failed"));
+        assert!(sh("exec sleep 60", 100).unwrap_err().contains("did not finish"));
+        assert!(sh("exec >&-; exec sleep 60", 100).unwrap_err().contains("did not finish"));
+        assert!(sh("exec yes", 1000).unwrap_err().contains("returned more than"));
+        // More than a pipe holds, on both streams.
+        assert_eq!(sh("head -c 300000 /dev/zero >&2; head -c 300000 /dev/zero", 1_000_000).unwrap().len(), 300_000);
+    }
+
+    #[test]
+    fn windows_paths_lose_only_the_prefix_other_programs_do_not_know() {
+        assert_eq!(without_verbatim_prefix(r"\\?\C:\models\shop"), r"C:\models\shop");
+        assert_eq!(without_verbatim_prefix(r"\\?\UNC\server\share\shop"), r"\\server\share\shop");
+        assert_eq!(without_verbatim_prefix(r"\\?\Volume{1}\x"), r"\\?\Volume{1}\x");
+        assert_eq!(without_verbatim_prefix("/home/me/shop"), "/home/me/shop");
+    }
+}

@@ -2,7 +2,7 @@
  * Shared UI building blocks. Every screen uses these instead of ad-hoc markup, so spacing, focus rings,
  * tooltips and menus behave the same everywhere.
  */
-import { forwardRef, type ComponentProps, type ReactNode } from "react";
+import { forwardRef, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as Tip from "@radix-ui/react-tooltip";
 import { ChevronRight, CircleCheck, Info, OctagonAlert, TriangleAlert, type LucideIcon } from "lucide-react";
@@ -184,6 +184,30 @@ export function SeverityIcon({ level, size = 15 }: { level: "error" | "warning" 
 /** A link target from workspace or imported data, limited to web and mail links: anything else (javascript:, file:, data:) becomes inert. */
 export const safeHref = (href: string) => (/^(https?:|mailto:)/i.test(href.trim()) ? href.trim() : undefined);
 
+/**
+ * Follow a pointer after a pointerdown. `onEnd` is told whether the pointer was released; it was not when
+ * the system took it over (a touch turned into a scroll, say). The returned function stops following
+ * without calling `onEnd`: use it when the component goes away.
+ */
+export function followPointer(pointerId: number, onMove: (e: PointerEvent) => void, onEnd?: (released: boolean) => void): () => void {
+  const mine = (e: PointerEvent) => e.pointerId === pointerId;
+  const move = (e: PointerEvent) => mine(e) && onMove(e);
+  const end = (e: PointerEvent) => {
+    if (!mine(e)) return;
+    stop();
+    onEnd?.(e.type === "pointerup");
+  };
+  const stop = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  return stop;
+}
+
 /** Accessible drag-and-keyboard split-pane resize handle. */
 export function ResizeHandle({
   orientation = "vertical",
@@ -203,6 +227,8 @@ export function ResizeHandle({
   onChange(next: number): void;
 }) {
   const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
+  const stop = useRef<() => void>();
+  useEffect(() => () => stop.current?.(), []);
   return (
     <div
       role="separator"
@@ -214,20 +240,16 @@ export function ResizeHandle({
       aria-valuenow={value}
       className={`resize-handle ${orientation}`}
       onPointerDown={(e) => {
+        if (e.button !== 0) return;
         e.preventDefault();
+        stop.current?.();
         const start = orientation === "vertical" ? e.clientX : e.clientY;
         const orig = value;
-        const onMove = (ev: PointerEvent) => {
+        stop.current = followPointer(e.pointerId, (ev) => {
           const cur = orientation === "vertical" ? ev.clientX : ev.clientY;
           const delta = reverse ? start - cur : cur - start;
           onChange(clamp(orig + delta));
-        };
-        const onUp = () => {
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", onUp);
-        };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
+        });
       }}
       onKeyDown={(e) => {
         const step = e.shiftKey ? 32 : 12;

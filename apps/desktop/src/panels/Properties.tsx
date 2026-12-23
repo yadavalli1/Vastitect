@@ -252,7 +252,7 @@ function ElementProps({ el }: { el: Element }) {
           {a.id} {a.title} <span className="chip" style={{ marginLeft: "auto" }}>{a.status}</span>
         </button>
       ))}
-      <Comments target={{ kind: "element", id: el.id }} />
+      <Comments key={el.id} target={{ kind: "element", id: el.id }} />
       <div className="flex items-center gap-1" style={{ marginTop: 10 }}>
         <span className="mono faint" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis" }}>{el.id}</span>
         <IconButton

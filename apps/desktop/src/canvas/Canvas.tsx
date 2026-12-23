@@ -32,6 +32,7 @@ import {
   hasClipboard,
   pasteSelection,
   placeElement,
+  provideAnnotationSelection,
   runLayout,
   sizeOf,
   toggleCollapse,
@@ -197,6 +198,10 @@ function Inner({ viewId }: { viewId: Id }) {
   const [chooser, setChooser] = useState<{ x: number; y: number; title: string; items: ChooserItem[]; search?: string } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[]; label: string } | null>(null);
   const [guides, setGuides] = useState<{ x?: number; y?: number }>({});
+
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  useEffect(() => provideAnnotationSelection(() => nodesRef.current.filter((n) => n.selected && n.id.startsWith("ann:")).map((n) => n.id.slice(4))), []);
 
   // Model -> canvas. Local state only exists so drags stay smooth; the model is authoritative.
   useEffect(() => {
@@ -409,12 +414,8 @@ function Inner({ viewId }: { viewId: Id }) {
         if (!r) continue;
         const cx = r.x + r.w / 2;
         const cy = r.y + r.h / 2;
-        const isDesc = (id: Id): boolean => {
-          for (let p = v.nodes.find((n) => n.element === id)?.parent; p; p = v.nodes.find((n) => n.element === p)?.parent) if (p === dn.id) return true;
-          return false;
-        };
         const container = v.nodes
-          .filter((n) => n.element !== dn.id && !targetIds.has(n.element) && !isDesc(n.element) && !hidden.has(n.element) && !n.collapsed)
+          .filter((n) => n.element !== dn.id && !targetIds.has(n.element) && !nestedIn(v, n.element, dn.id) && !hidden.has(n.element) && !n.collapsed)
           .filter((n) => {
             const el = model.state.elements[n.element];
             const def = el && registry.elementType(presentationType(model.state, el, v.notation, registry) ?? el.type);
@@ -545,6 +546,8 @@ function Inner({ viewId }: { viewId: Id }) {
     }
     // Every other key belongs to the open menu, wherever the focus is: nothing changes behind it.
     if (menu || chooser) return;
+    // While presenting, keys only move around: nothing in the model changes.
+    if (presenting && !(e.key === "Escape" || (e.key.startsWith("Arrow") && !e.shiftKey))) return;
     const sel = app.getState().selection;
     if (e.key === "Delete" || e.key === "Backspace") {
       const anns = nodes.filter((n) => n.selected && n.id.startsWith("ann:"));
@@ -568,7 +571,8 @@ function Inner({ viewId }: { viewId: Id }) {
       const dy = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
       e.preventDefault();
       if (e.shiftKey && sel.elements.length) {
-        const nodesSel = v.nodes.filter((n) => sel.elements.includes(n.element));
+        // What sits inside a selected container already moves with it.
+        const nodesSel = v.nodes.filter((n) => sel.elements.includes(n.element) && !sel.elements.some((id) => id !== n.element && nestedIn(v, n.element, id)));
         dispatch({ type: "updateNodes", view: viewId, nodes: nodesSel.map((n) => ({ element: n.element, x: n.x + dx * 10, y: n.y + dy * 10 })) }, t("Move"), { coalesce: true });
         return;
       }
@@ -632,7 +636,7 @@ function Inner({ viewId }: { viewId: Id }) {
       else for (const r of Object.values(relationships)) if (r.source === id || r.target === id) lit.add(r.source).add(r.target);
     }
     // Keep containers of lit nodes visible.
-    for (const n of view?.nodes ?? []) if (lit.has(n.element)) for (let p = n.parent; p; p = view!.nodes.find((x) => x.element === p)?.parent) lit.add(p);
+    for (const n of view?.nodes ?? []) if (lit.has(n.element)) for (let p = n.parent; p && !lit.has(p); p = view!.nodes.find((x) => x.element === p)?.parent) lit.add(p);
     return lit;
   }, [selection.elements, impactMode, focus, relationships, elements, view]);
   const overlay = useApp((s) => s.overlay);
@@ -782,11 +786,13 @@ function Inner({ viewId }: { viewId: Id }) {
           onConnect={onConnect}
           onNodeDoubleClick={(_, n) => {
             if (n.id.startsWith("ann:")) return;
-            if (!drillDown(viewId, n.id)) set({ renaming: n.id });
+            if (!drillDown(viewId, n.id, { create: !presenting }) && !presenting) set({ renaming: n.id });
           }}
-          onNodeContextMenu={onNodeContextMenu}
-          onEdgeContextMenu={onEdgeContextMenu}
-          onPaneContextMenu={onPaneContextMenu}
+          nodesDraggable={!presenting}
+          nodesConnectable={!presenting}
+          onNodeContextMenu={presenting ? undefined : onNodeContextMenu}
+          onEdgeContextMenu={presenting ? undefined : onEdgeContextMenu}
+          onPaneContextMenu={presenting ? undefined : onPaneContextMenu}
           onPaneClick={() => (select(), setChooser(null), setMenu(null), wrap.current?.focus())}
           onNodeClick={() => (setMenu(null), wrap.current?.focus())}
           connectionMode={ConnectionMode.Loose}

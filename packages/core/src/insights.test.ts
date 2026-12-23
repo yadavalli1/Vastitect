@@ -49,8 +49,9 @@ describe("structure metrics", () => {
 
 describe("data classification", () => {
   it("follows restricted data to elements cleared for less and to external systems", () => {
-    const db = el("Card vault", { properties: { dataClassification: "restricted" } });
-    const pay = el("Payments", { properties: { dataClassification: "restricted" } });
+    // Fixed ids: of two equally sensitive sources, the one with the lower id is reported.
+    const db = el("Card vault", { id: "a-vault", properties: { dataClassification: "restricted" } });
+    const pay = el("Payments", { id: "b-payments", properties: { dataClassification: "restricted" } });
     const shop = el("Shop", { properties: { dataClassification: "internal" } });
     const crm = el("CRM SaaS", { properties: { external: true } });
     const ana = el("Analytics");

@@ -17,7 +17,7 @@ import {
   type ViewNode,
   type LayoutDirection,
 } from "@vastitecture/core";
-import { DARK, LIGHT, clearOffset, findFreeSpot, hiddenNodes, viewToSvg, type FramedRect } from "@vastitecture/render";
+import { DARK, LIGHT, absoluteRects, clearOffset, findFreeSpot, hiddenNodes, viewToSvg, type FramedRect } from "@vastitecture/render";
 import { createElkEngines } from "@vastitecture/layout";
 import ELK from "elkjs/lib/elk-api.js";
 import ElkWorker from "elkjs/lib/elk-worker.min.js?worker";
@@ -172,10 +172,20 @@ export function deleteSelection(fromModel = false) {
   if (!fromModel && activeView && selection.elements.length) toast(t("Removed from this view. Still in the model (Shift+Delete removes from the model)."));
 }
 
+let annotationSelection: () => Id[] = () => [];
+/** The canvas keeps which annotations are selected; it tells the commands here through this. */
+export const provideAnnotationSelection = (fn: () => Id[]) => {
+  annotationSelection = fn;
+  return () => void (annotationSelection === fn && (annotationSelection = () => []));
+};
+export const selectedAnnotations = () => annotationSelection();
+
 interface ClipboardData {
   sourceView: Id;
   elements: Element[];
   nodes: ViewNode[];
+  /** Where each node is on the canvas: a nested node's own position counts from its container. */
+  places: Map<Id, { x: number; y: number }>;
   relationships: Relationship[];
   annotations: Annotation[];
 }
@@ -200,7 +210,7 @@ export function copySelection(selectedAnnotationIds: Id[] = []): number {
   const annotations = view.annotations.filter((a) => annSet.has(a.id)).map((a) => structuredClone(a));
   const total = elements.length + annotations.length;
   if (!total) return 0;
-  clipboard = { sourceView: view.id, elements, nodes, relationships, annotations };
+  clipboard = { sourceView: view.id, elements, nodes, places: absoluteRects(view), relationships, annotations };
   toast(t("Copied {count} item(s)", { count: total }));
   return total;
 }
@@ -247,7 +257,8 @@ function cloneItemsIntoView(view: View, data: ClipboardData, label: string) {
     const id = idMap.get(orig.id)!;
     const name = uniqueName(orig.name, usedNames);
     usedNames.add(name);
-    const parent = orig.parent ? idMap.get(orig.parent) ?? orig.parent : undefined;
+    // The container may be missing here: deleted since, or in the workspace this was copied from.
+    const parent = orig.parent && (idMap.get(orig.parent) ?? (model.state.elements[orig.parent] ? orig.parent : undefined));
     const clone: Element = { ...structuredClone(orig), id, name, ...(parent ? { parent } : {}) };
     if (!parent) delete clone.parent;
     cmds.push({ type: "addElement", element: clone });
@@ -256,8 +267,10 @@ function cloneItemsIntoView(view: View, data: ClipboardData, label: string) {
   const presentNodes = new Set(view.nodes.map((n) => n.element));
   // Copies land clear of what is already there, so both the original and the copy can be read (#44).
   const frameOf = (n: { parent?: Id }) => (n.parent && presentNodes.has(n.parent) ? n.parent : undefined);
+  // Out of its container, a node goes where it was seen, not to its position inside that container.
+  const placeOf = (n: ViewNode) => (n.parent && !idMap.has(n.parent) && !frameOf(n) ? data.places.get(n.element) ?? n : n);
   const moving: FramedRect[] = [
-    ...data.nodes.filter((n) => idMap.has(n.element) && !(n.parent && idMap.has(n.parent))).map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, frame: frameOf(n) })),
+    ...data.nodes.filter((n) => idMap.has(n.element) && !(n.parent && idMap.has(n.parent))).map((n) => ({ x: placeOf(n).x, y: placeOf(n).y, w: n.w, h: n.h, frame: frameOf(n) })),
     ...data.annotations.map((a) => ({ x: a.x, y: a.y, w: a.w, h: a.h })),
   ];
   const obstacles: FramedRect[] = [...view.nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, frame: n.parent })), ...view.annotations.map((a) => ({ x: a.x, y: a.y, w: a.w, h: a.h }))];
@@ -271,7 +284,7 @@ function cloneItemsIntoView(view: View, data: ClipboardData, label: string) {
     cmds.push({
       type: "putNode",
       view: view.id,
-      node: { ...structuredClone(n), element, x: Math.round(n.x + shift.x), y: Math.round(n.y + shift.y), ...(parent ? { parent } : { parent: undefined }) },
+      node: { ...structuredClone(n), element, x: Math.round(placeOf(n).x + shift.x), y: Math.round(placeOf(n).y + shift.y), ...(parent ? { parent } : { parent: undefined }) },
     });
   }
   for (const r of data.relationships) {
@@ -307,7 +320,7 @@ export function duplicateSelection(selectedAnnotationIds: Id[] = []) {
   const annSet = new Set(selectedAnnotationIds);
   const annotations = view.annotations.filter((a) => annSet.has(a.id));
   if (!elements.length && !annotations.length) return;
-  cloneItemsIntoView(view, { sourceView: view.id, elements, nodes, relationships, annotations }, t("Duplicate"));
+  cloneItemsIntoView(view, { sourceView: view.id, elements, nodes, places: absoluteRects(view), relationships, annotations }, t("Duplicate"));
 }
 
 /** Paste into the active view: places references in a different view when compatible, or clones elements. */
@@ -327,12 +340,18 @@ export function pasteSelection(asNew = false) {
     if (placeable.length === clipboard.elements.length) {
       const cmds: Command[] = [];
       const placedIds: Id[] = [];
+      const pasted = new Set(clipboard.nodes.map((n) => n.element));
       for (const n of clipboard.nodes) {
         const el = ws.elements[n.element];
         if (!el) continue;
         const pType = presentationType(ws, el, view.notation, registry)!;
-        const [w, h] = sizeOf(pType);
-        cmds.push({ type: "putNode", view: view.id, node: { element: el.id, x: Math.round(n.x), y: Math.round(n.y), w, h } });
+        // A container pasted with what is in it keeps its contents and its size, and a node pasted without
+        // its container goes where it was seen.
+        const parent = n.parent && pasted.has(n.parent) ? n.parent : undefined;
+        const at = parent ? n : clipboard.places.get(n.element) ?? n;
+        const holds = clipboard.nodes.some((k) => k.parent === n.element);
+        const [w, h] = holds || pType === presentationType(ws, el, ws.views[clipboard.sourceView]?.notation ?? view.notation, registry) ? [n.w, n.h] : sizeOf(pType);
+        cmds.push({ type: "putNode", view: view.id, node: { element: el.id, x: Math.round(at.x), y: Math.round(at.y), w, h, ...(parent ? { parent } : {}), ...(holds && n.collapsed ? { collapsed: true } : {}) } });
         placedIds.push(el.id);
       }
       const seen = new Set<string>();
@@ -384,7 +403,7 @@ export function duplicateView(viewId: Id): Id | undefined {
 }
 
 /** Double-click: open (or create) the child view defined by the pack's drill-down rule. */
-export function drillDown(viewId: Id, elementId: Id): boolean {
+export function drillDown(viewId: Id, elementId: Id, opts: { create?: boolean } = {}): boolean {
   const ws = model.state;
   const view = ws.views[viewId];
   const el = ws.elements[elementId];
@@ -398,6 +417,7 @@ export function drillDown(viewId: Id, elementId: Id): boolean {
     select();
     return true;
   }
+  if (opts.create === false) return false;
   const vp = registry.viewpoint(view.notation, rule.viewpoint);
   const kids = childrenOf(ws, elementId);
   const [pw, ph] = [Math.max(360, Math.ceil(Math.sqrt(kids.length || 1)) * 200 + 60), Math.max(240, Math.ceil(kids.length / Math.ceil(Math.sqrt(kids.length || 1))) * 130 + 80)];
@@ -478,6 +498,9 @@ export function toggleCollapse(viewId: Id, elementId: Id) {
   dispatch(cmds.filter((c) => c.type !== "putEdge" || (!seen.has(c.edge.relationship) && seen.add(c.edge.relationship))), t("Expand"));
 }
 
+/** The newest layout started for each view: an older one that finishes later is dropped. */
+const layoutRuns = new Map<Id, number>();
+
 /** Auto-layout. Manual positions are only replaced when the user asks (or after an import). */
 export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | { silent?: boolean; appendToLastUndo?: boolean } = false) {
   const silent = typeof opts === "boolean" ? opts : !!opts.silent;
@@ -487,6 +510,8 @@ export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | 
   const session = currentWorkspaceSession();
   const view = model.state.views[viewId];
   if (!view) return;
+  const run = (layoutRuns.get(viewId) ?? 0) + 1;
+  layoutRuns.set(viewId, run);
   performance.mark("vastitecture:layout-start");
   const vp = registry.viewpoint(view.notation, view.viewpoint);
   const engine = registry.layouts.get(algorithm ?? vp?.layout?.algorithm ?? "layered");
@@ -503,7 +528,9 @@ export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | 
         .map((r) => ({ id: r.id, source: r.source, target: r.target })),
     });
     performance.measure("vastitecture:layout", "vastitecture:layout-start");
-    if (session !== currentWorkspaceSession()) return;
+    if (session !== currentWorkspaceSession() || layoutRuns.get(viewId) !== run) return;
+    // The step this belongs to was undone meanwhile: adding to the model now would also clear redo.
+    if (appendTo && model.isUndone(appendTo)) return;
     const latest = model.state.views[viewId];
     if (!latest) return;
     const nodes = Object.entries(result).map(([element, p]) => ({ element, x: p.x, y: p.y, ...(hasKids.has(element) && p.w ? { w: p.w, h: p.h } : {}) }));
@@ -524,11 +551,13 @@ export function alignSelection(mode: "left" | "right" | "top" | "bottom" | "hcen
   const { activeView, selection } = app.getState();
   const view = activeView && model.state.views[activeView];
   if (!view) return;
-  const nodes = view.nodes.filter((n) => selection.elements.includes(n.element));
+  // Compared where they are on the canvas: a nested node's own position counts from its container.
+  const rects = absoluteRects(view);
+  const nodes = view.nodes.filter((n) => selection.elements.includes(n.element)).map((n) => ({ ...n, ...rects.get(n.element)! }));
   if (nodes.length < 2) return toast(t("Select at least two elements"));
   const min = (f: (n: ViewNode) => number) => Math.min(...nodes.map(f));
   const max = (f: (n: ViewNode) => number) => Math.max(...nodes.map(f));
-  let patch: (n: ViewNode, i: number) => Partial<ViewNode>;
+  let patch: (n: ViewNode, i: number) => { x?: number; y?: number };
   switch (mode) {
     case "left": { const v = min((n) => n.x); patch = () => ({ x: v }); break; }
     case "right": { const v = max((n) => n.x + n.w); patch = (n) => ({ x: v - n.w }); break; }
@@ -553,7 +582,22 @@ export function alignSelection(mode: "left" | "right" | "top" | "bottom" | "hcen
       break;
     }
   }
-  dispatch({ type: "updateNodes", view: view.id, nodes: nodes.map((n, i) => ({ element: n.element, ...patch(n, i) })) }, t("Align"));
+  const byId = new Map(view.nodes.map((n) => [n.element, n]));
+  const target = new Map(nodes.map((n, i) => [n.element, { x: n.x, y: n.y, ...patch(n, i) }]));
+  /** Where a node ends up: one that is not aligned itself moves with its container. */
+  const endsAt = (id: Id, depth = 0): { x: number; y: number } => {
+    const n = byId.get(id);
+    const done = target.get(id);
+    if (done || !n) return done ?? { x: 0, y: 0 };
+    const base = n.parent && depth < 50 ? endsAt(n.parent, depth + 1) : { x: 0, y: 0 };
+    return { x: base.x + n.x, y: base.y + n.y };
+  };
+  const moved = nodes.map((n) => {
+    const base = n.parent ? endsAt(n.parent) : { x: 0, y: 0 };
+    const to = target.get(n.element)!;
+    return { element: n.element, x: to.x - base.x, y: to.y - base.y };
+  });
+  dispatch({ type: "updateNodes", view: view.id, nodes: moved }, t("Align"));
 }
 
 export function addAnnotation(viewId: Id, kind: "note" | "group" | "text", pos: { x: number; y: number }) {

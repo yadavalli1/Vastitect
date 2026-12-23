@@ -4,7 +4,7 @@ import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import "monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import { alignRoundTrip, codeToCommands, roundTripAnchor, syncViewFromPatch, type RoundTripAnchor, viewToCode, type Command, type Id } from "@vastitecture/core";
-import { app, dispatch, model, registry, set, toast, useApp, useModel, useRegistryVersion } from "../state";
+import { app, currentWorkspaceSession, dispatch, model, registry, set, toast, useApp, useModel, useRegistryVersion } from "../state";
 import { sizeOf } from "../ops";
 import { t } from "../i18n";
 import { Copy, X } from "lucide-react";
@@ -105,7 +105,7 @@ function formatsFor(notation: string): Format[] {
 
 /** Split view: text on one side, canvas on the other, synced both ways. */
 export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: number }) {
-  useRegistryVersion();
+  const regVersion = useRegistryVersion();
   const view = useModel((ws) => ws.views[viewId]);
   const elements = useModel((ws) => ws.elements);
   const relationships = useModel((ws) => ws.relationships);
@@ -114,12 +114,12 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>();
   const programmatic = useRef(false);
   const disposedRef = useRef(false);
-  const applySeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
   const sessionRef = useRef<RoundTripSession>({});
+  const flushRef = useRef<() => Promise<void>>();
   const [formatId, setFormatId] = useState("yaml");
   const [error, setError] = useState<string>();
-  const formats = useMemo(() => formatsFor(view?.notation ?? ""), [view?.notation]);
+  const formats = useMemo(() => formatsFor(view?.notation ?? ""), [view?.notation, regVersion]);
   const format = formats.find((f) => f.id === formatId) ?? formats[0];
   const formatRef = useRef(format);
   formatRef.current = format;
@@ -131,7 +131,7 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
     monaco.editor.defineTheme("vastitecture-light", { base: "vs", inherit: true, rules: [], colors: { "editor.background": "#ffffff" } });
     const ed = monaco.editor.create(host.current!, {
       value: "",
-      language: "yaml",
+      language: formatRef.current.language,
       theme: app.getState().theme === "dark" ? "vastitecture-dark" : "vastitecture-light",
       automaticLayout: true,
       minimap: { enabled: false },
@@ -146,30 +146,52 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
     // Test hook: read and replace the editor text the same way a user edit would.
     const hook = (window as unknown as { __vastitecture?: Record<string, unknown> }).__vastitecture;
     if (hook) hook.code = { get: () => ed.getValue(), set: (text: string) => (ed.focus(), ed.setValue(text)) };
-    let timer: ReturnType<typeof setTimeout>;
-    const apply = async () => {
-      const seq = ++applySeqRef.current;
+    // An edit waits a moment for more typing. It keeps the language it was typed in, which may be changed
+    // before it is applied.
+    let waiting: { timer: ReturnType<typeof setTimeout>; format: Format; session: RoundTripSession } | undefined;
+    let lastApply = Promise.resolve();
+    let applySeq = 0;
+    const apply = async (format: Format, session: RoundTripSession, leaving: boolean) => {
+      const seq = ++applySeq;
+      const text = ed.getValue();
+      const workspace = currentWorkspaceSession();
       try {
-        const edit = await formatRef.current.toCommands(viewId, ed.getValue(), sessionRef.current);
-        if (disposedRef.current || seq !== applySeqRef.current) return;
-        setError(undefined);
+        const edit = await format.toCommands(viewId, text, session);
+        if (seq !== applySeq || workspace !== currentWorkspaceSession() || !model.state.views[viewId]) return;
+        if (!disposedRef.current) setError(undefined);
         if (edit.commands.length) dispatch(edit.commands, t("Edit as code"));
         edit.applied?.();
       } catch (e) {
-        if (disposedRef.current || seq !== applySeqRef.current) return;
-        setError(e instanceof Error ? e.message : String(e));
+        if (seq !== applySeq) return;
+        const message = e instanceof Error ? e.message : String(e);
+        // The text is about to go, and an error in the pane would go with it.
+        if (leaving) toast(t("The last code edit was not applied: {error}", { error: message }), "warn");
+        else setError(message);
       }
     };
+    /** Apply an edit that is still waiting, now. */
+    const flush = (leaving = true) => {
+      if (waiting) {
+        const { timer, format, session } = waiting;
+        clearTimeout(timer);
+        waiting = undefined;
+        lastApply = apply(format, session, leaving);
+      }
+      return lastApply;
+    };
+    flushRef.current = flush;
+    let closed = false;
     ed.onDidChangeModelContent(() => {
-      if (programmatic.current || disposedRef.current) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => void apply(), 450);
+      if (programmatic.current || closed) return;
+      clearTimeout(waiting?.timer);
+      waiting = { timer: setTimeout(() => void flush(false), 450), format: formatRef.current, session: sessionRef.current };
     });
     // Leaving the editor normalises the text back to the canonical form of the model.
-    ed.onDidBlurEditorText(() => void refresh(true));
+    ed.onDidBlurEditorText(() => void flush().then(() => refresh(true)));
     return () => {
+      closed = true;
+      void flush();
       disposedRef.current = true;
-      clearTimeout(timer);
       editor.current = undefined;
       if (hook) delete hook.code;
       ed.dispose();
@@ -200,8 +222,11 @@ export default function CodePane({ viewId, width = 420 }: { viewId: Id; width?: 
   useEffect(() => {
     const m = editor.current?.getModel();
     if (m) monaco.editor.setModelLanguage(m, format.language);
-    sessionRef.current = {};
-    void refresh(true);
+    // An edit in the previous language is applied before the text is replaced.
+    void flushRef.current?.().then(() => {
+      sessionRef.current = {};
+      return refresh(true);
+    });
   }, [format.id]);
   useEffect(() => monaco.editor.setTheme(theme === "dark" ? "vastitecture-dark" : "vastitecture-light"), [theme]);
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.4
 
 ### Security
 
@@ -67,6 +67,28 @@
 - `vastitecture apply` reports each broken rule once, `orbit simulate --weeks 0` runs week 0, and the MCP server answers
   a malformed message instead of stopping.
 - The plugin starter works through a linked command and with quotes in names.
+- Edits made while another folder is being opened are saved in the folder they belong to.
+- Code pane: an edit is applied when you leave the editor, close the pane or change the language, or you are told why not,
+  and languages from plugins appear at once.
+- Copying between views keeps places, sizes and containers; notes can be copied, cut and duplicated from the keyboard;
+  aligning works on boxes inside containers; and a layout that finishes late no longer replaces a newer one.
+- Shortcuts do nothing behind an open dialog, and nothing on the diagram can be changed while presenting.
+- Plugins: a refused plugin is not remembered or asked about again and again, each version is approved by itself, and Reload
+  reads the plugin from its folder.
+- A half-written comment no longer moves to the next element you select, and deleting a comment deletes its replies.
+- Fact sheets forget deleted rows and refuse annual costs that are not numbers. The roadmap skips dates it cannot read, and
+  capabilities that contain each other no longer freeze the capability map.
+- Panel buttons and shortcuts work from every page, discovery starts empty when you choose another connector, "Remove from
+  recent" works for folders, and choosing another theme removes a plugin theme's colours.
+- A click on a bend point or panel edge no longer moves it, and drags that the system interrupts stop.
+- Markdown export keeps both views when their names look alike. Failures to read a folder or the Git history are shown.
+- Git changes are found for files with accents or other special characters in their names, and in a workspace that is a
+  subfolder of the repository.
+- A damaged search index is rebuilt. Cloud commands stop after three minutes, or when their answer is far too large.
+- The window remembers its size from before it was maximised and no longer grows at each start.
+- Fewer file watchers in large folders, and a burst of changes on disk is read once.
+- Linux: secrets are sent to the keyring encrypted.
+- "Check for updates" says so when the build has no update key. The release workflow takes the public key from a variable.
 
 ## 0.8.3
 

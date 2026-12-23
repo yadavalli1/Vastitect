@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { installInBrowser, loadInstalledPlugins, loadPlugin, loaded, pluginsVersion, subscribePlugins, uninstall } from "../plugins";
+import { installInBrowser, loadInstalledPlugins, loaded, pluginsVersion, reloadPlugin, subscribePlugins, uninstall } from "../plugins";
 import { setDevMode, workspaceRoot } from "../pluginHostUi";
 import { toast, useApp } from "../state";
 import { pickFiles } from "../platform";
@@ -11,6 +11,7 @@ export function PluginsPage() {
   useSyncExternalStore(subscribePlugins, pluginsVersion);
   const devMode = useApp((s) => s.devMode);
   const list = [...loaded.values()];
+  const failed = (e: unknown) => toast(e instanceof Error ? e.message : String(e), "danger");
   const row = (p: (typeof list)[number]) => {
     const h = p.host.plugins.get(p.manifest.id)!;
     const perms = p.manifest.permissions ?? {};
@@ -24,7 +25,7 @@ export function PluginsPage() {
         <td>
           {p.origin !== "builtin" && (
             <span className="flex gap-1">
-              <button className="btn" onClick={() => void loadPlugin({ manifestJson: JSON.stringify(p.manifest), code: p.code!, origin: p.origin as never, dir: p.dir })}>{t("Reload")}</button>
+              <button className="btn" onClick={() => void reloadPlugin(p.manifest.id).catch(failed)}>{t("Reload")}</button>
               <button className="btn" onClick={() => uninstall(p.manifest.id)}>{p.origin === "browser" ? t("Remove") : t("Unload")}</button>
             </span>
           )}
@@ -36,7 +37,7 @@ export function PluginsPage() {
     <div className="page" data-testid="plugins-page">
       <PageHeader icon={Puzzle} title={t("Plugins")} description={t("Every notation, importer, exporter and connector is a plugin. Built-ins and third-party plugins use the same API and run in sandboxed workers. To install one, drop its folder into ~/.vastitecture/plugins or the workspace's .vastitecture/plugins, then press Rescan.")} />
       <div className="flex gap-2 items-center" style={{ marginBottom: 10 }}>
-        <button className="btn" onClick={() => void loadInstalledPlugins(workspaceRoot()).then(() => toast(t("Plugin folders rescanned")))}>{t("Rescan plugin folders")}</button>
+        <button className="btn" onClick={() => void loadInstalledPlugins(workspaceRoot()).then(() => toast(t("Plugin folders rescanned"))).catch(failed)}>{t("Rescan plugin folders")}</button>
         <button className="btn" onClick={async () => {
           const files = await pickFiles(".json,.js,.mjs", true);
           const manifest = files.find((f) => f.name === "plugin.json");
@@ -48,7 +49,7 @@ export function PluginsPage() {
             if (!code?.text) return toast(t("Select the plugin's plugin.json and its entry file together"));
             await installInBrowser(manifest.text, code.text);
           } catch (e) {
-            toast(e instanceof Error ? e.message : String(e));
+            failed(e);
           }
         }}>{t("Install from files…")}</button>
         <label className="flex items-center gap-2" style={{ marginLeft: 12 }}>

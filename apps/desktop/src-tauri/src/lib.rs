@@ -8,28 +8,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use vastitecture_shell as shell;
 
 mod http;
+mod watch;
 
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-struct WatcherHandle {
-    _watcher: RecommendedWatcher,
-    stop: Arc<AtomicBool>,
-}
-
-impl Drop for WatcherHandle {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -53,8 +42,17 @@ fn clamp_window_state(mut ws: WindowState) -> WindowState {
     ws
 }
 
+/// The state to remember after the window moved or changed size. While it is maximized or full screen,
+/// its position and size are not the ones to go back to, so the last normal ones stay.
+fn next_window_state(prev: Option<&WindowState>, now: WindowState) -> WindowState {
+    match prev {
+        Some(prev) if now.maximized => WindowState { maximized: true, ..prev.clone() },
+        _ => clamp_window_state(now),
+    }
+}
+
 struct AppState {
-    watcher: Arc<Mutex<Option<WatcherHandle>>>,
+    watcher: Arc<Mutex<Option<watch::Handle>>>,
     watcher_gen: Arc<AtomicU64>,
     search: Arc<Mutex<Option<(PathBuf, shell::SearchIndex)>>>,
     search_dirty: Arc<AtomicBool>,
@@ -78,7 +76,7 @@ impl Default for AppState {
             .filter(|a| !a.starts_with('-'))
             .and_then(|a| {
                 let p = PathBuf::from(&a);
-                p.is_dir().then(|| p.canonicalize().unwrap_or(p).to_string_lossy().to_string())
+                p.is_dir().then(|| shell::without_verbatim_prefix(&p.canonicalize().unwrap_or(p).to_string_lossy()))
             });
         Self {
             watcher: Arc::new(Mutex::new(None)),
@@ -182,11 +180,12 @@ async fn ws_read_all(app: AppHandle, state: State<'_, AppState>, root: String) -
 async fn apply(state: &AppState, root: String, writes: BTreeMap<String, String>, removes: Vec<String>) -> Result<Vec<String>, String> {
     let dirty = state.search_dirty.clone();
     in_folder(state, root, move |root| {
-        let changed = shell::apply_changes(root, &writes, &removes)?;
-        if !changed.is_empty() {
+        let changed = shell::apply_changes(root, &writes, &removes);
+        // Also after an error, which can come when part of the files is already in place.
+        if !matches!(&changed, Ok(c) if c.is_empty()) {
             dirty.store(true, Ordering::SeqCst);
         }
-        Ok(changed)
+        changed
     })
     .await
 }
@@ -206,7 +205,7 @@ async fn ws_apply_changes(state: State<'_, AppState>, root: String, writes: BTre
     apply(&state, root, writes, removes).await
 }
 
-/// Watch the workspace folder and emit a trailing-debounced "ws-changed" event (git pull, external editors).
+/// Watch the files of the workspace and emit a debounced "ws-changed" event (git pull, external editors).
 #[tauri::command]
 async fn ws_watch(app: AppHandle, state: State<'_, AppState>, root: String) -> Result<(), String> {
     lock_or_recover(&state.folders).check(Path::new(&root))?;
@@ -218,50 +217,19 @@ async fn ws_watch(app: AppHandle, state: State<'_, AppState>, root: String) -> R
     *lock_or_recover(&watcher_slot) = None;
 
     tauri::async_runtime::spawn_blocking(move || {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let tx_watcher = tx.clone();
-        let stop_watcher = stop.clone();
-        let dirty_watcher = search_dirty.clone();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if stop_watcher.load(Ordering::SeqCst) {
-                return;
-            }
-            let Ok(event) = res else { return };
-            let relevant = event.paths.iter().any(|p| {
-                let s = p.to_string_lossy().replace('\\', "/");
-                !s.contains("/.git/") && !s.contains("/.vastitecture/cache") && !s.ends_with(".tmp")
-            });
-            if relevant {
-                dirty_watcher.store(true, Ordering::SeqCst);
-                let _ = tx_watcher.send(());
-            }
-        })
-        .map_err(|e| e.to_string())?;
-        watcher.watch(Path::new(&root), RecursiveMode::Recursive).map_err(|e| e.to_string())?;
-
-        let stop_thread = stop.clone();
-        let gen_thread = gen_counter.clone();
-        std::thread::spawn(move || {
-            while rx.recv().is_ok() {
-                if stop_thread.load(Ordering::SeqCst) {
-                    return;
+        let current = gen_counter.clone();
+        let handle = watch::start(
+            Path::new(&root),
+            move || search_dirty.store(true, Ordering::SeqCst),
+            move || {
+                if current.load(Ordering::SeqCst) == gen {
+                    let _ = app.emit("ws-changed", ());
                 }
-                while rx.recv_timeout(Duration::from_millis(300)).is_ok() {
-                    if stop_thread.load(Ordering::SeqCst) {
-                        return;
-                    }
-                }
-                if stop_thread.load(Ordering::SeqCst) || gen_thread.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                let _ = app.emit("ws-changed", ());
-            }
-        });
-
+            },
+        )?;
         let mut guard = lock_or_recover(&watcher_slot);
         if gen_counter.load(Ordering::SeqCst) == gen {
-            *guard = Some(WatcherHandle { _watcher: watcher, stop });
+            *guard = Some(handle);
         }
         Ok(())
     })
@@ -436,15 +404,13 @@ async fn search(app: AppHandle, state: State<'_, AppState>, root: String, query:
         }
         let dirty = dirty_flag.swap(false, Ordering::SeqCst);
         let (_, index) = guard.as_mut().ok_or("Search index unavailable")?;
-        if switched || dirty {
-            // Keep the index marked stale if the sync fails, so the next search retries it.
-            let synced = shell::read_all(&root_path).and_then(|files| index.sync(&files));
-            if let Err(e) = synced {
-                dirty_flag.store(true, Ordering::SeqCst);
-                return Err(e);
+        if !switched && !dirty {
+            if let Ok(hits) = index.search(&query, 50) {
+                return Ok(hits);
             }
         }
-        index.search(&query, 50)
+        // Keep the index marked stale if this fails, so the next search tries again.
+        shell::read_all(&root_path).and_then(|files| index.sync_and_search(&files, &query, 50)).inspect_err(|_| dirty_flag.store(true, Ordering::SeqCst))
     })
     .await
 }
@@ -469,7 +435,7 @@ async fn install_skill(app: AppHandle, target: String) -> Result<String, String>
     tauri::async_runtime::spawn_blocking(move || {
         let skills = match target.as_str() {
             "claude" => home.join(".claude").join("skills"),
-            "codex" => std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("skills"),
+            "codex" => std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("skills"),
             _ => return Err(format!("Unknown agent {target}")),
         };
         let files: BTreeMap<String, String> = SKILL_FILES.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
@@ -747,6 +713,18 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     }
 }
 
+/// Whether this build carries the public key that updates are checked against. The repository holds a
+/// placeholder; the release workflow puts the real key in (docs/RELEASE-SIGNING.md).
+fn updater_configured(config: &tauri::Config) -> bool {
+    let key = config.plugins.0.get("updater").and_then(|u| u.get("pubkey")).and_then(|k| k.as_str()).unwrap_or_default();
+    !key.trim().is_empty() && !key.starts_with("REPLACE_WITH")
+}
+
+#[tauri::command]
+fn updates_available(app: AppHandle) -> bool {
+    updater_configured(app.config())
+}
+
 fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -804,7 +782,9 @@ pub fn run() {
             }
             #[cfg(desktop)]
             {
-                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                if updater_configured(app.config()) {
+                    app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                }
                 if let Ok(menu) = build_menu(app.handle()) {
                     let _ = app.set_menu(menu);
                     app.on_menu_event(|handle, event| {
@@ -829,10 +809,13 @@ pub fn run() {
                     if win.is_minimized().unwrap_or(false) {
                         return;
                     }
-                    let maximized = win.is_maximized().unwrap_or(false);
-                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
-                        let next = clamp_window_state(WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized });
-                        *lock_or_recover(&win_slot) = Some(next);
+                    let maximized = win.is_maximized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false);
+                    // The inner size, because that is what `set_size` sets: the outer one includes the title
+                    // bar and borders, so the window would grow by them at every start.
+                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+                        let mut slot = lock_or_recover(&win_slot);
+                        let next = next_window_state(slot.as_ref(), WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized });
+                        *slot = Some(next);
                     }
                 }
                 WindowEvent::CloseRequested { .. } => {
@@ -871,7 +854,8 @@ pub fn run() {
             reveal_folder,
             launch_path,
             log_event,
-            get_diagnostics
+            get_diagnostics,
+            updates_available
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vastitecture")
@@ -945,6 +929,27 @@ mod tests {
         let loaded = load_window_state(&dir).unwrap();
         assert_eq!(loaded, WindowState { x: 60, y: 60, width: 900, height: 600, maximized: true });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maximizing_keeps_the_size_to_go_back_to() {
+        let normal = WindowState { x: 100, y: 80, width: 1200, height: 800, maximized: false };
+        let full = WindowState { x: 0, y: 0, width: 2560, height: 1400, maximized: true };
+        let after = next_window_state(Some(&normal), full.clone());
+        assert_eq!(after, WindowState { maximized: true, ..normal.clone() });
+        assert_eq!(next_window_state(Some(&after), full.clone()), after);
+        assert_eq!(next_window_state(Some(&after), normal.clone()), normal);
+        assert_eq!(next_window_state(None, full.clone()), full);
+    }
+
+    #[test]
+    fn updates_need_a_real_public_key() {
+        let config = |key: &str| -> tauri::Config { serde_json::from_value(serde_json::json!({ "identifier": "x", "plugins": { "updater": { "pubkey": key } } })).unwrap() };
+        assert!(!updater_configured(&config("REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY")));
+        assert!(!updater_configured(&config("")));
+        assert!(updater_configured(&config("dW50cnVzdGVkIGNvbW1lbnQ")));
+        let shipped: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert!(shipped["plugins"]["updater"]["pubkey"].is_string(), "the release workflow replaces this value");
     }
 
     #[test]

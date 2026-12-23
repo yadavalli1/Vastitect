@@ -40,7 +40,7 @@ export function RoadmapPage() {
   const years = Array.from({ length: new Date(end).getFullYear() - first }, (_, i) => first + i);
   const segments = (e: Element) => {
     const d = e.lifecycle!.dates!;
-    const known = LIFECYCLE_PHASES.filter((p) => d[p]).map((p) => ({ p, at: Date.parse(d[p]!) })).sort((a, b) => a.at - b.at);
+    const known = LIFECYCLE_PHASES.filter((p) => d[p]).map((p) => ({ p, at: Date.parse(d[p]!) })).filter((k) => Number.isFinite(k.at)).sort((a, b) => a.at - b.at);
     return known.map((k, i) => ({ phase: k.p, from: k.at, to: k.p === "endOfLife" ? Math.min(end, k.at + 180 * DAY) : known[i + 1]?.at ?? end }));
   };
   return (
