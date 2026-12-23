@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { testConnection } from "@vastitecture/ai";
+import { offersModel, testConnection } from "@vastitecture/ai";
 import { aiFetch, aiSettings, useAiSettings } from "../ai";
 import { collectDiagnostics } from "../diagnostics";
 import { isTauri, saveFile, secrets } from "../platform";
@@ -8,7 +8,7 @@ import { DEFAULT_PLUGIN_TIMEOUTS, pluginTimeouts, usePluginTimeouts } from "../p
 import { model, setTheme, toast, useApp } from "../state";
 import { checkForUpdate } from "../updates";
 import { t } from "../i18n";
-import { ClipboardCopy, Download, KeyRound, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Wifi } from "lucide-react";
+import { ClipboardCopy, Download, KeyRound, Monitor, Moon, RefreshCw, Search, Settings as SettingsIcon, Sun, Wifi } from "lucide-react";
 import { PageHeader } from "../ui";
 
 export function SettingsPage() {
@@ -19,7 +19,10 @@ export function SettingsPage() {
   const [key, setKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
   const [keyError, setKeyError] = useState<string>();
-  const [testing, setTesting] = useState(false);
+  const [asking, setAsking] = useState<"test" | "models">();
+  const [models, setModels] = useState<string[]>();
+  const [typeModel, setTypeModel] = useState(false);
+  const [modelsStatus, setModelsStatus] = useState<{ ok: boolean; text: string }>();
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string }>();
   const [diagStatus, setDiagStatus] = useState<string>();
   const [updateStatus, setUpdateStatus] = useState<string>();
@@ -34,9 +37,12 @@ export function SettingsPage() {
     return () => testAbort.current?.abort();
   }, []);
 
-  const runTest = async () => {
-    setTesting(true);
+  /** Test the connection or find the models. Both ask the endpoint for its model list, so both fill the picker. */
+  const askEndpoint = async (what: "test" | "models") => {
+    const report = what === "test" ? setTestResult : setModelsStatus;
+    setAsking(what);
     setTestResult(undefined);
+    setModelsStatus(undefined);
     const ac = new AbortController();
     testAbort.current = ac;
     try {
@@ -44,24 +50,51 @@ export function SettingsPage() {
       const res = await testConnection({ baseUrl: ai.baseUrl, apiKey }, aiFetch, ac.signal);
       // Cancelled by the user: that is not a failed test.
       if (ac.signal.aborted) return;
-      if (res.ok) {
-        setTestResult({
+      if (!res.ok) {
+        report({ ok: false, text: res.error ?? t("Connection failed") });
+        return;
+      }
+      setModels(res.models);
+      setTypeModel(false);
+      if (what === "test") {
+        report({
           ok: true,
-          text: res.modelsCount !== undefined
-            ? t("Connected ({ms} ms, {count} models)", { ms: res.latencyMs, count: res.modelsCount })
+          text: res.models
+            ? t("Connected ({ms} ms, {count} models)", { ms: res.latencyMs, count: res.models.length })
             : t("Connected ({ms} ms)", { ms: res.latencyMs }),
         });
+      } else if (!res.models) {
+        report({ ok: false, text: t("The endpoint does not list its models. Type the model's name instead.") });
+      } else if (!res.models.length) {
+        report({ ok: false, text: t("The endpoint has no models yet. Install one, or type a name.") });
       } else {
-        setTestResult({ ok: false, text: res.error ?? t("Connection failed") });
+        report({ ok: true, text: t("Models found: {count}", { count: res.models.length }) });
       }
     } catch (e) {
       if (e instanceof Error && e.name === "AbortError") return;
-      setTestResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      report({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
-      testAbort.current = null;
-      setTesting(false);
+      // Another request may have started since this one was cancelled.
+      if (testAbort.current === ac) {
+        testAbort.current = null;
+        setAsking(undefined);
+      }
     }
   };
+
+  /** What one endpoint offers says nothing about another. */
+  const changeUrl = (baseUrl: string) => {
+    testAbort.current?.abort();
+    setModels(undefined);
+    setModelsStatus(undefined);
+    setTestResult(undefined);
+    aiSettings.set({ baseUrl });
+  };
+  const cancelButton = (
+    <button type="button" className="btn" onClick={() => testAbort.current?.abort()}>
+      {t("Cancel")}
+    </button>
+  );
 
   const diagPayload = () =>
     collectDiagnostics({
@@ -123,10 +156,31 @@ export function SettingsPage() {
         </p>
         <label className="flex items-center gap-2"><input type="checkbox" checked={ai.enabled} onChange={(e) => aiSettings.set({ enabled: e.target.checked })} /> {t("Enable the assistant")}</label>
         <label className="label" htmlFor="ai-url">{t("OpenAI-compatible base URL")}</label>
-        <input id="ai-url" className="input" value={ai.baseUrl} onChange={(e) => aiSettings.set({ baseUrl: e.target.value })} placeholder={t("https://api.openai.com/v1")} />
+        <input id="ai-url" className="input" value={ai.baseUrl} onChange={(e) => changeUrl(e.target.value)} placeholder={t("https://api.openai.com/v1")} />
         <p className="hint">{t("Examples: http://localhost:11434/v1 (Ollama), http://localhost:4000/v1 (LiteLLM), https://api.openai.com/v1")}</p>
         <label className="label" htmlFor="ai-model">{t("Model")}</label>
-        <input id="ai-model" className="input" value={ai.model} onChange={(e) => aiSettings.set({ model: e.target.value })} />
+        <div className="flex gap-2">
+          {models?.length && !typeModel ? (
+            <select id="ai-model" className="input" value={ai.model} onChange={(e) => aiSettings.set({ model: e.target.value })}>
+              {!models.includes(ai.model) && (
+                <option value={ai.model}>{offersModel(models, ai.model) ? ai.model : ai.model ? t("{model} (not in the endpoint's list)", { model: ai.model }) : t("Choose a model…")}</option>
+              )}
+              {models.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          ) : (
+            <input id="ai-model" className="input" value={ai.model} onChange={(e) => aiSettings.set({ model: e.target.value })} />
+          )}
+          <button type="button" className="btn" style={{ flex: "none" }} disabled={!!asking || !ai.baseUrl.trim()} onClick={() => void askEndpoint("models")}>
+            <Search size={14} strokeWidth={1.8} aria-hidden /> {asking === "models" ? t("Finding models…") : t("Find models")}
+          </button>
+          {asking === "models" && cancelButton}
+          {!!models?.length && (
+            <button type="button" className="btn" style={{ flex: "none" }} onClick={() => setTypeModel(!typeModel)}>
+              {typeModel ? t("Choose from the list") : t("Type a name")}
+            </button>
+          )}
+        </div>
+        {modelsStatus && <p role="status" className={modelsStatus.ok ? "hint" : "sev-error"} style={{ marginTop: 6 }} data-testid="ai-models-status">{modelsStatus.text}</p>}
         <label className="label" htmlFor="ai-key">{t("API key")}</label>
         <div className="flex gap-2">
           <input id="ai-key" className="input" type="password" autoComplete="off" value={key} placeholder={hasKey ? t("A key is stored") : t("Not needed for local models")} onChange={(e) => setKey(e.target.value)} />
@@ -168,14 +222,10 @@ export function SettingsPage() {
         {keyError && <p role="alert" className="callout danger" style={{ marginTop: 8 }}>{keyError}</p>}
         <p className="hint flex items-center gap-1"><KeyRound size={12} strokeWidth={1.8} aria-hidden /> {isTauri ? t("The key is stored in your operating system's keychain.") : t("In the browser build the key is kept in memory for this session only. Use the desktop app to store it in the OS keychain.")}</p>
         <div className="flex items-center gap-2 mt-3">
-          <button type="button" className="btn" disabled={testing || !ai.baseUrl.trim()} onClick={() => void runTest()}>
-            <Wifi size={14} strokeWidth={1.8} aria-hidden /> {testing ? t("Testing…") : t("Test connection")}
+          <button type="button" className="btn" disabled={!!asking || !ai.baseUrl.trim()} onClick={() => void askEndpoint("test")}>
+            <Wifi size={14} strokeWidth={1.8} aria-hidden /> {asking === "test" ? t("Testing…") : t("Test connection")}
           </button>
-          {testing && (
-            <button type="button" className="btn" onClick={() => testAbort.current?.abort()}>
-              {t("Cancel")}
-            </button>
-          )}
+          {asking === "test" && cancelButton}
           {testResult && (
             <span role="status" className={testResult.ok ? "badge ok" : "sev-error"} data-testid="ai-test-result">
               {testResult.text}

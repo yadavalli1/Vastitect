@@ -32,7 +32,22 @@ export interface ChatMessage {
 
 export class AiError extends Error {}
 
-export async function testConnection(cfg: Pick<AiConfig, "baseUrl" | "apiKey">, fetcher: Fetcher, signal?: AbortSignal): Promise<{ ok: boolean; latencyMs: number; modelsCount?: number; error?: string }> {
+/** The model names in a /models answer, sorted, or undefined when it is not a model list. */
+function modelNames(body: unknown): string[] | undefined {
+  // Most servers wrap the list in `data`; some send it bare, and Ollama sends `data: null` when nothing is installed.
+  const data = body && typeof body === "object" && "data" in body ? (body.data ?? []) : body;
+  if (!Array.isArray(data)) return undefined;
+  const ids = data.map((m: { id?: unknown } | null) => m?.id).filter((id): id is string => typeof id === "string" && !!id.trim());
+  return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+}
+
+/** Whether `model` is one of the names the endpoint listed. Ollama lists "llama3.1:latest" and also answers to "llama3.1". */
+export function offersModel(models: string[], model: string): boolean {
+  return models.includes(model) || models.includes(`${model}:latest`);
+}
+
+/** Ask the endpoint for its models: shows whether it can be reached, and what it offers (`models` is absent if it does not say). */
+export async function testConnection(cfg: Pick<AiConfig, "baseUrl" | "apiKey">, fetcher: Fetcher, signal?: AbortSignal): Promise<{ ok: boolean; latencyMs: number; models?: string[]; error?: string }> {
   const start = Date.now();
   const base = cfg.baseUrl.replace(/\/+$/, "");
   if (!base) return { ok: false, latencyMs: 0, error: "Base URL is required" };
@@ -46,8 +61,7 @@ export async function testConnection(cfg: Pick<AiConfig, "baseUrl" | "apiKey">, 
     if (res.status === 401 || res.status === 403) return { ok: false, latencyMs, error: "The endpoint rejected the API key" };
     if (res.status >= 400) return { ok: false, latencyMs, error: `HTTP ${res.status}: ${res.text.slice(0, 160)}` };
     try {
-      const body = JSON.parse(res.text) as { data?: unknown[] };
-      return { ok: true, latencyMs, modelsCount: Array.isArray(body.data) ? body.data.length : undefined };
+      return { ok: true, latencyMs, models: modelNames(JSON.parse(res.text)) };
     } catch {
       return { ok: true, latencyMs };
     }
