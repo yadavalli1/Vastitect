@@ -113,7 +113,7 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] Presentation mode, align/distribute
 - [x] ESLint (core purity, translatable text) and CI for lint, types, unit, UI and Rust tests
 - [x] Release workflow: macOS universal, Windows MSI, Linux AppImage and .deb, optional signing and updater
-- [ ] TODO (owner): signing certificates and the updater key as repository secrets; the updater public key in tauri.conf.json
+- [ ] TODO (owner): signing certificates and the updater key as repository secrets; the updater public key as a repository variable
 - [ ] TODO: the release workflow has not run on GitHub's macOS and Windows runners yet; only the Linux .deb was built locally
 - [x] Accessibility: keyboard navigation between connected elements, labels on every node and control, no colour-only meaning
 - [ ] TODO: a manual screen-reader pass with NVDA and VoiceOver (automated WCAG checks now pass in both themes)

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { equivalentTypes, type Element, type Id, type Workspace } from "@vastitecture/core";
+import { ancestors, equivalentTypes, type Element, type Id, type Workspace } from "@vastitecture/core";
 import { model, select, set, useModel } from "../state";
 import { t } from "../i18n";
 import { LayoutGrid } from "lucide-react";
@@ -76,9 +76,12 @@ export function CapabilitiesPage() {
     const capTypes = new Set(equivalentTypes(ws, "archimate:Capability"));
     const caps = Object.values(ws.elements).filter((e) => capTypes.has(e.type));
     const capIds = new Set(caps.map((c) => c.id));
+    // Files edited by hand can hold capabilities that contain each other: those are shown at the top level.
+    const inCycle = (c: Element) => !!c.parent && (c.parent === c.id || ancestors(ws, c.parent).includes(c.id));
+    const nested = (c: Element) => !!c.parent && capIds.has(c.parent) && !inCycle(c);
     const under = new Map<Id, Id[]>();
-    for (const c of caps) if (c.parent && capIds.has(c.parent)) under.set(c.parent, [...(under.get(c.parent) ?? []), c.id]);
-    const roots = caps.filter((c) => !c.parent || !capIds.has(c.parent)).sort((a, b) => a.name.localeCompare(b.name));
+    for (const c of caps) if (nested(c)) under.set(c.parent!, [...(under.get(c.parent!) ?? []), c.id]);
+    const roots = caps.filter((c) => !nested(c)).sort((a, b) => a.name.localeCompare(b.name));
     const appTypes = new Set(ws.mappings.find((m) => m.concept === "business-system") ? Object.values(ws.mappings.find((m) => m.concept === "business-system")!.members).flat() : ["archimate:ApplicationComponent"]);
     const values = new Map<Id, { v?: number; apps: Element[] }>();
     for (const c of caps) {

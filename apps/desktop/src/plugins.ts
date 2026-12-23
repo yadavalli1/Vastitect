@@ -99,6 +99,7 @@ let openRoot: string | undefined;
 /** Another workspace was opened: unload the plugins that came with the previous one and load this one's. */
 export function switchWorkspacePlugins(root: string | undefined) {
   openRoot = root;
+  declined.clear();
   for (const [id, p] of [...loaded]) if (p.origin === "workspace") unloadPlugin(id);
   if (isTauri) void loadInstalledPlugins(root, true).catch((e) => recordDiagnostic("warn", `Could not load plugins: ${e instanceof Error ? e.message : String(e)}`));
 }
@@ -125,9 +126,12 @@ const approved = (): string[] => {
 };
 const remember = (key: string) => localStorage.setItem(APPROVED, JSON.stringify([...new Set([...approved(), key])]));
 
-export type Approver = (manifest: PluginManifest, origin: string) => Promise<boolean>;
+/** `key` names exactly what is approved (see `approvalKey`): another version of the plugin is another question. */
+export type Approver = (manifest: PluginManifest, origin: string, key: string) => Promise<boolean>;
 let approver: Approver = async () => false;
 export const setApprover = (a: Approver) => void (approver = a);
+/** What the user said no to: not asked again until they rescan, or open a workspace. */
+const declined = new Set<string>();
 
 export function unloadPlugin(id: string) {
   const p = loaded.get(id);
@@ -145,7 +149,10 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
   if (loaded.get(manifest.id)?.origin === "builtin") throw new Error(`"${manifest.id}" is the id of a built-in plugin`);
   const key = await approvalKey(manifest, src.origin, src.code);
   if (!approved().includes(key)) {
-    if (!(await approver(manifest, src.origin))) throw new Error(`Plugin ${manifest.id} was not approved`);
+    if (!(await approver(manifest, src.origin, key))) {
+      declined.add(key);
+      throw new Error(`Plugin ${manifest.id} was not approved`);
+    }
     remember(key);
   }
   // Reading the folder and the approval take time, and the workspace may have been closed meanwhile.
@@ -192,16 +199,39 @@ const browserInstalled = (): PluginSource[] => {
 
 /** Web build: remember a plugin in browser storage (the desktop app reads plugin folders instead). */
 export async function installInBrowser(manifestJson: string, code: string) {
-  const manifest = parseManifest(manifestJson);
-  const list = browserInstalled().filter((p) => {
+  const { id } = parseManifest(manifestJson);
+  // Only a plugin that was accepted is remembered: a refused one would ask again at every start, and
+  // would have replaced the version that was installed.
+  const hosted = await loadPlugin({ manifestJson, code, origin: "browser" });
+  // Read after the approval: another plugin may have been installed meanwhile.
+  const others = browserInstalled().filter((p) => {
     try {
-      return parseManifest(p.manifestJson).id !== manifest.id;
+      return parseManifest(p.manifestJson).id !== id;
     } catch {
       return false;
     }
   });
-  localStorage.setItem(INSTALLED, JSON.stringify([...list, { manifestJson, code, origin: "browser" }]));
-  return loadPlugin({ manifestJson, code, origin: "browser" });
+  localStorage.setItem(INSTALLED, JSON.stringify([...others, { manifestJson, code, origin: "browser" }]));
+  return hosted;
+}
+
+/** Load a plugin again from where it is installed, with any changes made there. */
+export async function reloadPlugin(id: string) {
+  const p = loaded.get(id);
+  if (!p || p.origin === "builtin") return;
+  const idOf = (s: PluginSource) => {
+    try {
+      return parseManifest(s.manifestJson).id;
+    } catch {
+      return undefined;
+    }
+  };
+  const src = p.origin === "browser" ? browserInstalled().find((s) => idOf(s) === id) : (await tauriSources(openRoot)).find((s) => s.dir === p.dir);
+  if (!src) throw new Error(`${id} is no longer installed`);
+  const hosted = await loadPlugin(src);
+  // Its id was changed on disk: the plugin under the old one is gone.
+  if (idOf(src) !== id) unloadPlugin(id);
+  return hosted;
 }
 
 export function uninstall(id: string) {
@@ -245,6 +275,7 @@ export async function loadInstalledPlugins(workspaceRoot?: string, onlyChanged =
       present.add(parsed.id);
       const cur = loaded.get(parsed.id);
       if (onlyChanged && cur && cur.code === src.code && JSON.stringify(cur.manifest) === JSON.stringify(parsed)) continue;
+      if (onlyChanged && declined.has(await approvalKey(parsed, src.origin, src.code))) continue;
       await loadPlugin(src);
     } catch (e) {
       console.error(e);

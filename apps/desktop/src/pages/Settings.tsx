@@ -6,6 +6,7 @@ import { isTauri, saveFile, secrets } from "../platform";
 import { setDevMode } from "../pluginHostUi";
 import { DEFAULT_PLUGIN_TIMEOUTS, pluginTimeouts, usePluginTimeouts } from "../pluginTimeouts";
 import { model, setTheme, toast, useApp } from "../state";
+import { checkForUpdate } from "../updates";
 import { t } from "../i18n";
 import { ClipboardCopy, Download, KeyRound, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Wifi } from "lucide-react";
 import { PageHeader } from "../ui";
@@ -41,6 +42,8 @@ export function SettingsPage() {
     try {
       const apiKey = key || (await secrets.get("ai-api-key").catch(() => undefined));
       const res = await testConnection({ baseUrl: ai.baseUrl, apiKey }, aiFetch, ac.signal);
+      // Cancelled by the user: that is not a failed test.
+      if (ac.signal.aborted) return;
       if (res.ok) {
         setTestResult({
           ok: true,
@@ -217,8 +220,7 @@ export function SettingsPage() {
                 setUpdateStatus(t("Checking for updates…"));
                 setPendingUpdate(undefined);
                 try {
-                  const { check } = await import("@tauri-apps/plugin-updater");
-                  const update = await check();
+                  const update = await checkForUpdate();
                   if (!update) {
                     setUpdateStatus(t("You are up to date."));
                     return;

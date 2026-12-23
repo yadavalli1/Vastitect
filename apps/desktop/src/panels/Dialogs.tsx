@@ -113,7 +113,7 @@ export function WorkspaceDialog() {
             <Button
               size="sm"
               onClick={() => {
-                lastWorkspace.forget(failedRecent);
+                lastWorkspace.forget(`folder:${failedRecent}`);
                 setForgotten((f) => [...f, failedRecent]);
                 setFailedRecent(undefined);
                 setError(undefined);
@@ -179,7 +179,7 @@ export function WorkspaceDialog() {
                   icon={X}
                   label={t("Remove from recent")}
                   onClick={() => {
-                    lastWorkspace.forget(p);
+                    lastWorkspace.forget(`folder:${p}`);
                     setForgotten((f) => [...f, p]);
                   }}
                 />

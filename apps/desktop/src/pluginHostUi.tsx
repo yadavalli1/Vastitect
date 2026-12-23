@@ -8,7 +8,7 @@ import { t } from "./i18n";
 import { Button } from "./ui";
 
 interface PendingApproval {
-  id: string;
+  key: string;
   origin: string;
   manifest: PluginManifest;
   resolvers: ((ok: boolean) => void)[];
@@ -21,14 +21,14 @@ const notify = () => {
 };
 
 setApprover(
-  (manifest, origin) =>
+  (manifest, origin, key) =>
     new Promise((resolve) => {
-      const existing = queue.find((q) => q.id === manifest.id && q.origin === origin && JSON.stringify(q.manifest) === JSON.stringify(manifest));
+      const existing = queue.find((q) => q.key === key);
       if (existing) {
         existing.resolvers.push(resolve);
         return;
       }
-      queue.push({ id: manifest.id, origin, manifest, resolvers: [resolve] });
+      queue.push({ key, origin, manifest, resolvers: [resolve] });
       notify();
     }),
 );
@@ -85,12 +85,25 @@ export const workspaceRoot = () => {
 
 /** Developer mode: reload plugins whose files changed on disk. */
 let devTimer: ReturnType<typeof setInterval> | undefined;
+let devPolling = false;
+/** One look at the plugin folders at a time: one can take longer than the interval, for example while it asks for approval. */
+async function pollPlugins() {
+  if (devPolling) return;
+  devPolling = true;
+  try {
+    await loadInstalledPlugins(workspaceRoot(), true);
+  } catch (e) {
+    console.error("Could not check the plugin folders", e);
+  } finally {
+    devPolling = false;
+  }
+}
 export function setDevMode(on: boolean) {
   localStorage.setItem("vastitecture/dev", on ? "1" : "0");
   set({ devMode: on });
   clearInterval(devTimer);
   devTimer = undefined;
-  if (on && isTauri) devTimer = setInterval(() => void loadInstalledPlugins(workspaceRoot(), true), 2000);
+  if (on && isTauri) devTimer = setInterval(() => void pollPlugins(), 2000);
 }
 
 export function initDevMode() {

@@ -82,9 +82,19 @@ AppImage does not check the signature itself. Users check it with the AppImage `
 
 ## Auto-update key (separate from the above)
 
-`plugins.updater.pubkey` in `apps/desktop/src-tauri/tauri.conf.json` is still a placeholder. Generate a
-pair with `pnpm tauri signer generate`, put the public key there, and add `TAURI_SIGNING_PRIVATE_KEY` and
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. This only protects in-app updates; it does not replace OS signing.
+Until this key exists, the app says that in-app updates are not set up in this build. Generate a pair with
+`pnpm tauri signer generate` and keep a backup of the private key: installed apps accept updates signed
+with that key only.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY` | the private key |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
+| Variable | `TAURI_UPDATER_PUBLIC_KEY` | the public key (the content of the `.pub` file) |
+
+The workflow puts the public key into the build in place of the placeholder in
+`apps/desktop/src-tauri/tauri.conf.json`, and stops if only the private key is set. This only protects
+in-app updates; it does not replace OS signing.
 
 ## Checking a run
 

@@ -59,8 +59,8 @@ function ChangesTab() {
   const diff: PatchDiff | undefined = useMemo(() => (base ? diffWorkspaces(base.ws, ws) : undefined), [base, ws]);
   const git = isTauri && /^([/\\]|[A-Za-z]:)/.test(root);
   const load = async (label: string, files: Record<string, string> | undefined) => {
+    if (!files) return; // nothing was picked, or the reason why not is already shown
     setError(undefined);
-    if (!files) return;
     if (!files["vastitecture.yaml"]) return setError(t("That folder is not a Vastitecture workspace (no vastitecture.yaml)."));
     setBase({ label, ws: fromFiles(files).workspace });
   };
@@ -89,11 +89,19 @@ function ChangesTab() {
         {git && <button className="btn" onClick={() => void fromGit("HEAD", t("the last commit"))}>{t("Compare with the last commit")}</button>}
         {git && (
           <button className="btn" onClick={async () => {
-            const { invoke } = await import("@tauri-apps/api/core");
-            setCommits(await invoke("git_log", { root }));
+            setError(undefined);
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              setCommits(await invoke("git_log", { root }));
+            } catch (e) {
+              setError(String(e));
+            }
           }}>{t("Pick a commit…")}</button>
         )}
-        {canPickFolder() && <button className="btn" onClick={async () => void load(t("the chosen folder"), await pickWorkspaceFolder().catch((e) => void setError(String(e))))}>{t("Compare with a folder…")}</button>}
+        {canPickFolder() && <button className="btn" onClick={async () => {
+          setError(undefined);
+          await load(t("the chosen folder"), await pickWorkspaceFolder().catch((e) => void setError(e instanceof Error ? e.message : String(e))));
+        }}>{t("Compare with a folder…")}</button>}
       </div>
       {commits && (
         <select className="input mt-2" aria-label={t("Commit")} onChange={(e) => e.target.value && void fromGit(e.target.value, e.target.value)} defaultValue="">

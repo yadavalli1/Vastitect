@@ -1,9 +1,10 @@
-import { app, model, navBack, navForward, openViewTab, redo, registry, saveNow, set, setTheme, tidyWorkspaceFiles, toast, toggleInspector, toggleMinimap, toggleSidebar, toggleSnapGrid, undo } from "./state";
-import { alignSelection, addAnnotation, copySelection, cutSelection, deleteSelection, duplicateSelection, exportPng, exportSvg, pasteSelection, runLayout } from "./ops";
+import { app, model, navBack, navForward, openViewTab, redo, registry, saveNow, set, setTheme, tidyWorkspaceFiles, toast, toggleCode, toggleHistory, toggleInspector, toggleMinimap, toggleProblems, toggleSidebar, toggleSnapGrid, undo } from "./state";
+import { alignSelection, addAnnotation, copySelection, cutSelection, deleteSelection, duplicateSelection, exportPng, exportSvg, pasteSelection, runLayout, selectedAnnotations } from "./ops";
 import { collectDiagnostics } from "./diagnostics";
 import { t } from "./i18n";
 import { pages } from "./pages/registry";
 import { isTauri } from "./platform";
+import { checkForUpdate } from "./updates";
 
 export interface AppCommand {
   id: string;
@@ -23,7 +24,7 @@ export function commands(): AppCommand[] {
   const list: AppCommand[] = [
     { id: "undo", label: t("Undo"), keys: "Mod+Z", run: undo },
     { id: "redo", label: t("Redo"), keys: "Mod+Shift+Z", run: redo },
-    { id: "history", label: t("Toggle edit history"), run: () => set({ historyOpen: !s.historyOpen, ...(!s.historyOpen ? { chatOpen: false, inspectorOpen: true } : {}) }) },
+    { id: "history", label: t("Toggle edit history"), run: toggleHistory },
     { id: "save", label: t("Save now"), keys: "Mod+S", run: async () => void (await saveNow()) },
     { id: "versions", label: t("Compare saved versions…"), run: () => set({ versionsOpen: true }) },
     { id: "search", label: t("Search everything"), keys: "Mod+P", run: () => set({ searchOpen: true }) },
@@ -46,22 +47,22 @@ export function commands(): AppCommand[] {
         toast(t("Copied diagnostics"), "ok");
       },
     },
-    { id: "theme", label: s.theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme"), run: () => (document.documentElement.removeAttribute("style"), setTheme(s.theme === "dark" ? "light" : "dark")) },
+    { id: "theme", label: s.theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme"), run: () => setTheme(s.theme === "dark" ? "light" : "dark") },
     { id: "toggle-sidebar", label: t("Toggle sidebar"), keys: "Mod+\\", run: () => toggleSidebar() },
     { id: "toggle-inspector", label: t("Toggle inspector"), keys: "Mod+Shift+\\", run: () => toggleInspector() },
     { id: "toggle-minimap", label: t("Toggle minimap"), run: () => toggleMinimap() },
     { id: "toggle-snap", label: t("Toggle snap grid"), run: () => toggleSnapGrid() },
-    { id: "code", label: t("Toggle diagram as code"), keys: "Mod+E", run: () => set({ codeOpen: !s.codeOpen }) },
-    { id: "problems", label: t("Toggle problems panel"), keys: "Mod+J", run: () => set({ problemsOpen: !s.problemsOpen }) },
+    { id: "code", label: t("Toggle diagram as code"), keys: "Mod+E", run: toggleCode },
+    { id: "problems", label: t("Toggle problems panel"), keys: "Mod+J", run: toggleProblems },
     { id: "present", label: t("Toggle presentation mode"), keys: "Mod+Shift+P", run: () => set({ presenting: !s.presenting }) },
     { id: "focus", label: t("Toggle focus mode"), run: () => set({ focus: !s.focus }) },
     { id: "impact-used", label: t("Impact highlight: what depends on the selection"), run: () => set({ impact: s.impact === "usedBy" ? null : "usedBy" }) },
     { id: "impact-deps", label: t("Impact highlight: what the selection depends on"), run: () => set({ impact: s.impact === "dependsOn" ? null : "dependsOn" }) },
     { id: "fit", label: t("Zoom to fit"), keys: "Mod+0", run: () => void window.dispatchEvent(new CustomEvent("vastitecture:fit")) },
-    { id: "copy", label: t("Copy selection"), keys: "Mod+C", run: () => void copySelection() },
-    { id: "cut", label: t("Cut selection"), keys: "Mod+X", run: () => cutSelection() },
+    { id: "copy", label: t("Copy selection"), keys: "Mod+C", run: () => void copySelection(selectedAnnotations()) },
+    { id: "cut", label: t("Cut selection"), keys: "Mod+X", run: () => cutSelection(selectedAnnotations()) },
     { id: "paste", label: t("Paste"), keys: "Mod+V", run: () => pasteSelection() },
-    { id: "duplicate", label: t("Duplicate selection"), keys: "Mod+D", run: () => duplicateSelection() },
+    { id: "duplicate", label: t("Duplicate selection"), keys: "Mod+D", run: () => duplicateSelection(selectedAnnotations()) },
     { id: "delete", label: t("Delete selection"), run: () => deleteSelection() },
     { id: "delete-model", label: t("Delete selection from the model"), run: () => deleteSelection(true) },
     ...(["left", "right", "top", "bottom", "hcenter", "vcenter", "hspace", "vspace"] as const).map((m) => ({
@@ -97,8 +98,7 @@ export function commands(): AppCommand[] {
       label: t("Check for updates"),
       async run() {
         try {
-          const { check } = await import("@tauri-apps/plugin-updater");
-          const update = await check();
+          const update = await checkForUpdate();
           if (!update) return toast(t("You have the latest version"), "ok");
           toast(t("Downloading version {version}…", { version: update.version }), "info");
           await update.downloadAndInstall();
@@ -112,35 +112,42 @@ export function commands(): AppCommand[] {
   return list;
 }
 
+/** Keys that change the model: they do nothing while presenting (C, copy, is not one of them). */
+const EDIT_KEYS = ["z", "y", "x", "v", "d"];
+
 /** Global keyboard shortcuts. Returns true when handled. */
 export function handleShortcut(e: KeyboardEvent): boolean {
+  const s = app.getState();
   const inField = (e.target as HTMLElement)?.closest?.("input, textarea, select, [contenteditable], .monaco-editor");
-  if (e.altKey && !e.ctrlKey && !e.metaKey && !inField) {
-    if (e.key === "ArrowLeft") return (navBack(), true);
-    if (e.key === "ArrowRight") return (navForward(), true);
+  // Behind an open dialog nothing may change or open. Its own shortcut still closes it.
+  const dialog = !!document.querySelector("[role='dialog'], [role='alertdialog']");
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !inField && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    if (!dialog) (e.key === "ArrowLeft" ? navBack : navForward)();
+    return true;
   }
   const mod = e.ctrlKey || e.metaKey;
   if (!mod) {
-    if (e.key === "Escape" && app.getState().presenting) return (set({ presenting: false }), true);
-    if (!inField && !e.altKey && e.key === "?") return (set({ shortcutsOpen: !app.getState().shortcutsOpen }), true);
+    if (e.key === "Escape" && s.presenting && !dialog) return (set({ presenting: false }), true);
+    if (!inField && !e.altKey && e.key === "?" && (!dialog || s.shortcutsOpen)) return (set({ shortcutsOpen: !s.shortcutsOpen }), true);
     return false;
   }
   const k = e.key.toLowerCase();
-  if (k === "k") return (set({ commandOpen: !app.getState().commandOpen }), true);
+  if (k === "k") return (!dialog || s.commandOpen ? set({ commandOpen: !s.commandOpen }) : undefined, true);
   if (k === "s") return (void saveNow(), true);
-  if (k === "p" && !e.shiftKey) return (set({ searchOpen: !app.getState().searchOpen }), true);
+  if (k === "p" && !e.shiftKey) return (!dialog || s.searchOpen ? set({ searchOpen: !s.searchOpen }) : undefined, true);
   if (inField) return false;
+  // Copying selected text works anywhere.
+  if (k === "c" && window.getSelection()?.toString()) return false;
+  const combo = `Mod+${e.shiftKey ? "Shift+" : ""}${k.toUpperCase()}`;
+  // Still handled, so that the browser does not act on the key instead (print, bookmark, close the tab).
+  if (dialog) return k === "y" || commands().some((c) => c.keys === combo);
+  if (s.presenting && EDIT_KEYS.includes(k)) return true;
   if (e.code === "Backslash" || e.key === "\\" || e.key === "|") {
     if (e.shiftKey) toggleInspector();
     else toggleSidebar();
     return true;
   }
-  if (["c", "x", "v", "d"].includes(k)) {
-    const s = app.getState();
-    if (s.page !== "diagram" || !s.activeView) return false;
-    if (k === "c" && window.getSelection()?.toString()) return false;
-  }
-  const combo = `Mod+${e.shiftKey ? "Shift+" : ""}${k.toUpperCase()}`;
+  if (["c", "x", "v", "d"].includes(k) && (s.page !== "diagram" || !s.activeView)) return false;
   if (k === "y") return (redo(), true);
   const cmd = commands().find((c) => c.keys === combo);
   if (!cmd) return false;
