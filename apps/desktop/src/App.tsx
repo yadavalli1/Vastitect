@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { Button, EmptyState, IconButton, MOD, Menu, PageHeader, ResizeHandle, Tooltip, TooltipProvider } from "./ui";
 import type { Id } from "@vastitecture/core";
-import { app, closeViewTab, model, navBack, navForward, openViewTab, redo, registry, saveNow, select, set, setTheme, toast, toggleInspector, toggleMinimap, toggleSidebar, toggleSnapGrid, undo, useApp, useModel, useRegistryVersion } from "./state";
+import { app, chatShown, closeViewTab, historyShown, model, navBack, navForward, openViewTab, redo, registry, saveNow, select, set, setTheme, toast, toggleChat, toggleCode, toggleHistory, toggleInspector, toggleMinimap, toggleProblems, toggleSidebar, toggleSnapGrid, undo, useApp, useModel, useRegistryVersion } from "./state";
 import { exportPng, exportSvg, registerLayouts, runLayout, alignSelection } from "./ops";
 import { handleShortcut } from "./commands";
 import { Canvas } from "./canvas/Canvas";
@@ -279,11 +279,8 @@ function TitleBar({ problemCount, infoCount }: { problemCount: number; infoCount
         <IconButton
           icon={History}
           label={t("Edit history")}
-          pressed={s.historyOpen && !s.chatOpen && s.inspectorOpen}
-          onClick={() => {
-            const next = !(s.historyOpen && s.inspectorOpen);
-            set({ historyOpen: next, ...(next ? { chatOpen: false, inspectorOpen: true, page: "diagram" } : {}) });
-          }}
+          pressed={historyShown(s)}
+          onClick={toggleHistory}
         />
       </div>
       <span style={{ flex: 1 }} />
@@ -300,18 +297,15 @@ function TitleBar({ problemCount, infoCount }: { problemCount: number; infoCount
         icon={CircleAlert}
         // The badge counts errors and warnings; the label gives the same total as the Problems panel.
         label={infoCount ? t("Problems ({count}): {issues} errors and warnings, {info} info", { count: problemCount + infoCount, issues: problemCount, info: infoCount }) : t("Problems ({count})", { count: problemCount })}
-        pressed={s.problemsOpen}
-        onClick={() => set({ problemsOpen: !s.problemsOpen, page: "diagram" })}
+        pressed={s.page === "diagram" && s.problemsOpen}
+        onClick={toggleProblems}
         badge={problemCount ? <span className="count danger" style={{ position: "absolute", top: -3, right: -5, transform: "scale(.85)" }}>{problemCount}</span> : undefined}
       />
       <IconButton
         icon={MessageSquare}
         label={t("Assistant chat")}
-        pressed={s.chatOpen && s.inspectorOpen}
-        onClick={() => {
-          const next = !(s.chatOpen && s.inspectorOpen);
-          set({ chatOpen: next, ...(next ? { historyOpen: false, inspectorOpen: true } : {}) });
-        }}
+        pressed={chatShown(s)}
+        onClick={toggleChat}
       />
       <IconButton icon={s.theme === "dark" ? Sun : Moon} label={t("Toggle theme")} onClick={() => setTheme(s.theme === "dark" ? "light" : "dark")} />
       <Menu
@@ -355,7 +349,7 @@ function DiagramBar({ viewId }: { viewId: Id }) {
       <IconButton size="sm" icon={ArrowDownRight} label={t("Depends on")} pressed={s.impact === "dependsOn"} onClick={() => set({ impact: s.impact === "dependsOn" ? null : "dependsOn" })} />
       <IconButton size="sm" icon={Focus} label={t("Focus")} pressed={s.focus} onClick={() => set({ focus: !s.focus })} />
       <span className="toolbar-sep" />
-      <IconButton size="sm" icon={CodeXml} label={t("Code")} pressed={s.codeOpen} onClick={() => set({ codeOpen: !s.codeOpen })} />
+      <IconButton size="sm" icon={CodeXml} label={t("Code")} pressed={s.codeOpen} onClick={toggleCode} />
       <IconButton size="sm" icon={Presentation} label={t("Present")} onClick={() => set({ presenting: true })} />
       {extensions.toolbar.map((T, i) => <T key={i} />)}
     </div>
@@ -515,8 +509,8 @@ export function App() {
         else if (id === "menu:page:settings") set({ page: "settings" });
         else if (id === "menu:command-palette") set({ commandOpen: true });
         else if (id === "menu:search") set({ searchOpen: true });
-        else if (id === "menu:code") set({ codeOpen: !st.codeOpen });
-        else if (id === "menu:problems") set({ problemsOpen: !st.problemsOpen, page: "diagram" });
+        else if (id === "menu:code") toggleCode();
+        else if (id === "menu:problems") toggleProblems();
         else if (id === "menu:theme") setTheme(st.theme === "dark" ? "light" : "dark");
         else if (id === "menu:present") set({ presenting: !st.presenting });
         else if (id === "menu:about") setAbout(true);

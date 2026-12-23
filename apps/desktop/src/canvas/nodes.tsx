@@ -31,6 +31,25 @@ function RenameInput({ id, name }: { id: Id; name: string }) {
     if (app.getState().renaming === id) set({ renaming: undefined });
     focusCanvas();
   };
+  // The canvas may hide or remount a freshly created node while it measures it, which blurs the field;
+  // that must not end the rename. If the field is still here afterwards it gets the focus back, unless
+  // the user moved on to something else, which ends the rename as at any other time.
+  const settle = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(settle.current), []);
+  const latest = useRef(done);
+  latest.current = done;
+  const onBlur = () => {
+    if (!ref.current?.isConnected) return;
+    const early = 300 - (performance.now() - mounted.current);
+    if (early <= 0) return done(true);
+    clearTimeout(settle.current);
+    settle.current = setTimeout(() => {
+      const field = ref.current;
+      if (!field?.isConnected || document.activeElement === field) return;
+      if (document.activeElement && document.activeElement !== document.body) latest.current(true);
+      else field.focus();
+    }, early);
+  };
   return (
     <input
       ref={ref}
@@ -40,8 +59,7 @@ function RenameInput({ id, name }: { id: Id; name: string }) {
       style={{ pointerEvents: "all", textAlign: "center", fontWeight: 600, color: "var(--text)" }}
       value={value}
       onChange={(e) => setValue(e.target.value)}
-      // The canvas may remount a freshly created node once it is measured; that must not end the rename.
-      onBlur={() => performance.now() - mounted.current > 300 && ref.current?.isConnected && done(true)}
+      onBlur={onBlur}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Enter") done(true);
@@ -61,6 +79,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
   const renaming = useApp((s) => s.renaming === id);
   const { highlight, overlay } = useContext(CanvasContext);
   const connecting = useConnection((c) => c.inProgress);
+  const presenting = useApp((s) => s.presenting);
   if (!el) return null;
   const w = width ?? 150;
   const h = height ?? 80;
@@ -79,7 +98,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
   return (
     <div className={`vnode${dim ? " dim" : ""}${overlay?.elements[id] ? ` tone-${overlay.elements[id].tone}` : ""}`} role="group" aria-label={label} data-element={id} data-type={type}>
       <NodeResizer
-        isVisible={!!selected}
+        isVisible={!!selected && !presenting}
         minWidth={40}
         minHeight={30}
         onResizeEnd={(_, p) =>
@@ -156,6 +175,7 @@ export type NoteNodeType = Node<{ viewId: Id; kind: string; text: string }, "ann
 
 export const AnnotationNode = memo(function AnnotationNode({ id, data, selected, width, height }: NodeProps<NoteNodeType>) {
   const [editing, setEditing] = useState(false);
+  const presenting = useApp((s) => s.presenting);
   const annId = id.startsWith("ann:") ? id.slice(4) : id;
   const update = (patch: object) => {
     const cur = model.state.views[data.viewId]?.annotations.find((a) => a.id === annId);
@@ -169,9 +189,9 @@ export const AnnotationNode = memo(function AnnotationNode({ id, data, selected,
         ? { borderRadius: "var(--radius)", boxShadow: "var(--shadow-sm)" }
         : {};
   return (
-    <div className={cls} style={{ width: width ?? 160, height: height ?? 60, padding: 8, fontSize: 12, whiteSpace: "pre-wrap", ...style }} onDoubleClick={() => setEditing(true)} aria-label={t("Annotation")}>
+    <div className={cls} style={{ width: width ?? 160, height: height ?? 60, padding: 8, fontSize: 12, whiteSpace: "pre-wrap", ...style }} onDoubleClick={() => !presenting && setEditing(true)} aria-label={t("Annotation")}>
       <NodeResizer
-        isVisible={!!selected}
+        isVisible={!!selected && !presenting}
         minWidth={40}
         minHeight={20}
         onResizeEnd={(_, p) => update({ x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}

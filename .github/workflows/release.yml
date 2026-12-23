@@ -24,8 +24,8 @@ name: Release
 #       secrets WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD
 #   Linux (GPG signature embedded in the AppImage, and SHA256SUMS.txt.asc):
 #     secrets LINUX_GPG_PRIVATE_KEY (ASCII-armoured), LINUX_GPG_PASSPHRASE
-#   Updater: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD, and the matching public key
-#            in apps/desktop/src-tauri/tauri.conf.json (plugins.updater.pubkey)
+#   Updater: secrets TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD, and the matching public
+#            key as variable TAURI_UPDATER_PUBLIC_KEY
 
 on:
   push:
@@ -191,9 +191,15 @@ jobs:
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo 'UPDATER_CONFIG={"bundle":{"createUpdaterArtifacts":true}}' >> "$GITHUB_ENV"
+            # The app checks every update against this key: without it, signed updates could never be installed.
+            if ! [[ "$TAURI_UPDATER_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{40,}=*$ ]]; then
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY is set, but the variable TAURI_UPDATER_PUBLIC_KEY is missing or is not a public key (see docs/RELEASE-SIGNING.md)."
+              exit 1
+            fi
+            echo "UPDATER_CONFIG={\"bundle\":{\"createUpdaterArtifacts\":true},\"plugins\":{\"updater\":{\"pubkey\":\"$TAURI_UPDATER_PUBLIC_KEY\"}}}" >> "$GITHUB_ENV"
           else
             echo 'UPDATER_CONFIG={}' >> "$GITHUB_ENV"
             echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: building without auto-update artifacts."

@@ -1,8 +1,9 @@
-import { memo, useContext, useState } from "react";
+import { memo, useContext, useEffect, useRef, useState } from "react";
 import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeProps } from "@xyflow/react";
 import type { Id } from "@vastitecture/core";
 import { dashArray, edgePoints, endLabelPoint, markerGeom, midPoint, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
-import { dispatch, model, registry, useModel } from "../state";
+import { dispatch, model, registry, useApp, useModel } from "../state";
+import { followPointer } from "../ui";
 import { t } from "../i18n";
 import { CanvasContext } from "./context";
 
@@ -47,7 +48,10 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
   const rel = useModel((ws) => (data?.relationship ? ws.relationships[data.relationship] : undefined));
   const { highlight, overlay } = useContext(CanvasContext);
   const rf = useReactFlow();
+  const presenting = useApp((st) => st.presenting);
   const [dragWps, setDragWps] = useState<Point[] | null>(null);
+  const stopDrag = useRef<() => void>();
+  useEffect(() => () => stopDrag.current?.(), []);
 
   if (!s || !tg) return null;
   const rect = (n: NonNullable<typeof s>) => ({
@@ -75,7 +79,7 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
     : [data?.order !== undefined ? `${data.order}.` : "", rel?.label ?? "", rel?.technology ? `[${rel.technology}]` : ""].filter(Boolean).join(" ");
   const ends = def?.endLabels;
   const d = pointsToPath(pts);
-  const canEditWaypoints = !data?.implied && !!data?.relationship && !!data?.viewId;
+  const canEditWaypoints = !presenting && !data?.implied && !!data?.relationship && !!data?.viewId;
 
   const onAddWaypoint = (e: React.MouseEvent) => {
     if (!canEditWaypoints) return;
@@ -123,24 +127,26 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
                 e.preventDefault();
                 e.stopPropagation();
                 const base = [...(data.waypoints ?? [])];
-                let latest = base;
-                const onMove = (ev: PointerEvent) => {
-                  const flowPos = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
-                  latest = base.map((p, idx) => (idx === i ? { x: Math.round(flowPos.x), y: Math.round(flowPos.y) } : p));
-                  setDragWps(latest);
-                };
-                const onUp = () => {
-                  window.removeEventListener("pointermove", onMove);
-                  window.removeEventListener("pointerup", onUp);
-                  setDragWps(null);
-                  const view = model.state.views[data.viewId!];
-                  const cur = view?.edges.find((edge) => edge.relationship === data.relationship);
-                  if (cur && latest.length) {
-                    dispatch({ type: "putEdge", view: data.viewId!, edge: { ...cur, waypoints: latest } }, t("Move bend point"));
-                  }
-                };
-                window.addEventListener("pointermove", onMove);
-                window.addEventListener("pointerup", onUp);
+                const from = { x: e.clientX, y: e.clientY };
+                let latest: Point[] | undefined;
+                stopDrag.current?.();
+                stopDrag.current = followPointer(
+                  e.pointerId,
+                  (ev) => {
+                    // A click is not a move: the point would jump to where the pointer happens to be.
+                    if (!latest && Math.hypot(ev.clientX - from.x, ev.clientY - from.y) < 3) return;
+                    const flowPos = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
+                    latest = base.map((p, idx) => (idx === i ? { x: Math.round(flowPos.x), y: Math.round(flowPos.y) } : p));
+                    setDragWps(latest);
+                  },
+                  (released) => {
+                    setDragWps(null);
+                    if (!released || !latest || (latest[i].x === base[i].x && latest[i].y === base[i].y)) return;
+                    const view = model.state.views[data.viewId!];
+                    const cur = view?.edges.find((edge) => edge.relationship === data.relationship);
+                    if (cur) dispatch({ type: "putEdge", view: data.viewId!, edge: { ...cur, waypoints: latest } }, t("Move bend point"));
+                  },
+                );
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation();

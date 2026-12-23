@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { LIFECYCLE_PHASES, searchElements, type Element, type Id, type PropertyDef, type Table, type Workspace } from "@vastitecture/core";
-import { dispatch, model, registry, select, set, useApp, useModel, useRegistryVersion } from "../state";
+import { dispatch, model, registry, select, set, toast, useApp, useModel, useRegistryVersion } from "../state";
 import { phaseLabel } from "../panels/Properties";
 import { TableExport } from "./Reports";
 import { showOnCanvas } from "./Insights";
@@ -22,7 +22,7 @@ function Cell({ value, onCommit, def, label }: { value: string; onCommit(v: stri
         {def.options?.map((o) => <option key={o}>{o}</option>)}
       </select>
     );
-  return <input aria-label={label} value={v} type={def?.type === "number" ? "number" : "text"} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onCommit(v)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />;
+  return <input aria-label={label} value={v} type={def?.type === "number" ? "number" : "text"} onChange={(e) => setV(e.target.value)} onBlur={(e) => (def?.type === "number" && (e.target.validity.badInput || !Number.isFinite(Number(v))) ? setV(value) : v !== value && onCommit(v))} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />;
 }
 
 /** The inventory: every element as a fact sheet row, editable in place, filterable and bulk-editable. */
@@ -33,7 +33,9 @@ export function FactSheetsPage() {
   const selection = useApp((s) => s.selection.elements);
   const [q, setQ] = useState("");
   const [types, setTypes] = useState<string[]>([]);
-  const [checked, setChecked] = useState<Set<Id>>(new Set());
+  const [ticked, setChecked] = useState<Set<Id>>(new Set());
+  // An element that was deleted (here, by undo, or on disk) is no longer selected.
+  const checked = useMemo(() => new Set([...ticked].filter((id) => elements[id])), [ticked, elements]);
   const [bulk, setBulk] = useState<{ field: string; value: string }>({ field: "owner", value: "" });
   const [saveOpen, setSaveOpen] = useState(false);
   const [filterName, setFilterName] = useState("");
@@ -58,7 +60,9 @@ export function FactSheetsPage() {
     rowIds: rows.map((e) => e.id),
   };
   const all = rows.length > 0 && rows.every((e) => checked.has(e.id));
+  const bulkDef = portfolio.find((d) => d.key === bulk.field);
   const applyBulk = () => {
+    if (bulkDef?.type === "number" && !Number.isFinite(Number(bulk.value))) return toast(t("{field} must be a number", { field: bulkDef.label }), "warn");
     const targets = rows.filter((e) => checked.has(e.id));
     const cmds = targets.map((e) => {
       const f = bulk.field;
@@ -73,7 +77,6 @@ export function FactSheetsPage() {
     });
     dispatch(cmds, t("Bulk edit {count} elements", { count: cmds.length }));
   };
-  const bulkDef = portfolio.find((d) => d.key === bulk.field);
   // Mark the filtered (or checked) elements on the diagrams; the marks follow later edits. Checked rows
   // are marked as checked, whether or not the current filter still shows them, so the title's count
   // and the marks agree.

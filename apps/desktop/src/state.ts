@@ -199,6 +199,19 @@ export function toggleSnapGrid(snap?: boolean) {
   set({ snapGrid: next });
 }
 
+/**
+ * The panels beside and below the diagram show only on the diagram page, so opening one goes there. One
+ * that is switched on but out of sight (another page, or the inspector shows something else) is opened, not
+ * switched off.
+ */
+const inInspector = (s: AppState) => s.page === "diagram" && s.inspectorOpen;
+export const historyShown = (s: AppState) => inInspector(s) && s.historyOpen && !s.chatOpen;
+export const chatShown = (s: AppState) => inInspector(s) && s.chatOpen;
+export const toggleHistory = () => set(historyShown(app.getState()) ? { historyOpen: false } : { historyOpen: true, chatOpen: false, inspectorOpen: true, page: "diagram" });
+export const toggleChat = () => set(chatShown(app.getState()) ? { chatOpen: false } : { chatOpen: true, historyOpen: false, inspectorOpen: true, page: "diagram" });
+export const toggleCode = () => set({ codeOpen: !(app.getState().page === "diagram" && app.getState().codeOpen), page: "diagram" });
+export const toggleProblems = () => set({ problemsOpen: !(app.getState().page === "diagram" && app.getState().problemsOpen), page: "diagram" });
+
 /** Open a view in the diagram page, tracking tabs and Back/Forward history. */
 export function openViewTab(id: Id, opts?: { from?: Id; replaceHistory?: boolean }) {
   if (!model.state.views[id]) return;
@@ -554,13 +567,13 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
   performance.mark("vastitecture:open-start");
   // Finish (or flush) the current workspace's save first, so a pending autosave can never write the
   // old model into the folder being opened, and never switch away silently if saving failed.
-  if (persister && app.getState().conflicts.length) throw new Error(t("Some files changed on disk while you were editing them. Resolve the conflicts before switching workspace."));
-  if (persister && (editSeq > savedSeq || app.getState().saveState !== "saved")) {
-    const ok = await saveNow();
-    if (!ok) throw new Error(t("Could not save the current workspace before switching. Fix or retry the save first."));
-  } else {
-    await folderWork;
-  }
+  const unsaved = () => !!persister && (app.getState().conflicts.length > 0 || editSeq > savedSeq || app.getState().saveState !== "saved");
+  const saveCurrent = async () => {
+    if (app.getState().conflicts.length) throw new Error(t("Some files changed on disk while you were editing them. Resolve the conflicts before switching workspace."));
+    if (!(await saveNow())) throw new Error(t("Could not save the current workspace before switching. Fix or retry the save first."));
+  };
+  if (unsaved()) await saveCurrent();
+  else await folderWork;
 
   // Stage load + initial write on a local Persister BEFORE mutating module state so a failed open
   // leaves the previous workspace intact.
@@ -574,6 +587,10 @@ export async function openWorkspace(fs: WorkspaceFS, initial?: Workspace) {
       throw new Error(t("Could not write the workspace to {place}: {error}", { place: fs.label, error: explainFsError(e) }));
     }
   }
+
+  // Reading a large or slow folder takes time, in which the current workspace can still be edited.
+  // Nothing may wait between this check and the switch below.
+  while (unsaved()) await saveCurrent();
 
   clearTimeout(saveTimer);
   saveTimer = undefined;
@@ -710,7 +727,10 @@ export async function boot() {
 export function setTheme(pref: ThemePref) {
   localStorage.setItem("vastitecture/theme", pref);
   const theme = resolveTheme(pref);
-  document.documentElement.dataset.theme = theme;
+  const root = document.documentElement;
+  // The colours of a plugin's theme are set on the page itself and would win over any other theme.
+  for (const name of [...root.style]) if (name.startsWith("--")) root.style.removeProperty(name);
+  root.dataset.theme = theme;
   set({ themePref: pref, theme });
 }
 
