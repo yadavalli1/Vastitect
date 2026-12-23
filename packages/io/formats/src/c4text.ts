@@ -1,4 +1,5 @@
 import { makeElement, makeRelationship, makeView, type Element, type Id, type ModelPatch, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
+import { nodesByParent } from "./nesting";
 
 /**
  * Mermaid C4 diagrams and C4-PlantUML share one macro language:
@@ -10,10 +11,10 @@ const MACROS: Record<string, { type: string; external?: boolean; db?: boolean; q
   person_ext: { type: "c4:Person", external: true, tech: false },
   system: { type: "c4:SoftwareSystem", tech: false },
   system_ext: { type: "c4:SoftwareSystem", external: true, tech: false },
-  systemdb: { type: "c4:SoftwareSystem", tech: false },
-  systemdb_ext: { type: "c4:SoftwareSystem", external: true, tech: false },
-  systemqueue: { type: "c4:SoftwareSystem", tech: false },
-  systemqueue_ext: { type: "c4:SoftwareSystem", external: true, tech: false },
+  systemdb: { type: "c4:SoftwareSystem", db: true, tech: false },
+  systemdb_ext: { type: "c4:SoftwareSystem", db: true, external: true, tech: false },
+  systemqueue: { type: "c4:SoftwareSystem", queue: true, tech: false },
+  systemqueue_ext: { type: "c4:SoftwareSystem", queue: true, external: true, tech: false },
   container: { type: "c4:Container", tech: true },
   container_ext: { type: "c4:Container", external: true, tech: true },
   containerdb: { type: "c4:Container", db: true, tech: true },
@@ -23,7 +24,9 @@ const MACROS: Record<string, { type: string; external?: boolean; db?: boolean; q
   component: { type: "c4:Component", tech: true },
   component_ext: { type: "c4:Component", external: true, tech: true },
   componentdb: { type: "c4:Component", db: true, tech: true },
+  componentdb_ext: { type: "c4:Component", db: true, external: true, tech: true },
   componentqueue: { type: "c4:Component", queue: true, tech: true },
+  componentqueue_ext: { type: "c4:Component", queue: true, external: true, tech: true },
   deployment_node: { type: "c4:DeploymentNode", tech: true },
   node: { type: "c4:DeploymentNode", tech: true },
   node_l: { type: "c4:DeploymentNode", tech: true },
@@ -46,6 +49,19 @@ function args(s: string): { pos: string[]; named: Record<string, string> } {
   return { pos, named };
 }
 
+/** Cut a comment off a line. Inside quotes, and in a title (which has none), its marker is ordinary text. */
+function stripComment(line: string, markers: string[]): string {
+  if (markers.some((m) => line.startsWith(m))) return "";
+  if (/^title\s/i.test(line)) return line;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    if (quoted && line[i] === "\\") i++;
+    else if (line[i] === '"') quoted = !quoted;
+    else if (!quoted && markers.some((m) => line.startsWith(m, i))) return line.slice(0, i).trim();
+  }
+  return line;
+}
+
 export function parseC4Text(text: string, source: "mermaid" | "plantuml"): ModelPatch {
   const report: string[] = [];
   const elements: Element[] = [];
@@ -57,7 +73,7 @@ export function parseC4Text(text: string, source: "mermaid" | "plantuml"): Model
   const lines = text.replace(/\r/g, "").replace(/<U\+0025>/gi, "%").split("\n");
   // A Mermaid code fence or a PlantUML wrapper is fine.
   for (const [n, raw] of lines.entries()) {
-    const line = raw.replace(/'.*$|%%.*$/, (m) => (m.startsWith("'") && source === "plantuml") || m.startsWith("%%") ? "" : m).trim();
+    const line = stripComment(raw.trim(), source === "plantuml" ? ["'", "%%"] : ["%%"]);
     if (!line || /^(```|@startuml|@enduml|!include|!define|LAYOUT_|SHOW_|HIDE_|UpdateElementStyle|UpdateRelStyle|UpdateLayoutConfig|AddElementTag|AddRelTag|skinparam)/i.test(line)) continue;
     if (VIEWPOINT[line.toLowerCase()]) {
       viewpoint = VIEWPOINT[line.toLowerCase()];
@@ -117,8 +133,8 @@ export function parseC4Text(text: string, source: "mermaid" | "plantuml"): Model
     if (descr) el.description = descr;
     if (tech) el.properties.technology = tech;
     if (def.external) el.properties.location = "External";
-    if (def.db && def.type === "c4:Container") el.properties.kind = "Database";
-    if (def.queue && def.type === "c4:Container") el.properties.kind = "Queue";
+    if (def.db) el.properties.kind = "Database";
+    if (def.queue) el.properties.kind = "Queue";
     if (a.named.tags) el.tags = a.named.tags.split(/[+,]/).map((x) => x.trim()).filter(Boolean);
     elements.push(el);
     byAlias.set(alias, el);
@@ -158,8 +174,7 @@ export function writeC4Text(ws: Workspace, viewId: Id, target: "mermaid" | "plan
     used.add(a);
     alias.set(n.element, a);
   }
-  const kids = new Map<Id | undefined, typeof view.nodes>();
-  for (const n of view.nodes) if (ws.elements[n.element]) kids.set(n.parent, [...(kids.get(n.parent) ?? []), n]);
+  const kids = nodesByParent(ws, view);
   const header = HEADER[view.viewpoint ?? ""] ?? "C4Context";
   const out: string[] = target === "mermaid" ? [header, `    title ${text(view.name)}`, ""] : ["@startuml", `!include <C4/${INCLUDE[header]}>`, "", `title ${text(view.name)}`, ""];
   const write = (parent: Id | undefined, depth: number) => {

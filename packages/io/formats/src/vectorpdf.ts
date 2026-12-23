@@ -189,8 +189,8 @@ export interface VectorPage {
   height: number;
   /** PDF content stream operators. */
   content: string;
-  /** Opacity values that need an ExtGState, named /GA0, /GA1, … in order. */
-  alphas: number[];
+  /** Pairs of fill and line opacity that need an ExtGState, named /GA0, /GA1, … in order. */
+  alphas: { fill: number; stroke: number }[];
 }
 
 /** Convert one SVG (as written by the renderer) into a PDF page of the same size in points. */
@@ -199,12 +199,16 @@ export function svgToPdfPage(svg: string): VectorPage {
   if (!root) throw new Error("Not an SVG document");
   const [vx, vy, vw, vh] = (root.attrs.viewBox ?? `0 0 ${root.attrs.width ?? 800} ${root.attrs.height ?? 600}`).split(/[\s,]+/).map(Number);
   const width = Number(root.attrs.width) || vw, height = Number(root.attrs.height) || vh;
-  const alphas: number[] = [];
-  const gs = (a: number) => {
-    const k = Math.round(a * 100) / 100;
-    let idx = alphas.indexOf(k);
-    if (idx < 0) idx = alphas.push(k) - 1;
+  const alphas: VectorPage["alphas"] = [];
+  const gs = (f: number, s: number) => {
+    const [fill, stroke] = [f, s].map((a) => Math.round(a * 100) / 100);
+    let idx = alphas.findIndex((a) => a.fill === fill && a.stroke === stroke);
+    if (idx < 0) idx = alphas.push({ fill, stroke }) - 1;
     return `/GA${idx} gs`;
+  };
+  const amount = (v: string | undefined) => {
+    const x = v === undefined ? 1 : v.trim().endsWith("%") ? parseFloat(v) / 100 : Number(v);
+    return Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 1;
   };
   const ops: string[] = [`1 0 0 -1 0 ${n(height)} cm`, `${n(width / vw)} 0 0 ${n(height / vh)} ${n(-vx * (width / vw))} ${n(-vy * (height / vh))} cm`];
   const paint = (a: Record<string, string>, inherited: Record<string, string>, geometry: string) => {
@@ -213,22 +217,23 @@ export function svgToPdfPage(svg: string): VectorPage {
     const stroke = rgb(get("stroke"));
     if (!fill && !stroke) return;
     const parts = ["q"];
-    const fo = Number(get("fill-opacity") ?? get("opacity") ?? 1), so = Number(get("stroke-opacity") ?? get("opacity") ?? 1);
-    if (fill && fo < 1) parts.push(gs(fo));
+    // `opacity` is on top of the fill's and the line's own, and of the groups around it.
+    const all = amount(a.opacity) * amount(inherited.opacity);
+    const fo = amount(get("fill-opacity")) * all, so = amount(get("stroke-opacity")) * all;
+    if ((fill && fo < 1) || (stroke && so < 1)) parts.push(gs(fo, so));
     if (fill) parts.push(`${fill.map(n).join(" ")} rg`);
     if (stroke) parts.push(`${stroke.map(n).join(" ")} RG`, `${n(Number(get("stroke-width") ?? 1))} w`, "1 j");
     const dash = get("stroke-dasharray");
     if (stroke && dash && dash !== "none") parts.push(`[${dash.split(/[\s,]+/).map(Number).map(n).join(" ")}] 0 d`);
     parts.push(geometry, fill && stroke ? "B" : fill ? "f" : "S", "Q");
-    // Stroke opacity below one gets its own pass so it does not change the fill.
-    if (stroke && so < 1 && !fill) parts.splice(1, 0, gs(so));
     ops.push(parts.join(" "));
   };
   const walk = (node: Node, inherited: Record<string, string>) => {
     const a = node.attrs;
     const style: Record<string, string> = Object.fromEntries((a.style ?? "").split(";").map((p) => p.split(":").map((x) => x.trim())).filter((p) => p.length === 2 && p[0]));
     const own: Record<string, string> = { ...a, ...style };
-    const inh: Record<string, string> = { ...inherited, ...Object.fromEntries(Object.entries(own).filter(([k]) => /^(fill|stroke|stroke-width|stroke-dasharray|fill-opacity|font-size|font-weight|text-anchor|opacity)$/.test(k))) };
+    const inh: Record<string, string> = { ...inherited, ...Object.fromEntries(Object.entries(own).filter(([k]) => /^(fill|stroke|stroke-width|stroke-dasharray|fill-opacity|stroke-opacity|font-size|font-weight|text-anchor)$/.test(k))) };
+    if (own.opacity !== undefined) inh.opacity = String(amount(own.opacity) * amount(inherited.opacity));
     switch (node.tag) {
       case "g": {
         const m = /translate\(\s*(-?[\d.e-]+)[\s,]+(-?[\d.e-]+)\s*\)/.exec(a.transform ?? "");
@@ -266,8 +271,8 @@ export function svgToPdfPage(svg: string): VectorPage {
         const w = textWidth(text, size, bold);
         const x = Number(a.x ?? 0) - (anchor === "middle" ? w / 2 : anchor === "end" ? w : 0);
         const fill = rgb(inh.fill ?? "#000000") ?? [0, 0, 0];
-        const fo = Number(inh["fill-opacity"] ?? inh.opacity ?? 1);
-        ops.push(`q${fo < 1 ? ` ${gs(fo)}` : ""} ${fill.map(n).join(" ")} rg BT /${bold ? "F2" : "F1"} ${n(size)} Tf 1 0 0 -1 ${n(x)} ${n(Number(a.y ?? 0))} Tm ${pdfText(text)} Tj ET Q`);
+        const fo = amount(inh["fill-opacity"]) * amount(inh.opacity);
+        ops.push(`q${fo < 1 ? ` ${gs(fo, amount(inh.opacity))}` : ""} ${fill.map(n).join(" ")} rg BT /${bold ? "F2" : "F1"} ${n(size)} Tf 1 0 0 -1 ${n(x)} ${n(Number(a.y ?? 0))} Tm ${pdfText(text)} Tj ET Q`);
         break;
       }
       case "svg":
@@ -312,7 +317,7 @@ export function writeVectorPdf(pages: VectorPage[], info: { title?: string } = {
     const scale = Math.min(1, 1151 / p.width, 802 / p.height);
     const w = p.width * scale + 40, h = p.height * scale + 40;
     const content = `q 1 0 0 1 20 20 cm ${n(scale)} 0 0 ${n(scale)} 0 0 cm\n${p.content}\nQ`;
-    const ext = p.alphas.length ? ` /ExtGState << ${p.alphas.map((a, k) => `/GA${k} << /ca ${n(a)} /CA ${n(a)} >>`).join(" ")} >>` : "";
+    const ext = p.alphas.length ? ` /ExtGState << ${p.alphas.map((a, k) => `/GA${k} << /ca ${n(a.fill)} /CA ${n(a.stroke)} >>`).join(" ")} >>` : "";
     obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(w)} ${n(h)}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >>${ext} >> /Contents ${id + 1} 0 R >>`);
     obj(id + 1, `<< /Length ${enc.encode(content).length} >>\nstream\n${content}\nendstream`);
   });

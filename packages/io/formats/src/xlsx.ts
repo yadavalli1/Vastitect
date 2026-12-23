@@ -57,9 +57,13 @@ export function tableToXlsx(table: Table): Uint8Array {
 
  
 const arr = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
+/** Excel's own limits, and how many cells (empty ones between others included) are read into memory. */
+const MAX_ROWS = 1_048_576, MAX_COLS = 16_384, MAX_CELLS = 5_000_000;
 const colIndex = (ref: string) => {
+  const m = /^([A-Z]{1,3})\d+$/.exec(ref.toUpperCase());
   let n = 0;
-  for (const c of ref.replace(/\d+$/, "")) n = n * 26 + (c.charCodeAt(0) - 64);
+  for (const c of m?.[1] ?? "") n = n * 26 + (c.charCodeAt(0) - 64);
+  if (!n || n > MAX_COLS) throw new Error(`The sheet has a cell with an invalid reference: "${ref.slice(0, 20)}"`);
   return n - 1;
 };
 
@@ -78,15 +82,21 @@ export async function readXlsx(bytes: Uint8Array): Promise<(string | number)[][]
   if (!sheetPath || !files[sheetPath]) throw new Error("No worksheet found in the workbook");
   const sheet = parser.parse(dec.decode(files[sheetPath]));
   const rows: (string | number)[][] = [];
+  let cells = 0;
   for (const r of arr(sheet.worksheet?.sheetData?.row)) {
+    const at = r["@r"] === undefined ? rows.length + 1 : /^\d+$/.test(r["@r"]) ? Number(r["@r"]) : 0;
+    if (at < 1 || at > MAX_ROWS) throw new Error(`The sheet has a row with an invalid number: "${String(r["@r"]).slice(0, 20)}"`);
     const row: (string | number)[] = [];
     arr(r.c).forEach((c: any, i: number) => {
+      if (c.v === undefined && c.is === undefined) return; // formatting only
       const idx = c["@r"] ? colIndex(c["@r"]) : i;
       const t = c["@t"];
       const v = text(c.v);
       row[idx] = t === "s" ? shared[Number(v)] ?? "" : t === "inlineStr" ? text(c.is?.t) || arr(c.is?.r).map((x: any) => text(x.t)).join("") : t === "b" ? (v === "1" ? "TRUE" : "FALSE") : t === "str" || t === "e" ? v : v === "" ? "" : Number(v);
     });
-    rows[Number(r["@r"] ?? rows.length + 1) - 1] = Array.from(row, (x) => x ?? "");
+    cells += row.length;
+    if (cells > MAX_CELLS) throw new Error("The sheet has too many cells to import");
+    rows[at - 1] = Array.from(row, (x) => x ?? "");
   }
   return Array.from(rows, (x) => x ?? []);
 }

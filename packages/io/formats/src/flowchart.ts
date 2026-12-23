@@ -1,4 +1,5 @@
 import { makeElement, makeRelationship, makeView, type Element, type Id, type ModelPatch, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
+import { nodesByParent } from "./nesting";
 
 /** Mermaid node brackets → generic shapes. Longest openers first. */
 const SHAPES: [string, string, string][] = [
@@ -16,6 +17,14 @@ const SHAPES: [string, string, string][] = [
 ];
 const SIZE: Record<string, [number, number]> = { "generic:Decision": [130, 90], "generic:Database": [110, 90], "generic:Group": [320, 220] };
 
+const ENTITIES: Record<string, string> = { quot: '"', amp: "&", lt: "<", gt: ">", apos: "'", nbsp: " " };
+/** Mermaid writes characters its syntax uses as `#quot;` or `#35;`. */
+const decode = (s: string) =>
+  s.replace(/#(\w+);/g, (m, code: string) => {
+    const n = /^\d+$/.test(code) ? Number(code) : NaN;
+    return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : (ENTITIES[code] ?? m);
+  });
+
 /** Parse a node token like  id["Label"]  or  id((Label)). */
 function nodeToken(s: string): { id: string; label?: string; type?: string } | undefined {
   const m = /^([\w.-]+)(.*)$/.exec(s.trim());
@@ -23,7 +32,7 @@ function nodeToken(s: string): { id: string; label?: string; type?: string } | u
   const rest = m[2].trim();
   if (!rest) return { id: m[1] };
   for (const [open, close, type] of SHAPES)
-    if (rest.startsWith(open) && rest.endsWith(close)) return { id: m[1], label: rest.slice(open.length, rest.length - close.length).replace(/^"|"$/g, "").trim(), type };
+    if (rest.startsWith(open) && rest.endsWith(close)) return { id: m[1], label: rest.slice(open.length, rest.length - close.length).trim(), type };
   return { id: m[1] };
 }
 
@@ -38,14 +47,18 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   const nodes = new Map<string, Element>();
   const groups: Element[] = [];
   let direction: "DOWN" | "RIGHT" | "LEFT" | "UP" = "DOWN";
+  // Quoted text is set aside while a line is taken apart, so nothing in it is read as an arrow, "&" or a comment.
+  const quoted: string[] = [];
+  const mask = (s: string) => s.replace(/[\u0001\u0002]/g, "").replace(/"([^"]*)"/g, (_m, t: string) => `"\u0001${quoted.push(t) - 1}\u0002"`);
+  const label = (s: string) => decode(s.replace(/^"|"$/g, "").replace(/\u0001(\d+)\u0002/g, (_m, i: string) => quoted[Number(i)]).trim());
   const node = (tok: { id: string; label?: string; type?: string }) => {
     let e = nodes.get(tok.id);
     if (!e) {
-      e = makeElement(tok.type ?? "generic:Box", tok.label ?? tok.id, groups.length ? { parent: groups[groups.length - 1].id } : {});
+      e = makeElement(tok.type ?? "generic:Box", tok.label !== undefined ? label(tok.label) : tok.id, groups.length ? { parent: groups[groups.length - 1].id } : {});
       nodes.set(tok.id, e);
       elements.push(e);
     } else if (tok.label) {
-      e.name = tok.label;
+      e.name = label(tok.label);
       if (tok.type) e.type = tok.type;
     }
     return e;
@@ -53,7 +66,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   for (const [n, raw] of text.replace(/\r/g, "").split("\n").entries()) {
     // Text pasted through a text field (macOS smart dashes) or a word processor turns "--" into an
     // en or em dash, which would hide every link: read a dash that is part of an arrow as hyphens.
-    const line = raw.replace(/%%.*$/, "").replace(/[\u2013\u2014](?=[->])|(?<=-)[\u2013\u2014]/g, "--").trim().replace(/;$/, "");
+    const line = mask(raw).replace(/%%.*$/, "").replace(/[\u2013\u2014](?=[->])|(?<=-)[\u2013\u2014]/g, "--").trim().replace(/;$/, "");
     if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line)) continue;
     const head = /^(graph|flowchart)\s*(TD|TB|BT|LR|RL)?/i.exec(line);
     if (head) {
@@ -62,7 +75,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     }
     const sg = /^subgraph\s+([\w.-]+)?\s*(?:\[(.*)\])?\s*(.*)$/.exec(line);
     if (sg) {
-      const g = makeElement("generic:Group", (sg[2] ?? sg[3] ?? sg[1] ?? "Group").replace(/^"|"$/g, "").trim() || sg[1] || "Group", groups.length ? { parent: groups[groups.length - 1].id } : {});
+      const g = makeElement("generic:Group", label((sg[2] ?? sg[3] ?? sg[1] ?? "Group").trim()) || sg[1] || "Group", groups.length ? { parent: groups[groups.length - 1].id } : {});
       elements.push(g);
       if (sg[1]) nodes.set(sg[1], g);
       groups.push(g);
@@ -75,24 +88,26 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     // A chain: a --> b -- text --> c, with "&" fan-out.
     const parts: string[] = [];
     const labels: (string | undefined)[] = [];
-    const dashed: boolean[] = [];
+    const types: string[] = [];
     let rest = line;
     for (let m; (m = ARROW.exec(rest)); ) {
       parts.push(rest.slice(0, m.index));
-      labels.push((m[2] ?? m[3] ?? m[4] ?? m[5])?.trim().replace(/^"|"$/g, ""));
-      dashed.push(/\.|---/.test(m[1]) && !m[1].includes(">") ? true : /\./.test(m[1]));
+      const text = m[2] ?? m[3] ?? m[4] ?? m[5];
+      labels.push(text === undefined ? undefined : label(text.trim()));
+      const link = m[1].replace(/\|.*$/, ""); // without its text, which may hold dots and dashes too
+      types.push(m[4] !== undefined || /^<?-\./.test(link) ? "generic:Dashed" : link === "---" || link === "===" ? "generic:Line" : "generic:Arrow");
       rest = rest.slice(m.index + m[0].length);
     }
     parts.push(rest);
     const groupsOf = parts.map((p) => p.split("&").map((x) => nodeToken(x)).filter(Boolean) as { id: string }[]);
     if (groupsOf.some((g) => !g.length)) {
-      report.push(`Line ${n + 1}: "${line.slice(0, 60)}" was not understood`);
+      report.push(`Line ${n + 1}: "${raw.trim().slice(0, 60)}" was not understood`);
       continue;
     }
     const els = groupsOf.map((g) => g.map((t) => node(t)));
     for (let i = 1; i < els.length; i++)
       for (const a of els[i - 1])
-        for (const b of els[i]) relationships.push(makeRelationship(dashed[i - 1] ? "generic:Dashed" : "generic:Arrow", a.id, b.id, labels[i - 1] ? { label: labels[i - 1] } : {}));
+        for (const b of els[i]) relationships.push(makeRelationship(types[i - 1], a.id, b.id, labels[i - 1] ? { label: labels[i - 1] } : {}));
   }
   const ids = new Set(elements.map((e) => e.id));
   const view = makeView("generic", "Mermaid flowchart", { viewpoint: "generic:flowchart" });
@@ -115,9 +130,8 @@ const OUT: Record<string, [string, string]> = {
 export function writeMermaidFlowchart(ws: Workspace, viewId: Id): string {
   const view = ws.views[viewId];
   const id = new Map<Id, string>(view.nodes.map((n, i) => [n.element, `n${i + 1}`]));
-  const kids = new Map<Id | undefined, typeof view.nodes>();
-  for (const n of view.nodes) if (ws.elements[n.element]) kids.set(n.parent, [...(kids.get(n.parent) ?? []), n]);
-  const q = (s: string) => `"${s.replace(/[\r\n\u000b\u000c\u0085\u2028\u2029]+/g, " ").replace(/"/g, "#quot;")}"`;
+  const kids = nodesByParent(ws, view);
+  const q = (s: string) => `"${s.replace(/[\r\n\u000b\u000c\u0085\u2028\u2029]+/g, " ").replace(/#(?=\w+;)/g, "#35;").replace(/"/g, "#quot;")}"`;
   const out = [`flowchart ${({ RIGHT: "LR", LEFT: "RL", UP: "BT" } as Record<string, string>)[String(view.properties.direction)] ?? "TD"}`];
   const write = (parent: Id | undefined, ind: string) => {
     for (const n of (kids.get(parent) ?? []).sort((a, b) => a.y - b.y || a.x - b.x)) {
