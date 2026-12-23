@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { applyToFolder, execute } from "./cli";
 
-const VERSION = "0.8.3";
+const VERSION = "0.8.4";
 const PROTOCOL = "2025-06-18";
 
 const workspaceArg = { type: "string", description: "Workspace folder, relative to the folder the server runs in. Default: that folder." };

@@ -5188,7 +5188,7 @@ dependencies = [
 
 [[package]]
 name = "vastitecture"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "keyring",
  "notify",
@@ -5204,7 +5204,7 @@ dependencies = [
 
 [[package]]
 name = "vastitecture-shell"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "rusqlite",
  "serde",
