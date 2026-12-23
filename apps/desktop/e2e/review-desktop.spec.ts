@@ -458,27 +458,29 @@ test("clicking a bend point does not add an undo step, dragging does", async ({ 
   const choose = () => run(page, (v) => v.app.setState({ selection: { elements: [], relationships: ["R"] } }));
   await choose();
   const point = page.getByTestId("edge-waypoint");
-  // The view may still be moving into place.
-  let at = (await point.boundingBox())!;
-  await expect.poll(async () => { const was = at; at = (await point.boundingBox())!; return Math.abs(was.x - at.x) + Math.abs(was.y - at.y); }, { intervals: [250] }).toBe(0);
+  // A new view is moved into place a moment after it opens, and its position is stored when that is done.
+  await expect.poll(async () => { const s = await appState(page); return s.viewports[s.activeView]; }).toBeTruthy();
+  const at = (await point.boundingBox())!;
   const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
+  const grab = async () => {
+    await page.mouse.move(x, y);
+    expect(await page.evaluate(([x, y]) => (document.elementFromPoint(x, y) as HTMLElement | null)?.dataset.testid, [x, y])).toBe("edge-waypoint");
+    await page.mouse.down();
+  };
   const steps = await undoLabels(page);
-  await page.mouse.move(x, y);
-  await page.mouse.down();
+  await grab();
   await page.mouse.move(x + 1, y);
   await page.mouse.up();
   expect(await undoLabels(page)).toEqual(steps);
   // Taken over by the system halfway: nothing moves, then or later.
-  await page.mouse.move(x, y);
-  await page.mouse.down();
+  await grab();
   await page.mouse.move(x + 40, y, { steps: 3 });
   await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 })));
   await page.mouse.up();
   expect(await undoLabels(page)).toEqual(steps);
   await choose();
   await expect(point).toBeVisible();
-  await page.mouse.move(x, y);
-  await page.mouse.down();
+  await grab();
   await page.mouse.move(x + 40, y, { steps: 3 });
   await page.mouse.up();
   await expect.poll(() => undoLabels(page)).toEqual(["Move bend point", ...steps]);
