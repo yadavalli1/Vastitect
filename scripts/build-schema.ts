@@ -1,10 +1,11 @@
 // Publish the workspace file format as JSON Schema, generated from the Zod schemas in packages/core.
 import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { zodToJsonSchema } from "../packages/core/node_modules/zod-to-json-schema/dist/esm/index.js";
 import { ElementSchema, RelationshipSchema, SettingsSchema, ViewSchema } from "../packages/core/src/model.ts";
 
 const base = "https://github.com/yadavalli1/Vastitect/blob/main/packages/schema/";
-const out = new URL("../packages/schema/", import.meta.url).pathname;
+const out = fileURLToPath(new URL("../packages/schema/", import.meta.url));
 const files: Record<string, [unknown, string]> = {
   "settings.schema.json": [SettingsSchema, "vastitecture.yaml: workspace settings, enabled packs and the cross-notation mapping table"],
   "element.schema.json": [ElementSchema, "model/elements/<pack>/<type>/<slug>.yaml: one element"],

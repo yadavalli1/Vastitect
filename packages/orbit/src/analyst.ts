@@ -74,30 +74,37 @@ export function assess(ctx: AgentContext): AgentResult {
 
 /**
  * Red proposes raising likelihood by one step, once per breach (the Tracker stamps `redSince` when an
- * indicator turns red). Amber asks for a weekly re-score: it is reported, not changed.
+ * indicator turns red). Indicators that turn red together are one proposal and one step. The breaches
+ * already dealt with, applied or rejected, are kept in `rescoredFor` as `indicator id@red since`, one
+ * per indicator. Amber asks for a weekly re-score: it is reported, not changed.
  */
 export function rescore(ctx: AgentContext): AgentResult {
   const { ws } = ctx;
+  const ev = evaluate(ws, ctx.now);
   const links = new Links(ws);
   const proposals: Proposal[] = [];
   const notes: string[] = [];
-  for (const i of ofType(ws, T.RiskIndicator)) {
-    const band = i.properties.band;
-    for (const u of links.targets(i.id, R.Watches).filter((u) => u.type === T.Uncertainty)) {
-      if (band === "amber") notes.push(`"${i.name}" is amber at ${i.properties.current}: re-score "${u.name}" this week`);
-      if (band !== "red") continue;
-      const since = String(i.properties.redSince ?? i.properties.asOf ?? "");
-      if (u.properties.rescoredFor === `${i.id}@${since}`) continue;
-      const L = num(u.properties.likelihood) ?? 3;
-      const next = Math.min(5, L + 1);
-      if (next === L) {
-        notes.push(`"${i.name}" is red but "${u.name}" is already at likelihood 5: consider a stronger treatment`);
-        continue;
-      }
-      const x = exposure(String(u.properties.direction), next, num(u.properties.impact) ?? 3, 0);
-      const rationale = [`"${i.name}" turned red at ${i.properties.current}${i.properties.unit ? ` ${i.properties.unit}` : ""} (red from ${i.properties.red}) on ${since}`, `Likelihood ${L} → ${next}: inherent ${x.inherent}`];
-      proposals.push(propose(ws, ctx.reg, { agent: "Analyst", title: `Re-score after red indicator: ${u.name} (likelihood ${L} → ${next})`, review: "required", spec: { elements: [{ id: u.id, name: u.name, properties: { likelihood: next, inherent: x.inherent, rescoredFor: `${i.id}@${since}` } }] }, rationale, onReject: { elements: [{ id: u.id, name: u.name, properties: { rescoredFor: `${i.id}@${since}` } }] } }));
+  const indicators = ofType(ws, T.RiskIndicator);
+  const since = (i: Element) => String(i.properties.redSince ?? i.properties.asOf ?? "");
+  const stamp = (i: Element) => `${i.id}@${since(i)}`;
+  for (const u of ofType(ws, T.Uncertainty)) {
+    if (u.properties.status === "closed") continue;
+    const watching = indicators.filter((i) => links.targets(i.id, R.Watches).some((x) => x.id === u.id));
+    for (const i of watching) if (i.properties.band === "amber") notes.push(`"${i.name}" is amber at ${i.properties.current}: re-score "${u.name}" this week`);
+    const known = String(u.properties.rescoredFor ?? "").split(",").filter(Boolean);
+    const breaches = watching.filter((i) => i.properties.band === "red" && !known.includes(stamp(i)));
+    if (!breaches.length) continue;
+    const { likelihood: L, impact, direction } = ev.uncertainties.get(u.id)!;
+    const next = Math.min(5, L + 1);
+    if (next === L) {
+      notes.push(`${breaches.map((i) => `"${i.name}"`).join(", ")} ${breaches.length > 1 ? "are" : "is"} red but "${u.name}" is already at likelihood 5: consider a stronger treatment`);
+      continue;
     }
+    const x = exposure(direction, next, impact, 0, ev.settings);
+    const rationale = [...breaches.map((i) => `"${i.name}" turned red at ${i.properties.current}${i.properties.unit ? ` ${i.properties.unit}` : ""} (red from ${i.properties.red}) on ${since(i)}`), `Likelihood ${L} → ${next}: inherent ${x.inherent}`];
+    const rescoredFor = [...known.filter((k) => !breaches.some((i) => k.startsWith(`${i.id}@`))), ...breaches.map(stamp)].join(",");
+    const edit = (properties: Element["properties"]): ModelSpec => ({ elements: [{ id: u.id, name: u.name, properties: { ...properties, rescoredFor } }] });
+    proposals.push(propose(ws, ctx.reg, { agent: "Analyst", title: `Re-score after red indicator: ${u.name} (likelihood ${L} → ${next})`, review: "required", spec: edit({ likelihood: next, inherent: x.inherent }), rationale, onReject: edit({}) }));
   }
   return { proposals, notes };
 }

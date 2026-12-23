@@ -219,7 +219,7 @@ describe("large files", () => {
     const els = Array.from({ length: 1500 }, (_, i) => makeElement("generic:Box", `A & B <${i}>`));
     const back = await parseDrawio(writeDrawio(shown("generic", els), ["v"]));
     expect(back.elements!.map((e) => e.name)).toContain("A & B <1499>");
-    const table = { name: "T", columns: ["Name"], rows: els.map((e) => [e.name]) };
-    expect((await readXlsx(tableToXlsx(table as never)))[1500][0]).toBe("A & B <1499>");
+    const table = { title: "T", columns: ["Name"], rows: els.map((e) => [e.name]) };
+    expect((await readXlsx(tableToXlsx(table)))[1500][0]).toBe("A & B <1499>");
   });
 });

@@ -3,8 +3,9 @@
 // signature (e.g. "%PDF-") can be served as that type and fail to load, so the app hangs at start-up.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const dir = new URL("../apps/desktop/dist/assets/", import.meta.url).pathname;
+const dir = fileURLToPath(new URL("../apps/desktop/dist/assets/", import.meta.url));
 const SIGNATURES = ["%PDF-", "%!PS-Adobe", "GIF87a", "GIF89a", "\x89PNG", "PK\x03\x04", "\x1f\x8b\x08", "{\\rtf1", "OggS", "fLaC", "ID3"];
 let bad = 0;
 for (const f of readdirSync(dir).filter((f) => f.endsWith(".js"))) {
