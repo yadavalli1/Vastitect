@@ -17,6 +17,8 @@ export function parseXml(text: string, arrays: string[]): X {
     parseTagValue: false,
     trimValues: false,
     htmlEntities: true,
+    // The parser's default limit of 1000 entities in total also counts plain &amp; and &lt;, so a large file would be refused. The limit on what a DOCTYPE may expand to stays.
+    processEntities: { maxExpandedLength: 100_000 },
     isArray: (name) => arrays.includes(name),
   }).parse(text);
 }

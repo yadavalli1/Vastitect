@@ -213,3 +213,13 @@ describe("vector PDF opacity", () => {
     expect(states('<g opacity="0.5"><text x="1" y="1" fill="#000000">hi</text></g>')).toEqual([[0.5, 0.5]]);
   });
 });
+
+describe("large files", () => {
+  it("imports a file with more than a thousand escaped characters", async () => {
+    const els = Array.from({ length: 1500 }, (_, i) => makeElement("generic:Box", `A & B <${i}>`));
+    const back = await parseDrawio(writeDrawio(shown("generic", els), ["v"]));
+    expect(back.elements!.map((e) => e.name)).toContain("A & B <1499>");
+    const table = { name: "T", columns: ["Name"], rows: els.map((e) => [e.name]) };
+    expect((await readXlsx(tableToXlsx(table as never)))[1500][0]).toBe("A & B <1499>");
+  });
+});

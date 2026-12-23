@@ -74,7 +74,7 @@ export function parseArchi(xml: string): ModelPatch {
         if (t === "DiagramObject" && ids.has(c["@archimateElement"])) {
           const el = c["@archimateElement"] as Id;
           const first = !view.nodes.some((k) => k.element === el);
-          if (first) view.nodes.push({ element: el, x: parent.el ? x : parent.x + x, y: parent.el ? y : parent.y + y, w, h, ...(parent.el ? { parent: parent.el } : {}) });
+          if (first) view.nodes.push({ element: el, x: parent.x + x, y: parent.y + y, w, h, ...(parent.el ? { parent: parent.el } : {}) });
           else duplicates++;
           // Archi bounds are relative to the parent, which is exactly how nested nodes are stored here.
           walk(c.child ?? [], { el, x: 0, y: 0 });
@@ -85,8 +85,9 @@ export function parseArchi(xml: string): ModelPatch {
           const label = c["@name"] ?? text(c.content) ?? (c.feature ?? []).find((f: X) => f["@name"] === "labelExpression")?.["@value"];
           if (label) ann.text = String(label).replace(/\r\n?/g, "\n").replace(/\$view\{name\}/g, view.name);
           if (!parent.el) view.annotations.push(ann);
-          // Children of a visual group are positioned relative to it; annotations cannot be parents, so make them absolute.
-          walk(c.child ?? [], { el: undefined, x: parent.x + x, y: parent.y + y });
+          // Children of a visual group are positioned relative to it. An annotation can't be a parent, so they belong to
+          // whatever the group is in, moved by where the group is.
+          walk(c.child ?? [], { el: parent.el, x: parent.x + x, y: parent.y + y });
         }
       }
     };

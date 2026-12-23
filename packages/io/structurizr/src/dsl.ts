@@ -103,7 +103,7 @@ export function parseDsl(text: string): ModelPatch {
   let name = "";
   let pos = 0;
 
-  const subst = (t: string) => t.replace(/\$\{([^}]+)\}/g, (_, k) => constants.get(k) ?? "");
+  const subst = (t: string) => t.replace(/\$\{([^}]+)\}/g, (m, k) => constants.get(k) ?? m);
   const skipBlock = () => {
     let depth = 1;
     while (pos < lines.length && depth > 0) {
@@ -599,24 +599,38 @@ export function writeDsl(ws: Workspace, opts: DslOptions): string {
   for (const r of rels) out.push(`${ind(2)}${path.get(r.source)} -> ${path.get(r.target)} ${trimArgs([r.label, r.technology])}`.trimEnd());
 
   // Deployment environments come from deployment views: nodes placed there, with instances nested inside them.
-  const envs = new Map<string, View[]>();
-  for (const v of views) if (v.viewpoint === "c4:deployment") envs.set(String(v.properties.environment ?? v.name), [...(envs.get(String(v.properties.environment ?? v.name)) ?? []), v]);
   const depRoots = (kids.get(undefined) ?? []).filter((e) => ["c4:DeploymentNode", "c4:InfrastructureNode"].includes(type.get(e.id)!));
-  const envNames = new Set([...envs.keys(), ...depRoots.map((e) => String(e.properties.environment ?? "Default"))]);
-  for (const env of [...envNames].sort()) {
-    const inst = new Map<Id, Id[]>();
-    const inView = new Set<Id>();
-    for (const v of envs.get(env) ?? [])
-      for (const n of v.nodes) {
-        inView.add(n.element);
-        const t = type.get(n.element);
-        if (n.parent && (t === "c4:Container" || t === "c4:SoftwareSystem") && type.get(n.parent) === "c4:DeploymentNode") inst.set(n.parent, [...(inst.get(n.parent) ?? []), n.element]);
-      }
-    const roots = depRoots.filter((e) => String(e.properties.environment ?? "Default") === env || inView.has(e.id));
-    if (!roots.length) continue;
+  const depViews = views.filter((v) => v.viewpoint === "c4:deployment");
+  const isRoot = new Set(depRoots.map((e) => e.id));
+  const rootOf = (id: Id): Id | undefined => {
+    let at: Id | undefined = id;
+    for (const seen = new Set<Id>(); at && !isRoot.has(at) && !seen.has(at); at = ws.elements[at]?.parent) seen.add(at);
+    return at && isRoot.has(at) ? at : undefined;
+  };
+  const rootsShown = new Map(depViews.map((v) => [v, new Set(v.nodes.map((n) => rootOf(n.element)).filter((id): id is Id => !!id))]));
+  const ownEnv = (e: Element) => (e.properties.environment ? String(e.properties.environment) : undefined);
+  // A view that names no environment is of the one its nodes are in.
+  const envOf = new Map(depViews.map((v) => [v, String(v.properties.environment || depRoots.filter((e) => rootsShown.get(v)!.has(e.id)).map(ownEnv).find(Boolean) || v.name)]));
+  const inst = new Map<Id, Id[]>();
+  for (const v of depViews)
+    for (const n of v.nodes) {
+      const t = type.get(n.element);
+      if (!n.parent || (t !== "c4:Container" && t !== "c4:SoftwareSystem") || type.get(n.parent) !== "c4:DeploymentNode") continue;
+      const list = inst.get(n.parent) ?? [];
+      if (!list.includes(n.element)) inst.set(n.parent, [...list, n.element]);
+    }
+  // Each node is written once, in the environment of a view that shows it: its own, when one of those views is of it.
+  const byEnv = new Map<string, Element[]>();
+  for (const e of depRoots) {
+    const shownIn = depViews.filter((v) => rootsShown.get(v)!.has(e.id)).map((v) => envOf.get(v)!);
+    const own = ownEnv(e);
+    const env = own && (shownIn.includes(own) || !shownIn.length) ? own : shownIn[0] ?? "Default";
+    byEnv.set(env, [...(byEnv.get(env) ?? []), e]);
+  }
+  for (const env of [...byEnv.keys()].sort()) {
     out.push("", `${ind(2)}deploymentEnvironment ${q(env)} {`);
-    const sib = new Set<string>();
-    for (const e of roots) if (!path.has(e.id)) writeElement(e, 3, undefined, sib, true, inst);
+    // Identifiers are shared with the rest of the model: an environment has none of its own to nest them under.
+    for (const e of byEnv.get(env)!) writeElement(e, 3, undefined, rootIds, true, inst);
     out.push(`${ind(2)}}`);
   }
   for (const r of Object.values(ws.relationships)) {
@@ -644,7 +658,7 @@ export function writeDsl(ws: Workspace, opts: DslOptions): string {
       kw === "systemLandscape"
         ? `systemLandscape ${q(key)}`
         : kw === "deployment"
-          ? `deployment ${subject ? path.get(subject) : "*"} ${q(String(v.properties.environment ?? v.name))} ${q(key)}`
+          ? `deployment ${subject ? path.get(subject) : "*"} ${q(envOf.get(v) ?? v.name)} ${q(key)}`
           : kw === "dynamic"
             ? `dynamic ${subject ? path.get(subject) : "*"} ${q(key)}`
             : `${kw} ${path.get(subject!)} ${q(key)}`;

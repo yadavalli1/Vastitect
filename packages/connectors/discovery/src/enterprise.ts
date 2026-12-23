@@ -187,7 +187,8 @@ const UML: Record<string, Mapped> = {
 
 export function sparxToPatch(files: ImportInput[]): ModelPatch {
   const d = new Draft("sparx");
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@", isArray: (n) => ["packagedElement", "ownedAttribute", "generalization", "interfaceRealization", "nestedClassifier"].includes(n) });
+  // The parser's default limit of 1000 entities in total also counts plain &amp; and &lt;, so a large file would be refused. The limit on what a DOCTYPE may expand to stays.
+  const parser = new XMLParser({ processEntities: { maxExpandedLength: 100_000 }, ignoreAttributes: false, attributeNamePrefix: "@", isArray: (n) => ["packagedElement", "ownedAttribute", "generalization", "interfaceRealization", "nestedClassifier"].includes(n) });
   const skipped = new Map<string, number>();
   const links: { kind: string; client: string; supplier: string; name?: string }[] = [];
   let packages = 0;

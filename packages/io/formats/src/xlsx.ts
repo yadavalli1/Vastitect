@@ -71,7 +71,8 @@ const colIndex = (ref: string) => {
 export async function readXlsx(bytes: Uint8Array): Promise<(string | number)[][]> {
   const files = await unzip(bytes);
   const dec = new TextDecoder();
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, trimValues: false });
+  // The parser's default limit of 1000 entities in total also counts plain &amp; and &lt;, so a large file would be refused. The limit on what a DOCTYPE may expand to stays.
+  const parser = new XMLParser({ processEntities: { maxExpandedLength: 100_000 }, ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, trimValues: false });
   const text = (x: any): string => (x === undefined ? "" : typeof x === "object" ? (x["#text"] ?? "") : String(x));
   const shared = files["xl/sharedStrings.xml"] ? arr(parser.parse(dec.decode(files["xl/sharedStrings.xml"])).sst?.si).map((si: any) => (si.t !== undefined ? text(si.t) : arr(si.r).map((r: any) => text(r.t)).join(""))) : [];
   const rels = files["xl/_rels/workbook.xml.rels"] ? arr(parser.parse(dec.decode(files["xl/_rels/workbook.xml.rels"])).Relationships?.Relationship) : [];

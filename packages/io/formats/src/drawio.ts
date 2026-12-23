@@ -48,7 +48,8 @@ async function graphModel(diagram: any, parser: XMLParser): Promise<any> {
 
 /** Import draw.io diagrams as generic shapes (ready to Formalise into any notation). One view per page. */
 export async function parseDrawio(text: string, fileName = "diagram.drawio"): Promise<ModelPatch> {
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, htmlEntities: true, isArray: (n) => ["diagram", "mxCell", "UserObject", "object"].includes(n) });
+  // The parser's default limit of 1000 entities in total also counts plain &amp; and &lt;, so a large file would be refused. The limit on what a DOCTYPE may expand to stays.
+  const parser = new XMLParser({ processEntities: { maxExpandedLength: 100_000 }, ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, htmlEntities: true, isArray: (n) => ["diagram", "mxCell", "UserObject", "object"].includes(n) });
   const valid = XMLValidator.validate(text);
   if (valid !== true) throw new Error(`Not well-formed XML (line ${valid.err.line}, column ${valid.err.col}): ${valid.err.msg}`);
   const doc = parser.parse(text);
