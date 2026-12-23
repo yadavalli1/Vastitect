@@ -10,6 +10,8 @@ export * from "./audit";
 export * from "./panel";
 
 const G = "ORBIT";
+/** What "any architecture element" leaves out, as in the Auditor: every ORBIT item but an objective. */
+const NOT_ARCHITECTURE = Object.values(T).filter((t) => t !== T.Objective);
 const n = (key: string, label: string) => ({ key, label, type: "number" as const, group: G });
 const s = (key: string, label: string) => ({ key, label, type: "string" as const, group: G });
 const e = (key: string, label: string, options: readonly string[]) => ({ key, label, type: "enum" as const, options: [...options], group: G });
@@ -77,8 +79,8 @@ export const pack: NotationPack = {
       { source: T.RiskIndicator, target: T.Uncertainty, types: [R.Watches] },
       { source: T.Treatment, target: T.Uncertainty, types: [R.Treats] },
       { source: T.Treatment, target: T.Signal, types: [R.Combines] },
-      { source: T.Uncertainty, target: "*", types: [R.ExposedThrough] },
-      { source: T.Signal, target: "*", types: [R.Concerns] },
+      { source: T.Uncertainty, target: "*", except: { target: NOT_ARCHITECTURE }, types: [R.ExposedThrough] },
+      { source: T.Signal, target: "*", except: { target: NOT_ARCHITECTURE }, types: [R.Concerns] },
     ],
   },
   drillDown: [{ type: T.Objective, viewpoint: "orbit:objective-tree" }],

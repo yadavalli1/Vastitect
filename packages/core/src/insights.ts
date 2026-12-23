@@ -9,12 +9,16 @@ export type Presence = "planned" | LifecyclePhase | "retired" | "unknown";
 /**
  * Where an element stands on a date, from its lifecycle dates: before its first dated phase it is
  * "planned" (not yet there), from its endOfLife date it is "retired", otherwise the latest phase that has
- * started. Elements without dates keep their current phase ("unknown" when they have none).
+ * started. Elements without dates keep their current phase ("unknown" when they have none), so one that
+ * has reached the end of its life is "retired" whichever way that is written down.
  */
 export function presenceAt(e: Element, date: string): Presence {
   const dates = e.lifecycle?.dates ?? {};
   const dated = LIFECYCLE_PHASES.filter((p) => dates[p]).map((p) => [p, dates[p]] as const);
-  if (!dated.length) return e.lifecycle?.phase ?? "unknown";
+  if (!dated.length) {
+    const phase = e.lifecycle?.phase;
+    return phase === "endOfLife" ? "retired" : (phase ?? "unknown");
+  }
   const started = dated.filter(([, d]) => d <= date);
   if (!started.length) return "planned";
   const [phase] = started.sort((a, b) => a[1].localeCompare(b[1]) || LIFECYCLE_PHASES.indexOf(a[0]) - LIFECYCLE_PHASES.indexOf(b[0])).at(-1)!;
@@ -205,22 +209,34 @@ export function dataExposure(ws: Workspace): DataExposure {
     if (r.properties.dataFlow === "none" || !ws.elements[r.source] || !ws.elements[r.target]) continue;
     for (const id of [r.source, r.target]) (adj.get(id) ?? adj.set(id, []).get(id)!).push(r);
   }
-  const handles = new Map<Id, { level: Classification; from: Id; path: Id[] }>();
-  const sources = Object.values(ws.elements).filter((e) => rank(e.properties.dataClassification) > 0).sort((a, b) => rank(b.properties.dataClassification) - rank(a.properties.dataClassification));
+  type Held = { level: Classification; from: Id; path: Id[] };
+  const clearance = (id: Id) => rank(ws.elements[id].properties.dataClassification);
+  // The most sensitive data that reaches each element from another one, whatever it holds itself.
+  const incoming = new Map<Id, Held>();
+  const sources = Object.values(ws.elements)
+    .filter((e) => clearance(e.id) > 0)
+    // Most sensitive first, then by id: the result must not depend on the order files were read in.
+    .sort((a, b) => clearance(b.id) - clearance(a.id) || (a.id < b.id ? -1 : 1));
+  // Two sources of one level per element are enough: whichever element is asked about, one of the two is
+  // not that element. More would only repeat the same walk, which matters in a large model.
+  const reachedBy = new Map<string, number>();
   for (const s of sources) {
-    const level = CLASSIFICATIONS[rank(s.properties.dataClassification)];
+    const level = CLASSIFICATIONS[clearance(s.id)];
     const q: Id[][] = [[s.id]];
     const seen = new Set([s.id]);
     while (q.length) {
       const path = q.shift()!;
       const id = path[path.length - 1];
-      const cur = handles.get(id);
-      // Already reached by data at least as sensitive: nothing new to spread from here (a source always spreads its own).
-      if (id !== s.id && cur && rank(cur.level) >= rank(level) && cur.from !== s.id) continue;
-      if (!cur || rank(cur.level) < rank(level)) handles.set(id, { level, from: s.id, path });
-      // A boundary that is cleared for less stops the spread past it (it is reported, not traversed).
-      if (id !== s.id && rank(ws.elements[id].properties.dataClassification) >= 0 && rank(ws.elements[id].properties.dataClassification) < rank(level)) continue;
-      if (ws.elements[id].properties.external === true && id !== s.id) continue;
+      if (id !== s.id) {
+        if (!incoming.has(id)) incoming.set(id, { level, from: s.id, path });
+        const key = `${level}|${id}`;
+        const n = reachedBy.get(key) ?? 0;
+        if (n >= 2) continue;
+        reachedBy.set(key, n + 1);
+        // A boundary that is cleared for less stops the spread past it (it is reported, not traversed).
+        if (clearance(id) >= 0 && clearance(id) < rank(level)) continue;
+        if (ws.elements[id].properties.external === true) continue;
+      }
       for (const r of adj.get(id) ?? []) {
         const next = r.source === id ? r.target : r.source;
         if (seen.has(next)) continue;
@@ -229,12 +245,12 @@ export function dataExposure(ws: Workspace): DataExposure {
       }
     }
   }
+  const handles = new Map<Id, Held>(incoming);
+  for (const s of sources) if (rank(incoming.get(s.id)?.level) <= clearance(s.id)) handles.set(s.id, { level: CLASSIFICATIONS[clearance(s.id)], from: s.id, path: [s.id] });
   const findings: DataExposure["findings"] = [];
-  for (const [id, h] of handles) {
-    if (id === h.from) continue;
-    const e = ws.elements[id];
-    const cleared = rank(e.properties.dataClassification) >= 0 ? CLASSIFICATIONS[rank(e.properties.dataClassification)] : undefined;
-    const external = e.properties.external === true;
+  for (const [id, h] of incoming) {
+    const cleared = clearance(id) >= 0 ? CLASSIFICATIONS[clearance(id)] : undefined;
+    const external = ws.elements[id].properties.external === true;
     if ((rank(h.level) >= rank("confidential") && external) || (cleared && rank(cleared) < rank(h.level))) findings.push({ element: id, level: h.level, cleared, from: h.from, path: h.path, external });
   }
   return { handles, findings: findings.sort((a, b) => rank(b.level) - rank(a.level)) };

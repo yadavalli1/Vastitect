@@ -1,14 +1,18 @@
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function inline(s: string): string {
-  return esc(s)
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
+  // Code and link tags are set aside while emphasis is read, so a * in them is never taken for one.
+  const kept: string[] = [];
+  const keep = (html: string) => `\0${kept.push(html) - 1}\0`;
+  return esc(s.replace(/\0/g, ""))
+    .replace(/`([^`]+)`/g, (_m, code: string) => keep(`<code>${code}</code>`))
+    .replace(/\[([^\]]+)\]\(((?:https?:|mailto:|#|\.{0,2}\/(?![/\\])|[\w-]+\.)[^)\s\0]*)\)/g, (_m, text: string, href: string) =>
+      // A link must not replace the page it is shown on: in the app, that page is the whole app.
+      `${keep(href.startsWith("#") ? `<a href="${href}">` : `<a href="${href}" target="_blank" rel="noopener noreferrer">`)}${text}${keep("</a>")}`,
+    )
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\(((?:https?:|mailto:|#|\.{0,2}\/(?![/\\])|[\w-]+\.)[^)\s]*)\)/g, (_m, text: string, href: string) =>
-      // A link must not replace the page it is shown on: in the app, that page is the whole app.
-      href.startsWith("#") ? `<a href="${href}">${text}</a>` : `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`,
-    );
+    .replace(/\0(\d+)\0/g, (_m, i: string) => kept[Number(i)]);
 }
 
 /**

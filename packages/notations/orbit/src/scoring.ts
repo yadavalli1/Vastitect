@@ -102,7 +102,7 @@ export function keyResultPace(baseline: number, target: number, current: number 
 export function expectedProgress(start: string | undefined, end: string | undefined, now: Date): number {
   if (!start || !end) return 0;
   const a = Date.parse(`${start}T00:00:00Z`), b = Date.parse(`${end}T00:00:00Z`);
-  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 0;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a || !Number.isFinite(now.getTime())) return 0;
   return clamp((now.getTime() - a) / (b - a), 0, 1);
 }
 

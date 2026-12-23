@@ -117,6 +117,12 @@ export function serviceNowToPatch(data: ServiceNowData, source = "ServiceNow"): 
     });
     byId.set(id, el);
   }
+  // CMDBs do hold relationships that go in a circle; containment in the model must not.
+  const elementById = new Map([...byId.values()].map((e) => [e.id, e]));
+  const within = (e: Element, outer: Element) => {
+    for (let x: Element | undefined = e; x; x = x.parent ? elementById.get(x.parent) : undefined) if (x === outer) return true;
+    return false;
+  };
   const counted = new Map<string, number>();
   for (const r of data.rels) {
     const p = byId.get(val(r.parent)), c = byId.get(val(r.child));
@@ -126,8 +132,8 @@ export function serviceNowToPatch(data: ServiceNowData, source = "ServiceNow"): 
     counted.set(kind, (counted.get(kind) ?? 0) + 1);
     const host = (x: typeof p) => x.type === "c4:DeploymentNode" || x.type === "c4:InfrastructureNode";
     if (kind === "hosted" && host(c) && !host(p)) p.properties.deployedIn = c.properties.externalId as string;
-    else if (kind === "hosted" && host(c) && host(p)) p.parent = c.id;
-    else if (kind === "contains" && !p.parent && p !== c && (p.type === "c4:SoftwareSystem" || host(p)) && (c.type === "c4:Container" || host(c))) c.parent = p.id;
+    else if (kind === "hosted" && host(c) && host(p) && !within(c, p)) p.parent = c.id;
+    else if (kind === "contains" && !c.parent && !within(p, c) && (p.type === "c4:SoftwareSystem" || host(p)) && (c.type === "c4:Container" || host(c))) c.parent = p.id;
     else if (kind === "provides") d.relate("archimate:Realization", c, p, { label: "Provides" });
     else d.relate("c4:Uses", p, c, { label: type.split("::")[0] || "Depends on" });
   }
@@ -172,6 +178,17 @@ function csvObjects(text: string): J[] {
   return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, r[i] ?? ""])));
 }
 
+/** The instance's address from what the user typed: a name, a host name or a link. Credentials go there, so nothing but a host name is accepted. */
+function baseUrl(instance: string): string {
+  const host = instance.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  if (!host) throw new Error("Enter your ServiceNow instance, e.g. acme.service-now.com");
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d+)?$/i.test(host)) throw new Error(`"${host}" is not a ServiceNow instance name. Enter a host name such as acme.service-now.com`);
+  return `https://${host.includes(".") ? host : `${host}.service-now.com`}`;
+}
+
+/** Basic auth in UTF-8 (btoa alone fails on any character outside Latin-1). */
+const basicAuth = (user: string, password: string) => `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`${user}:${password}`)))}`;
+
 export type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string> }) => Promise<{ status: number; text: string }>;
 
 /**
@@ -182,12 +199,10 @@ export async function fetchServiceNow(
   fetch: Fetch,
   opts: { instance: string; username?: string; password?: string; token?: string; tables?: string[]; query?: string; limit?: number },
 ): Promise<ServiceNowData> {
-  const host = opts.instance.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-  if (!host) throw new Error("Enter your ServiceNow instance, e.g. acme.service-now.com");
-  const base = `https://${host.includes(".") ? host : `${host}.service-now.com`}`;
+  const base = baseUrl(opts.instance);
   const headers: Record<string, string> = { Accept: "application/json" };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
-  else if (opts.username && opts.password) headers.Authorization = `Basic ${btoa(`${opts.username}:${opts.password}`)}`;
+  else if (opts.username && opts.password) headers.Authorization = basicAuth(opts.username, opts.password);
   else throw new Error("Enter a username and password, or an OAuth token");
   const limit = opts.limit ?? 5000;
   const page = 500;
@@ -223,12 +238,10 @@ export interface SnAuth {
   token?: string;
 }
 function connection(o: SnAuth) {
-  const host = o.instance.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-  if (!host) throw new Error("Enter your ServiceNow instance, e.g. acme.service-now.com");
-  const base = `https://${host.includes(".") ? host : `${host}.service-now.com`}`;
+  const base = baseUrl(o.instance);
   const headers: Record<string, string> = { Accept: "application/json", "Content-Type": "application/json" };
   if (o.token) headers.Authorization = `Bearer ${o.token}`;
-  else if (o.username && o.password) headers.Authorization = `Basic ${btoa(`${o.username}:${o.password}`)}`;
+  else if (o.username && o.password) headers.Authorization = basicAuth(o.username, o.password);
   else throw new Error("Enter a username and password, or an OAuth token");
   return { base, headers };
 }
@@ -243,7 +256,8 @@ export const DEPENDS_ON = "Depends on::Used by";
  */
 export async function planServiceNowWriteBack(fetch: WriteFetch, auth: SnAuth, ws: Workspace): Promise<{ items: WriteBackItem[]; report: string[] }> {
   const { base, headers } = connection(auth);
-  const sysId = (e: Element) => (typeof e.properties.externalId === "string" && e.properties.externalId.startsWith("servicenow:") ? e.properties.externalId.slice(11) : undefined);
+  // Ids go into queries and paths: one that is not a plain id (from an edited file) is not used.
+  const sysId = (e: Element) => (typeof e.properties.externalId === "string" ? /^servicenow:(\w+)$/.exec(e.properties.externalId)?.[1] : undefined);
   const backed = Object.values(ws.elements).filter((e) => sysId(e));
   const report: string[] = [];
   if (!backed.length) return { items: [], report: ["No elements in this workspace came from ServiceNow, so there is nothing to write back. Discover from ServiceNow first."] };
@@ -260,7 +274,7 @@ export async function planServiceNowWriteBack(fetch: WriteFetch, auth: SnAuth, w
   };
   const ids = backed.map((e) => sysId(e)!);
   const current = new Map<string, J>();
-  for (let i = 0; i < ids.length; i += 100) for (const r of await get("cmdb_ci", `sys_idIN${ids.slice(i, i + 100).join(",")}`, "sys_id,name,short_description")) current.set(val(r.sys_id), r);
+  for (let i = 0; i < ids.length; i += 100) for (const r of await get("cmdb_ci", `sys_idIN${ids.slice(i, i + 100).join(",")}`, "sys_id,name,short_description,description")) current.set(val(r.sys_id), r);
   const items: WriteBackItem[] = [];
   let gone = 0;
   for (const e of backed) {
@@ -270,10 +284,10 @@ export async function planServiceNowWriteBack(fetch: WriteFetch, auth: SnAuth, w
       gone++;
       continue;
     }
-    const name = val(rec.name), desc = val(rec.short_description);
+    const name = val(rec.name), desc = val(rec.short_description), long = val(rec.description);
     if (e.name.trim() && e.name !== name)
       items.push({ id: `name:${id}`, kind: "update", label: `Rename "${name}" to "${e.name}"`, before: name, after: e.name, request: { method: "PATCH", path: `/api/now/table/cmdb_ci/${id}`, body: { name: e.name } } });
-    if (e.description?.trim() && e.description !== desc)
+    if (e.description?.trim() && e.description !== desc && !(!desc && e.description === long))
       items.push({ id: `desc:${id}`, kind: "update", label: `Description of "${e.name}"`, before: desc, after: e.description, request: { method: "PATCH", path: `/api/now/table/cmdb_ci/${id}`, body: { short_description: e.description } } });
   }
   if (gone) report.push(`${gone} element(s) point at CIs that no longer exist in ServiceNow; they were skipped`);
@@ -302,12 +316,19 @@ export async function planServiceNowWriteBack(fetch: WriteFetch, auth: SnAuth, w
   return { items, report };
 }
 
-/** Send reviewed changes one at a time; a failure is reported and the rest still run. Only CMDB tables are allowed. */
+/** Only what `planServiceNowWriteBack` proposes: a CI's name or short description, or a new relationship. */
+function isPlannedWrite({ method, path, body }: WriteBackItem["request"]): boolean {
+  const fields = Object.keys(body ?? {}).sort().join();
+  if (method === "PATCH") return /^\/api\/now\/table\/cmdb_ci\/[0-9a-f]{32}$/.test(path) && (fields === "name" || fields === "short_description");
+  return method === "POST" && path === "/api/now/table/cmdb_rel_ci" && fields === "child,parent,type";
+}
+
+/** Send reviewed changes one at a time; a failure is reported and the rest still run. Anything the plan would not contain is refused. */
 export async function applyServiceNowWriteBack(fetch: WriteFetch, auth: SnAuth, items: WriteBackItem[]): Promise<string[]> {
   const { base, headers } = connection(auth);
   const out: string[] = [];
   for (const it of items) {
-    if (!/^\/api\/now\/table\/(cmdb_ci|cmdb_rel_ci)(\/[0-9a-f]{32})?$/.test(it.request.path) || !["PATCH", "POST"].includes(it.request.method)) {
+    if (!isPlannedWrite(it.request)) {
       out.push(`✗ ${it.label}: refused (not a CMDB update)`);
       continue;
     }

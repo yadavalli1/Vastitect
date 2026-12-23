@@ -27,8 +27,11 @@ export async function orbitCmd(pos: string[], opt: Record<string, string | true>
       io.err(`Unknown scenario "${pos[1] ?? ""}". Choose one of: ${SCENARIOS.map((s) => s.id).join(", ")}`);
       return 2;
     }
-    const weeks = typeof opt.weeks === "string" ? Number(opt.weeks) : undefined;
-    const r = simulate(sc, await deps.createRegistry(), { weeks: weeks && weeks >= 0 ? weeks : undefined });
+    if (opt.weeks !== undefined && !/^\d+$/.test(String(opt.weeks))) {
+      io.err("--weeks must be a whole number, 0 or more");
+      return 2;
+    }
+    const r = simulate(sc, await deps.createRegistry(), { weeks: opt.weeks === undefined ? undefined : Number(opt.weeks) });
     if (json) {
       io.out(JSON.stringify(r.weeks.map(({ patches, ...w }) => ({ ...w, patches: patches.length, problems: w.problems.map((p) => ({ code: p.code, severity: p.severity, message: p.message })) })), null, 2));
       return 0;

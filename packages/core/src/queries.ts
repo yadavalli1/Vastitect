@@ -379,7 +379,7 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
       const parent = e.parent && (hints.get(e.parent) ?? remap.get(e.parent) ?? e.parent);
       if (claimed.has(match.id) || (match.parent ?? undefined) !== (parent || undefined)) match = undefined;
     }
-    if (!match) return e;
+    if (!match) return { ...e };
     if (hints) claimed.add(match.id);
     remap.set(e.id, match.id);
     return {
@@ -437,7 +437,9 @@ export function reconcilePatch(ws: Workspace, patch: ModelPatch, hints?: Readonl
     // From a text editor, a declaration that says exactly what an existing relationship says is that
     // relationship, as it is: the text cannot carry its properties, so they are not cleared.
     if (match && hints) return match;
-    return match ? { ...match, ...next, id: match.id, label: next.label ?? match.label } : next;
+    return match
+      ? { ...match, ...next, id: match.id, label: next.label ?? match.label, technology: next.technology ?? match.technology, properties: { ...match.properties, ...next.properties } }
+      : next;
   });
   const relMap = new Map((patch.relationships ?? []).map((r, i) => [r.id, relationships[i].id]));
   const layout = new Set(patch.layout ?? []);
@@ -493,8 +495,10 @@ export function diffWorkspaces(base: Workspace, head: Workspace): PatchDiff {
     elements: changed(base.elements, head.elements),
     relationships: changed(base.relationships, head.relationships),
     views: changed(base.views, head.views),
+    adrs: changed(base.adrs, head.adrs),
     removeElements: gone(base.elements, head.elements),
     removeRelationships: gone(base.relationships, head.relationships),
     removeViews: gone(base.views, head.views),
+    removeAdrs: gone(base.adrs, head.adrs),
   });
 }

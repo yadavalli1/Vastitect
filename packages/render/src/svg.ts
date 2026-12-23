@@ -123,11 +123,13 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     if (!sr || !tr || !visible.has(s) || !visible.has(t)) return;
     const def = typeId ? reg.relationshipType(typeId) : undefined;
     const pts = edgePoints(sr, tr, waypoints);
+    for (const p of pts) grow({ ...p, w: 0, h: 0 });
     const dash = implied ? "2 4" : dashArray(def?.line);
     body.push(`<path d="${pointsToPath(pts)}" fill="none" stroke="${theme.stroke}" stroke-width="1.3"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
     if (label) {
       const p = labelPoint(pts, label.length * 6 + 8, 16);
       const w = label.length * 6 + 8;
+      grow({ x: p.x - w / 2, y: p.y - 9, w, h: 16 });
       body.push(`<rect x="${(p.x - w / 2).toFixed(1)}" y="${(p.y - 9).toFixed(1)}" width="${w}" height="16" fill="${theme.background}" fill-opacity="0.85"/>`);
       body.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 3).toFixed(1)}" text-anchor="middle" font-size="11" fill="${theme.text}">${esc(label)}</text>`);
     }

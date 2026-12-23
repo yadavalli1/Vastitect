@@ -53,7 +53,7 @@ export function parseWorkspaceJson(text: string): ModelPatch {
       const target = String(i.containerId ?? i.softwareSystemId);
       ids.set(String(i.id), `instance:${i.id}`);
       instanceNode.set(`instance:${i.id}`, { target, node: el.id });
-      for (const r of i.relationships ?? []) if (!r.linkedRelationshipId) pendingRels.push(r);
+      for (const r of i.relationships ?? []) pendingRels.push(r);
     }
   };
   for (const n of model.deploymentNodes ?? []) depNode(n);
@@ -79,9 +79,14 @@ export function parseWorkspaceJson(text: string): ModelPatch {
     relIds.set(String(r.id), rel.id);
     relationships.push(rel);
   }
+  // A relationship between instances, or an implied one, is shown as the relationship it is linked to.
   const relOf = (id: string): Id | undefined => {
-    const v = relIds.get(String(id));
-    return v?.startsWith("linked:") ? relOf(v.slice(7)) : v;
+    let v = relIds.get(String(id));
+    for (const seen = new Set<string>(); v?.startsWith("linked:"); v = relIds.get(v.slice(7))) {
+      if (seen.has(v)) return undefined;
+      seen.add(v);
+    }
+    return v;
   };
 
   const layout: Id[] = [];

@@ -3,9 +3,10 @@
 // from the single-file bundle. `--check` fails (for CI) when the embedded copy is out of date.
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../skills/vastitecture-modeling/", import.meta.url).pathname;
-const out = new URL("../packages/spec/src/skill-files.generated.ts", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../skills/vastitecture-modeling/", import.meta.url));
+const out = fileURLToPath(new URL("../packages/spec/src/skill-files.generated.ts", import.meta.url));
 const files = {};
 const walk = (d) => {
   for (const n of readdirSync(d).sort()) {

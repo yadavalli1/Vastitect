@@ -19,6 +19,10 @@
 - Git discovery leaves user names, passwords and tokens out of the repository address. If you ran it on a
   repository cloned with a token in its URL, remove the token from the saved model and revoke it.
 - An element type or notation in a workspace file can no longer place files outside the workspace.
+- A plugin can request only `http` and `https` addresses, and can no longer reach the browser's own storage, locks or
+  devices.
+- ServiceNow: sign-in details go only to the instance you entered, and a write-back names one existing record.
+- ZIP and Excel files with damaged or enormous contents are refused instead of filling memory.
 
 ### Fixes
 - Files changed both here and on disk stay as they are on disk until you choose a version for each one: autosave, or
@@ -40,6 +44,29 @@
 - Decisions with Windows line endings keep their title, status and date. Empty comments read back.
 - Containers that contain each other no longer crash export and layout; an element with the id `root` is laid out.
 - Links in decisions and assistant answers open outside the app, and unusual line separators in a heading no longer hang it.
+- Lifecycle: an element with an end of life but no date counts as retired. The data exposure report no longer depends on
+  the order of relationships.
+- Importing a diagram again replaces properties and technology the source no longer has, and does not change the import.
+- Deleting a relationship or a view deletes its comments. Two decisions compared across versions show their changes.
+- Rules treat an empty value as missing, and accept YAML dates as text. Checks report relationships of an unknown type.
+- Pictures and exports no longer cut off lines and labels that reach past the boxes. Bold and italic text in decisions
+  reads as in other Markdown tools.
+- Mermaid C4 and PlantUML: quotes, external databases and queues, and parts whose container is not in the view survive an
+  export and import. Mermaid flowcharts read several links on a line, quoted text and entity codes.
+- draw.io: colours, tooltips and nesting are kept. Large files with many `&` or `<` characters import (Archi, Excel too).
+- Inventory import finds parents listed below their children.
+- PDF: the opacity of a fill and of its line are kept apart.
+- Structurizr: deployment views keep their instances and the lines between them, and `${name}` stays when it is no constant.
+- Context Mapper: roles are kept for relationships written downstream first, a file that is cut off imports what it has,
+  and one map's export no longer names subdomains it leaves out.
+- Archi: an element inside a visual group inside another element stays in that element, in the right place.
+- Discovery: single-item answers (LeanIX, Ardoq, Zipkin), tags, and long or non-English ServiceNow text are read.
+- Assistant answers with braces or text around the JSON are read, and translating a view keeps arrow directions.
+- ORBIT: likelihood goes up once when several indicators of a risk turn red, not every week; closed risks are left alone;
+  a rejected next-period draft is not offered again; dates that are not dates no longer break scores.
+- `vastitecture apply` reports each broken rule once, `orbit simulate --weeks 0` runs week 0, and the MCP server answers
+  a malformed message instead of stopping.
+- The plugin starter works through a linked command and with quotes in names.
 
 ## 0.8.3
 

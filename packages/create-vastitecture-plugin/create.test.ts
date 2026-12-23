@@ -1,6 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { MessageChannel } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace } from "@vastitecture/core";
@@ -84,5 +86,44 @@ describe("create-vastitecture-plugin", () => {
     expect((await s.registry.validators.get("wardley-evolution")!.run(ws))[0].code).toBe("wardley/evolves-backwards");
     expect(await s.registry.panels.get("wardley-summary")!.render!(ws)).toContain("<b>1</b>");
     s.close();
+  });
+});
+
+describe("names, ids and paths", () => {
+  const cli = fileURLToPath(new URL("./bin/create.js", import.meta.url));
+  const run = (bin: string, ...args: string[]) => {
+    const r = spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", cwd: tmp });
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+
+  it.each(["notation", "importer", "exporter", "validator", "connector"])("keeps any plugin name intact in a %s plugin", async (template) => {
+    const name = `Bob's "Big" \\ $& $1 plugin`;
+    const dir = join(tmp, `n-${template}`);
+    scaffold(dir, { template, name });
+    const s = await load(dir);
+    expect(s.host.plugins.values().next().value!.manifest.name).toBe(name);
+    expect(readFileSync(join(dir, "README.md"), "utf8").split("\n")[0]).toBe(`# ${name}`);
+    s.close();
+  });
+
+  it("refuses an id the app would refuse, before writing anything", () => {
+    for (const id of ["My Plugin", 'a"b', "../x", ""]) {
+      expect(() => scaffold(join(tmp, "bad-id"), { id }), id).toThrow(/id/);
+      expect(existsSync(join(tmp, "bad-id"))).toBe(false);
+    }
+  });
+
+  it("runs through a link, as npx starts it", () => {
+    const link = join(tmp, "create-link");
+    symlinkSync(cli, link);
+    expect(run(link, "via-link")).toMatchObject({ code: 0, out: expect.stringContaining("Created notation plugin") });
+    expect(existsSync(join(tmp, "via-link", "plugin.json"))).toBe(true);
+  });
+
+  it("explains itself when the folder or a value is missing", () => {
+    expect(run(cli, "--template", "importer")).toMatchObject({ code: 1, out: expect.stringContaining("Usage:") });
+    expect(run(cli, "x1", "--template")).toMatchObject({ code: 1, out: expect.stringContaining("--template") });
+    expect(run(cli, "--help").code).toBe(0);
+    expect(existsSync(join(tmp, "x1"))).toBe(false);
   });
 });

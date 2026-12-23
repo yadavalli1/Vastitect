@@ -66,7 +66,7 @@ All numbers are stored to two decimals and every score an agent writes carries i
 5. **Confidence** `C = clamp(H − 0.5·D + 0.25·U, 0, 1)`: `H` the weighted mean pace of key results with
    values, `D` and `U` the summed downside and upside residual over 25, capped at 1. 0.7 and above is on
    track, 0.4 to 0.7 at risk, below 0.4 off track.
-6. **Indicator bands**: amber asks for a weekly re-score; turning red proposes likelihood + 1, once per breach.
+6. **Indicator bands**: amber asks for a weekly re-score; turning red proposes likelihood + 1, once per breach. Indicators of one risk that turn red together are one step.
 
 Override any of these in `vastitecture.yaml`:
 
@@ -89,7 +89,7 @@ Each agent proposes; nothing reaches the model unseen. A proposal is a model spe
 | --- | --- | --- | --- |
 | Scout | Sense | New signals from observations (connectors, traces, cost, incidents, news) and from model facts near committed objectives (weak fit, retiring mission-critical systems, strong current systems) | Refreshing evidence, date, confidence or source of an existing signal |
 | Analyst | Assess | One uncertainty per weakness, threat or opportunity and objective it bears on (found through the architecture within four steps, or pinned with `objective`), scored with the reasoning; likelihood + 1 when a watching indicator turns red | Nothing |
-| Strategist | Decide | A treatment for each uncertainty without one (reduce, transfer, avoid beyond appetite; accept within it; exploit for upside), another response when a re-score pushes residual beyond appetite, one TOWS play per objective, next period's objective in the last week | Nothing. A rejection is recorded as a rejected treatment, and the next response is drafted instead |
+| Strategist | Decide | A treatment for each uncertainty without one (reduce, transfer, avoid beyond appetite; accept within it; exploit for upside), another response when a re-score pushes residual beyond appetite, one TOWS play per objective, next period's objective in the last week | Nothing. A rejection is recorded as a rejected treatment, and the next response is drafted instead. A rejected next period is recorded on the objective (`nextPeriodRejected`); remove that property to be offered it again |
 | Tracker | Monitor | Key result and indicator values, and every computed score | Values from a declared `source`, and the arithmetic |
 | Auditor | All | Problems only | It never edits |
 

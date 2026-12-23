@@ -1,11 +1,13 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { makeElement, makeRelationship, makeView, type Annotation, type Element, type Id, type ModelPatch, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
+import { nodesByParent } from "./nesting";
 import { inflateRaw } from "./zip";
 
  
 const arr = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 const styleOf = (s: string) => Object.fromEntries(String(s ?? "").split(";").filter(Boolean).map((kv) => (kv.includes("=") ? [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)] : [kv, "1"])));
-const plain = (html: unknown) =>
+/** The text of an HTML label or tooltip, with its line breaks. */
+const htmlText = (html: unknown) =>
   String(html ?? "")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(div|p)>/gi, "\n")
@@ -15,9 +17,8 @@ const plain = (html: unknown) =>
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
+    .replace(/&amp;/g, "&");
+const plain = (html: unknown) => htmlText(html).replace(/\n{2,}/g, "\n").trim();
 
 function typeFor(st: Record<string, string>): string {
   const shape = st.shape ?? "";
@@ -47,7 +48,8 @@ async function graphModel(diagram: any, parser: XMLParser): Promise<any> {
 
 /** Import draw.io diagrams as generic shapes (ready to Formalise into any notation). One view per page. */
 export async function parseDrawio(text: string, fileName = "diagram.drawio"): Promise<ModelPatch> {
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, isArray: (n) => ["diagram", "mxCell", "UserObject", "object"].includes(n) });
+  // The parser's default limit of 1000 entities in total also counts plain &amp; and &lt;, so a large file would be refused. The limit on what a DOCTYPE may expand to stays.
+  const parser = new XMLParser({ processEntities: { maxExpandedLength: 100_000 }, ignoreAttributes: false, attributeNamePrefix: "@", textNodeName: "#text", parseTagValue: false, htmlEntities: true, isArray: (n) => ["diagram", "mxCell", "UserObject", "object"].includes(n) });
   const valid = XMLValidator.validate(text);
   if (valid !== true) throw new Error(`Not well-formed XML (line ${valid.err.line}, column ${valid.err.col}): ${valid.err.msg}`);
   const doc = parser.parse(text);
@@ -90,7 +92,7 @@ export async function parseDrawio(text: string, fileName = "diagram.drawio"): Pr
       }
       const e = makeElement(typeFor(st), label || (st.image ? "Image" : "Shape"));
       if (st.image) e.properties.href = st.image;
-      if (c.tooltip) e.description = String(c.tooltip);
+      if (c.tooltip) e.description = htmlText(c.tooltip).trim();
       e.properties.drawioStyle = String(c["@style"] ?? "");
       byCell.set(String(c["@id"]), e);
       elements.push(e);
@@ -153,18 +155,20 @@ export function writeDrawio(ws: Workspace, viewIds: Id[]): string {
     const cells: string[] = ['<mxCell id="0" />', '<mxCell id="1" parent="0" />'];
     const cid = (id: Id) => `e-${id}`;
     const containers = new Set(v.nodes.map((n) => n.parent).filter(Boolean));
-    const depth = (n: (typeof v.nodes)[number]): number => (n.parent ? 1 + depth(v.nodes.find((x) => x.element === n.parent) ?? { ...n, parent: undefined }) : 0);
-    for (const n of [...v.nodes].sort((a, b) => depth(a) - depth(b))) {
+    // Containers before what they contain.
+    const kids = nodesByParent(ws, v);
+    const placed = [...(kids.get(undefined) ?? [])].map((node) => ({ node, parent: undefined as Id | undefined }));
+    for (let i = 0; i < placed.length; i++) for (const k of kids.get(placed[i].node.element) ?? []) placed.push({ node: k, parent: placed[i].node.element });
+    for (const { node: n, parent } of placed) {
       const e = ws.elements[n.element];
-      if (!e) continue;
       const kind = typeof e.properties.kind === "string" ? e.properties.kind : "";
       let style = typeof e.properties.drawioStyle === "string" && e.properties.drawioStyle ? e.properties.drawioStyle : STYLE[e.type] ?? (kind === "Database" ? STYLE["generic:Database"] : containers.has(n.element) ? STYLE["generic:Group"] : "rounded=1;whiteSpace=wrap;html=1;");
-      if (n.style?.fill && HEX.test(String(n.style.fill))) style += `fillColor=${n.style.fill};`;
+      if (n.style?.fill && HEX.test(String(n.style.fill))) style = [...style.split(";").filter((s) => s && !s.startsWith("fillColor=")), `fillColor=${n.style.fill}`, ""].join(";");
       const tech = typeof e.properties.technology === "string" ? `\n[${e.properties.technology}]` : "";
-      const parentRef = n.parent && v.nodes.some((x) => x.element === n.parent) ? xesc(cid(n.parent)) : "1";
+      const parentRef = parent ? xesc(cid(parent)) : "1";
       const geometry = `<mxGeometry x="${Math.round(n.x)}" y="${Math.round(n.y)}" width="${Math.round(n.w)}" height="${Math.round(n.h)}" as="geometry" />`;
-      // Descriptions travel as draw.io tooltips, which needs the UserObject wrapper.
-      if (e.description) cells.push(`<UserObject label="${cellText(e.name + tech, style)}" tooltip="${cellText(e.description, style)}" id="${xesc(cid(n.element))}"><mxCell style="${xesc(style)}" vertex="1" parent="${parentRef}">${geometry}</mxCell></UserObject>`);
+      // Descriptions travel as draw.io tooltips (always read as HTML, whatever the label is), which needs the UserObject wrapper.
+      if (e.description) cells.push(`<UserObject label="${cellText(e.name + tech, style)}" tooltip="${xesc(hesc(e.description))}" id="${xesc(cid(n.element))}"><mxCell style="${xesc(style)}" vertex="1" parent="${parentRef}">${geometry}</mxCell></UserObject>`);
       else cells.push(`<mxCell id="${xesc(cid(n.element))}" value="${cellText(e.name + tech, style)}" style="${xesc(style)}" vertex="1" parent="${parentRef}">${geometry}</mxCell>`);
     }
     for (const a of v.annotations)

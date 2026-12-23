@@ -51,14 +51,19 @@ export function parseCml(src: string): ModelPatch {
 
   const peek = (o = 0) => toks[i + o];
   const is = (s: string, o = 0) => toks[i + o]?.t === s && toks[i + o]?.kind !== "str";
+  let unclosed = false;
   const matching = (open: number) => {
     let depth = 0;
     for (let j = open; j < toks.length; j++) {
       if (toks[j].kind === "sym" && toks[j].t === "{") depth++;
       if (toks[j].kind === "sym" && toks[j].t === "}" && --depth === 0) return j;
     }
+    if (!unclosed) report.push(`Line ${toks[open].line}: a "{" is never closed, so the file may be cut off`);
+    unclosed = true;
     return toks.length - 1;
   };
+  /** The text of the next token, moving past it. Undefined at the end of the file. */
+  const next = (): string | undefined => toks[i++]?.t;
   /** Read `key = value[, value]` or `key value`; returns the values. */
   const values = (): string[] => {
     i++;
@@ -73,7 +78,7 @@ export function parseCml(src: string): ModelPatch {
     return out;
   };
   const skipBlockOrStatement = () => {
-    const line = peek().line;
+    const line = peek()?.line;
     while (peek() && peek().line === line && !is("{")) i++;
     if (is("{")) i = matching(i) + 1;
   };
@@ -201,7 +206,7 @@ export function parseCml(src: string): ModelPatch {
       } else if (t.t === "contains") entry.contains.push(...values());
       else {
         const left = toks[i++].t;
-        const lr = roles();
+        let lr = roles();
         const op = peek();
         if (!op || i >= close) break;
         let type: string | undefined;
@@ -212,14 +217,17 @@ export function parseCml(src: string): ModelPatch {
         if (kw) {
           i++;
           rr = roles();
-          const right = toks[i++].t;
+          const right = next();
+          if (!right) break;
           type = kw.type;
           [up, down] = kw.flip ? [right, left] : [left, right];
-          if (kw.flip) [lr.length, rr.length] = [0, 0];
+          // From here on `lr` holds the upstream's roles and `rr` the downstream's.
+          if (kw.flip) [lr, rr] = [rr, lr];
         } else if (op.kind === "sym" && ["<->", "->", "<-"].includes(op.t)) {
           i++;
           rr = roles();
-          const right = toks[i++].t;
+          const right = next();
+          if (!right) break;
           const leftUp = lr.includes("U") || lr.includes("S") ? true : lr.includes("D") || lr.includes("C") ? false : rr.includes("U") || rr.includes("S") ? false : op.t !== "<-";
           [up, down] = leftUp ? [left, right] : [right, left];
           const [ur, dr] = leftUp ? [[...lr], [...rr]] : [[...rr], [...lr]];
@@ -245,7 +253,7 @@ export function parseCml(src: string): ModelPatch {
         if (downRoles.length) rel.properties.downstreamRoles = downRoles.join(",");
         if (is(":")) {
           i++;
-          rel.label = toks[i++].t;
+          rel.label = next();
         }
         if (is("{")) {
           const c2 = matching(i);
@@ -449,7 +457,12 @@ export function writeCml(ws: Workspace, opts: CmlOptions): string {
   };
   const REV = (m: Record<string, string>, v: unknown) => Object.entries(m).find(([, x]) => x === v)?.[0] ?? (typeof v === "string" ? v : undefined);
   for (const c of sorted.filter((e) => isContext(e.id) && (!inScope || inScope.has(e.id)))) {
-    const impl = Object.values(ws.relationships).filter((r) => r.type === "ddd:Implements" && r.source === c.id && type.get(r.target) === "ddd:Subdomain").map((r) => nameOf(r.target)).sort();
+    const subs = Object.values(ws.relationships).filter((r) => r.type === "ddd:Implements" && r.source === c.id && type.get(r.target) === "ddd:Subdomain").map((r) => r.target);
+    // A subdomain is only written inside its domain, and not at all for one view. CML can't name one that the file leaves out.
+    const written = (id: Id) => !inScope && type.get(ws.elements[id].parent ?? "") === "ddd:Domain";
+    const impl = subs.filter(written).map(nameOf).sort();
+    const left = subs.filter((id) => !written(id)).map(nameOf).sort();
+    if (left.length) out.push(`// ${nameOf(c.id)} also implements ${left.join(", ")}, not defined in this file`);
     out.push(`BoundedContext ${nameOf(c.id)}${impl.length ? ` implements ${impl.join(", ")}` : ""} {`);
     const ct = REV(CONTEXT_TYPE, c.properties.contextType);
     if (ct) out.push(`\ttype = ${ct}`);

@@ -67,6 +67,10 @@ export async function serveMcp(root: string, io: { stdin: Readable; stdout: Writ
       send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
       continue;
     }
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } });
+      continue;
+    }
     const reply = await handle(root, msg).catch((e) => ({ error: { code: -32603, message: e instanceof Error ? e.message : String(e) } }));
     if (msg.id !== undefined && reply) send({ jsonrpc: "2.0", id: msg.id, ...reply });
   }

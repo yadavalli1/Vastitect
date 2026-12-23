@@ -131,13 +131,15 @@ function nextPeriod(ctx: AgentContext, links: Links): AgentResult {
     const { start, end } = objectivePeriod(o);
     if (!start || !end) continue;
     const endT = Date.parse(`${end}T00:00:00Z`);
+    const len = endT - Date.parse(`${start}T00:00:00Z`);
+    if (!(len > 0)) continue; // not dates, or the end is before the start: there is no period to follow
     if (ctx.now.getTime() < endT - 7 * 86_400_000) continue;
     if (ofType(ctx.ws, T.Objective).some((x) => x.properties.follows === o.id)) continue;
     const label = nextPeriodLabel(String(o.properties.period ?? ""));
-    const len = endT - Date.parse(`${start}T00:00:00Z`);
     const dates = label ? periodDates(label)! : { start: end, end: isoDate(new Date(endT + len)) };
-    const name = `${o.name} (${label ?? dates.start})`;
-    if (names.has(name)) continue;
+    const next = label ?? dates.start;
+    const name = `${o.name} (${next})`;
+    if (names.has(name) || o.properties.nextPeriodRejected === next) continue;
     const open = links.sources(o.id, R.Measures).filter((k) => {
       const b = num(k.properties.baseline), t = num(k.properties.target), c = num(k.properties.current);
       return b !== undefined && t !== undefined && (c === undefined || (t >= b ? c < t : c > t));
@@ -145,11 +147,11 @@ function nextPeriod(ctx: AgentContext, links: Links): AgentResult {
     const spec: ModelSpec = {
       elements: [
         { name, type: T.Objective, ...(o.owner ? { owner: o.owner } : {}), description: o.description, properties: { ...(label ? { period: label } : { periodStart: dates.start, periodEnd: dates.end }), appetite: num(o.properties.appetite) ?? ev0(ctx).settings.appetite, status: "draft", follows: o.id } },
-        ...open.map((k) => ({ name: `${k.name} (${label ?? dates.start})`, type: T.KeyResult, ...(k.owner ? { owner: k.owner } : {}), properties: { ...k.properties, baseline: num(k.properties.current) ?? num(k.properties.baseline)!, current: null, asOf: null, progress: null, pace: null } })),
+        ...open.map((k) => ({ name: `${k.name} (${next})`, type: T.KeyResult, ...(k.owner ? { owner: k.owner } : {}), properties: { ...k.properties, baseline: num(k.properties.current) ?? num(k.properties.baseline)!, current: null, asOf: null, progress: null, pace: null } })),
       ],
-      relationships: open.map((k) => ({ from: `${k.name} (${label ?? dates.start})`, to: name, type: R.Measures })),
+      relationships: open.map((k) => ({ from: `${k.name} (${next})`, to: name, type: R.Measures })),
     };
-    proposals.push(propose(ctx.ws, ctx.reg, { agent: "Strategist", title: `Draft next period: ${name}`, review: "required", spec, rationale: [`"${o.name}" ends ${end}`, open.length ? `Carries over ${open.length} key result(s) not yet met, from where they stand now` : "Every key result was met; add new ones before committing"] }));
+    proposals.push(propose(ctx.ws, ctx.reg, { agent: "Strategist", title: `Draft next period: ${name}`, review: "required", spec, rationale: [`"${o.name}" ends ${end}`, open.length ? `Carries over ${open.length} key result(s) not yet met, from where they stand now` : "Every key result was met; add new ones before committing"], onReject: { elements: [{ id: o.id, name: o.name, properties: { nextPeriodRejected: next } }] } }));
   }
   return { proposals, notes: [] };
 }

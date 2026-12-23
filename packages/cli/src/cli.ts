@@ -447,7 +447,7 @@ export async function applyToFolder(dir: string, text: string, dryRun: boolean) 
     s.views.removed.length && `-${s.views.removed.length} view(s)`,
     s.decisions.added.length && `+${s.decisions.added.length} decision(s)`,
   ].filter(Boolean);
-  const problems = [...validate(result.workspace, reg), ...checkRules(result.workspace).flatMap((r) => r.problems)];
+  const problems = validate(result.workspace, reg); // the workspace's own rules included
   const errors = problems.filter((p) => p.severity === "error");
   const lines = [parts.join(", ") || "No changes", ...problems.filter((p) => p.severity !== "info").map((p) => `${p.severity} ${p.code}: ${p.message}`)];
   // a spec that would leave the model with validation errors is not written either

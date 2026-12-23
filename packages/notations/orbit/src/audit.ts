@@ -3,7 +3,7 @@
  * Problems use codes `orbit:<check>` so the problems panel and the CLI can filter and count them.
  */
 import type { Problem, Workspace } from "@vastitecture/plugin-sdk";
-import { evaluate, ofType, type OrbitEvaluation } from "./evaluate";
+import { evaluate, num, ofType, str, type OrbitEvaluation } from "./evaluate";
 import { QUADRANTS, R, T } from "./vocab";
 
 /** Which element types each ORBIT relationship may connect ("*" = any element). */
@@ -53,10 +53,11 @@ export function audit(ws: Workspace, now: Date = new Date(), ev: OrbitEvaluation
   for (const u of ofType(ws, T.Uncertainty)) {
     const s = ev.uncertainties.get(u.id)!;
     for (const k of ["likelihood", "impact"] as const) {
+      // An emptied field (null or "") is not set, as in the scores.
       const v = Number(u.properties[k]);
-      if (u.properties[k] !== undefined && !(Number.isInteger(v) && v >= 1 && v <= 5)) add("score-out-of-range", "error", `Uncertainty ${name(u.id)}: ${k} must be a whole number from 1 to 5`, el(u.id));
+      if (str(u.properties[k]) !== undefined && !(Number.isInteger(v) && v >= 1 && v <= 5)) add("score-out-of-range", "error", `Uncertainty ${name(u.id)}: ${k} must be a whole number from 1 to 5`, el(u.id));
     }
-    if (Number(u.properties.impact) < s.impactFloor) add("impact-below-floor", "warning", `Uncertainty ${name(u.id)}: impact ${u.properties.impact} is below ${s.impactFloor}, the floor for the critical elements it lands on`, el(u.id));
+    if ((num(u.properties.impact) ?? Infinity) < s.impactFloor) add("impact-below-floor", "warning", `Uncertainty ${name(u.id)}: impact ${u.properties.impact} is below ${s.impactFloor}, the floor for the critical elements it lands on`, el(u.id));
     if (!s.objectives.length) add("orphan-uncertainty", "warning", `Uncertainty ${name(u.id)} affects no objective`, el(u.id));
     if (!s.exposedThrough.length) add("unexposed-uncertainty", "warning", `Uncertainty ${name(u.id)} lands on no architecture element (add orbit:ExposedThrough)`, el(u.id));
     if (!s.evidence.length) add("unevidenced-uncertainty", "info", `Uncertainty ${name(u.id)} rests on no signal`, el(u.id));

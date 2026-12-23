@@ -3,8 +3,9 @@
 // `--check` fails (for CI) when the file is out of date, so no user-facing string goes untranslated.
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../apps/desktop/src/", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../apps/desktop/src/", import.meta.url));
 const out = join(root, "messages/en.json");
 const files = [];
 const walk = (d) => {
@@ -17,7 +18,9 @@ const walk = (d) => {
 walk(root);
 const messages = new Set();
 const re = /\bt\(\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\$]|\\.)*`)/g;
-for (const f of files) for (const m of readFileSync(f, "utf8").matchAll(re)) messages.add(JSON.parse(m[1].startsWith('"') ? m[1] : `"${m[1].slice(1, -1).replace(/"/g, '\\"')}"`));
+// Any quote style as a JSON string: JSON has no \' or \` escape, and a bare " needs one.
+const toJson = (s) => (s.startsWith('"') ? s : `"${s.slice(1, -1).replace(/\\(.)|"/g, (all, c) => (c === "'" || c === "`" ? c : all === '"' ? '\\"' : all))}"`);
+for (const f of files) for (const m of readFileSync(f, "utf8").matchAll(re)) messages.add(JSON.parse(toJson(m[1])));
 const sorted = Object.fromEntries([...messages].sort().map((m) => [m, m]));
 const text = JSON.stringify(sorted, null, 2) + "\n";
 if (process.argv.includes("--check")) {

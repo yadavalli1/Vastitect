@@ -68,7 +68,8 @@ export function recompute(ctx: AgentContext): AgentResult & { breaches: Breach[]
   for (const i of ofType(ctx.ws, T.RiskIndicator)) {
     const band = ev.indicators.get(i.id)?.band;
     const old = i.properties.band as string | undefined;
-    const redSince = band === "red" ? (old === "red" ? (i.properties.redSince as string | undefined) : String(i.properties.asOf ?? isoDate(ctx.now))) : undefined;
+    // An indicator marked red by hand or by an import may have no date yet: the breach is dated from now on.
+    const redSince = band === "red" ? String((old === "red" ? i.properties.redSince : undefined) ?? i.properties.asOf ?? isoDate(ctx.now)) : undefined;
     set(i, { band, redSince });
     if (band && band !== old) breaches.push({ indicator: i.name, from: old, to: band, value: num(i.properties.current) });
   }

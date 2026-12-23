@@ -34,7 +34,9 @@ export function rowsToPatch(rows: (string | number)[][], ws: Workspace): ModelPa
   const report: string[] = [];
   const elements: Element[] = [];
   const byName = new Map(Object.values(ws.elements).map((e) => [`${e.type}|${e.name.toLowerCase()}`, e]));
-  const anyName = new Map(Object.values(ws.elements).map((e) => [e.name.toLowerCase(), e]));
+  // (an id such as "constructor" is not an element just because every object has one)
+  const existing = (id: string) => (Object.hasOwn(ws.elements, id) ? ws.elements[id] : undefined);
+  const parents: { row: number; element: Element; name: string }[] = [];
   const created = new Map<string, Element>();
   let updated = 0;
   rows.slice(1).forEach((r, i) => {
@@ -45,13 +47,13 @@ export function rowsToPatch(rows: (string | number)[][], ws: Workspace): ModelPa
     const id = s("id");
     const name = s("name");
     const type = s("type");
-    let cur = (id && ws.elements[id]) || (type && name && byName.get(`${type}|${name.toLowerCase()}`)) || undefined;
+    let cur = (id && existing(id)) || (type && name && byName.get(`${type}|${name.toLowerCase()}`)) || undefined;
     if (!cur) {
       if (!name || !type) {
         report.push(`Row ${i + 2}: skipped, a new element needs both a name and a type`);
         return;
       }
-      cur = makeElement(type, name, id ? { id } : {});
+      cur = makeElement(type, name, id && id !== "__proto__" ? { id } : {});
       created.set(name.toLowerCase(), cur);
     } else updated++;
     const next: Element = { ...cur, properties: { ...cur.properties }, tags: [...cur.tags] };
@@ -70,11 +72,7 @@ export function rowsToPatch(rows: (string | number)[][], ws: Workspace): ModelPa
     const tags = s("tags");
     if (tags !== undefined) next.tags = tags.split(/[;,]/).map((x) => x.trim()).filter(Boolean);
     const parent = s("parent");
-    if (parent !== undefined) {
-      const p = anyName.get(parent.toLowerCase()) ?? created.get(parent.toLowerCase()) ?? ws.elements[parent];
-      if (p) next.parent = p.id;
-      else report.push(`Row ${i + 2}: parent "${parent}" not found`);
-    }
+    if (parent !== undefined) parents.push({ row: i + 2, element: next, name: parent });
     head.forEach((h, c) => {
       if (!h || FIXED.includes(h.toLowerCase())) return;
       const raw = r[c];
@@ -84,6 +82,29 @@ export function rowsToPatch(rows: (string | number)[][], ws: Workspace): ModelPa
     });
     elements.push(next);
   });
+  // Parents last: a row may name an element that a later row creates or renames.
+  const all = new Map([...Object.values(ws.elements), ...elements].map((e) => [e.id, e]));
+  const named = new Map<string, Element[]>();
+  for (const e of all.values()) named.set(e.name.toLowerCase(), [...(named.get(e.name.toLowerCase()) ?? []), e]);
+  const inside = (e: Element, outer: Element) => {
+    const seen = new Set<string>();
+    for (let x: Element | undefined = e; x && !seen.has(x.id); x = x.parent ? all.get(x.parent) : undefined) {
+      if (x.id === outer.id) return true;
+      seen.add(x.id);
+    }
+    return false;
+  };
+  for (const { row, element, name } of parents) {
+    const old = Object.values(ws.elements).filter((e) => e.name.toLowerCase() === name.toLowerCase()).map((e) => all.get(e.id)!);
+    const found = named.get(name.toLowerCase()) ?? (old.length ? old : all.has(name) ? [all.get(name)!] : []);
+    // Names need not be unique: the parent an element already has stays when its name fits.
+    if (found.some((p) => p.id === element.parent)) continue;
+    const fits = found.filter((p) => !inside(p, element));
+    if (fits.length) element.parent = fits[0].id;
+    if (!found.length) report.push(`Row ${row}: parent "${name}" not found`);
+    else if (!fits.length) report.push(`Row ${row}: parent "${name}" skipped, it would put the element inside itself`);
+    else if (fits.length > 1) report.push(`Row ${row}: ${fits.length} elements are named "${name}"; the ${fits[0].type} was used as the parent`);
+  }
   return { elements, report: [`${updated} element(s) updated, ${created.size} created`, ...report] };
 }
 

@@ -79,14 +79,33 @@ export async function chat(cfg: AiConfig, messages: ChatMessage[], fetcher: Fetc
 
 /** Pull the first JSON object out of a reply, tolerating code fences and surrounding prose. */
 export function extractJson(text: string): Record<string, unknown> {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
-  const src = fenced ? fenced[1] : text;
-  const start = src.indexOf("{");
-  if (start < 0) throw new AiError("The model's answer contained no JSON object");
+  try {
+    const whole: unknown = JSON.parse(text);
+    if (whole && typeof whole === "object" && !Array.isArray(whole)) return whole as Record<string, unknown>;
+  } catch {
+    // Not only JSON: look for the object in the text.
+  }
+  const first = text.indexOf("{");
+  const fence = /```(?:json)?\s*(?=\{)/.exec(text);
+  const fenced = fence ? fence.index + fence[0].length : -1;
+  if (first < 0) throw new AiError("The model's answer contained no JSON object");
+  if (fenced < 0 || fenced === first) return readObject(text, first).value;
+  // A fence may be inside the object (code in a document's text) or after some prose with braces in it.
+  try {
+    const o = readObject(text, first);
+    if (o.end > fence!.index) return o.value;
+  } catch {
+    // Prose: the object is the fenced one.
+  }
+  return readObject(text, fenced).value;
+}
+
+/** The JSON object that starts at `start`, and where it ends. */
+function readObject(text: string, start: number): { value: Record<string, unknown>; end: number } {
   let depth = 0;
   let inStr = false;
-  for (let i = start; i < src.length; i++) {
-    const c = src[i];
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
     if (inStr) {
       if (c === "\\") i++;
       else if (c === '"') inStr = false;
@@ -94,7 +113,7 @@ export function extractJson(text: string): Record<string, unknown> {
     else if (c === "{") depth++;
     else if (c === "}" && --depth === 0) {
       try {
-        return JSON.parse(src.slice(start, i + 1));
+        return { value: JSON.parse(text.slice(start, i + 1)), end: i + 1 };
       } catch (e) {
         throw new AiError(`The model's JSON could not be read: ${e instanceof Error ? e.message : e}`);
       }
@@ -327,11 +346,15 @@ export function translateView(ws: Workspace, reg: Registry, viewId: Id, notation
       continue;
     }
     const s = ws.elements[r.source], t = ws.elements[r.target];
-    // "A uses B" reads as "B serves A" in ArchiMate; other notations keep the direction.
-    const dep = reg.relationshipType(r.type)?.dependency ?? "forward";
-    const reverse = notation === "archimate" && dep === "forward";
+    const dependency = (type: string | undefined) => (type ? (reg.relationshipType(type)?.dependency ?? "forward") : "none");
+    const dep = dependency(r.type);
+    const preferred = notation === "archimate" ? ["archimate:Serving", "archimate:Flow", "archimate:Association"] : notation === "c4" ? ["c4:Uses"] : [];
+    // "A uses B" reads as "B serves A" in ArchiMate. Elsewhere the arrow turns round only when the new
+    // type says the opposite about who depends on whom ("A serves B" is "B uses A" in C4).
+    const opposite = (type: string | undefined) => dep !== "none" && dependency(type) !== "none" && dependency(type) !== dep;
+    const reverse = notation === "archimate" ? dep === "forward" : opposite(pick(s, t, preferred)) && opposite(pick(t, s, preferred));
     const [a, b] = reverse ? [t, s] : [s, t];
-    const type = pick(a, b, notation === "archimate" ? ["archimate:Serving", "archimate:Flow", "archimate:Association"] : notation === "c4" ? ["c4:Uses"] : []);
+    const type = pick(a, b, preferred);
     if (!type) {
       report.push(`${s.name} → ${t.name}: no ${notation} relationship type is valid between these elements`);
       continue;
@@ -350,7 +373,7 @@ export function translateView(ws: Workspace, reg: Registry, viewId: Id, notation
     }
     view.edges.push({ relationship: rel.id });
   }
-  if (reworded) report.push(`${reworded} relationship(s) point the other way in ${reg.packs.get(notation)?.name ?? notation} (the provider serves the user), so their original wording is kept as documentation rather than shown on the reversed arrow`);
+  if (reworded) report.push(`${reworded} relationship(s) point the other way in ${reg.packs.get(notation)?.name ?? notation} ${notation === "archimate" ? "(the provider serves the user)" : "(so they still say who depends on whom)"}, so their original wording is kept as documentation rather than shown on the reversed arrow`);
   report.unshift(`${view.nodes.length} element(s) and ${view.edges.length} relationship(s) in the translated view; ${relationships.length} new ${notation} relationship(s).`);
   return { relationships, views: [view], report };
 }

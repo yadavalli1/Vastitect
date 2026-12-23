@@ -28,8 +28,8 @@ function parseTags(v: string): Record<string, string> {
   const t = v.trim();
   if (!t) return {};
   try {
-    const j = JSON.parse(t.startsWith("{") ? t : `{${t}}`);
-    if (Array.isArray(j)) return Object.fromEntries(j.map((x) => [x.key, String(x.value)]));
+    const j = JSON.parse(/^[[{]/.test(t) ? t : `{${t}}`);
+    if (Array.isArray(j)) return Object.fromEntries(j.filter((x) => x?.key ?? x?.Key).map((x) => [String(x.key ?? x.Key).replace(/^user:/, ""), String(x.value ?? x.Value ?? "")]));
     return Object.fromEntries(Object.entries(j).map(([k, x]) => [k.replace(/^user:/, ""), String(x)]));
   } catch {
     return Object.fromEntries(t.split(/[;,]/).map((p) => p.split(/[=:]/).map((s) => s.trim().replace(/^"|"$/g, ""))).filter((p) => p.length === 2 && p[0]) as [string, string][]);

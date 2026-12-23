@@ -54,6 +54,16 @@ function assign<T extends object>(target: T, patch: Partial<T>) {
   }
 }
 
+/** Comments go with what they are on: nothing in the app would show them any more. */
+function removeCommentsOn(ws: Draft<Workspace>, kind: Comment["target"]["kind"], id: Id) {
+  for (const c of Object.values(ws.comments ?? {})) if (c.target.kind === kind && c.target.id === id) delete ws.comments![c.id];
+}
+
+function removeView(ws: Draft<Workspace>, id: Id) {
+  delete ws.views[id];
+  removeCommentsOn(ws, "view", id);
+}
+
 function removeElement(ws: Draft<Workspace>, id: Id) {
   if (!ws.elements[id]) return;
   delete ws.elements[id];
@@ -65,12 +75,13 @@ function removeElement(ws: Draft<Workspace>, id: Id) {
     if (v.subject === id) delete v.subject;
   }
   for (const a of Object.values(ws.adrs)) a.elements = a.elements.filter((e) => e !== id);
-  for (const c of Object.values(ws.comments ?? {})) if (c.target.kind === "element" && c.target.id === id) delete ws.comments![c.id];
+  removeCommentsOn(ws, "element", id);
 }
 
 function removeRelationship(ws: Draft<Workspace>, id: Id) {
   delete ws.relationships[id];
   for (const v of Object.values(ws.views)) v.edges = v.edges.filter((e) => e.relationship !== id);
+  removeCommentsOn(ws, "relationship", id);
 }
 
 /** Pure reducer over an immer draft. */
@@ -120,7 +131,7 @@ export function reduce(ws: Draft<Workspace>, c: Command): void {
       if (ws.views[c.id]) assign(ws.views[c.id], c.patch);
       break;
     case "removeView":
-      delete ws.views[c.id];
+      removeView(ws, c.id);
       break;
     case "putNode": {
       const v = ws.views[c.view];
@@ -196,7 +207,7 @@ export function reduce(ws: Draft<Workspace>, c: Command): void {
       break;
     case "applyPatch": {
       const p = c.patch;
-      for (const id of p.removeViews ?? []) delete ws.views[id];
+      for (const id of p.removeViews ?? []) removeView(ws, id);
       for (const id of p.removeRelationships ?? []) removeRelationship(ws, id);
       for (const id of p.removeElements ?? []) removeElement(ws, id);
       for (const e of p.elements ?? []) ws.elements[e.id] = e;
