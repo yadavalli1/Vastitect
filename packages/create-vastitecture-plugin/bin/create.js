@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Scaffold a Vastitecture plugin folder. No dependencies, no build step: the result is plain ES modules
 // you can drop into ~/.vastitecture/plugins or <workspace>/.vastitecture/plugins.
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,26 +24,44 @@ Templates:
 export function scaffold(dir, opts = {}) {
   const template = opts.template ?? "notation";
   if (!TEMPLATES.includes(template)) throw new Error(`Unknown template "${template}". Choose one of: ${TEMPLATES.join(", ")}`);
+  // The same rule as the app's own manifest check, so the result always loads.
+  if (opts.id !== undefined && !/^[a-z0-9][a-z0-9._-]*$/.test(opts.id)) throw new Error(`"${opts.id}" is not a plugin id: use lowercase letters, digits, dots, dashes or underscores`);
   const slug = basename(resolve(dir)).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "my-plugin";
   const id = opts.id ?? `local.${slug}`;
   const name = opts.name ?? slug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   const ns = slug.replace(/-/g, "").slice(0, 16) || "custom";
   if (existsSync(dir) && readdirSync(dir).length) throw new Error(`${dir} already exists and is not empty`);
   mkdirSync(dir, { recursive: true });
-  const fill = (text) => text.replaceAll("__ID__", id).replaceAll("__NAME__", name).replaceAll("__NS__", ns).replaceAll("__SLUG__", slug);
+  const values = { __ID__: id, __NAME__: name, __NS__: ns, __SLUG__: slug };
+  // In plugin.json and index.js the values stand inside double quotes, so they are written escaped.
+  const fill = (text, write = (v) => JSON.stringify(v).slice(1, -1)) => text.replace(/__(ID|NAME|NS|SLUG)__/g, (key) => write(values[key]));
   for (const file of ["plugin.json", "index.js"]) writeFileSync(join(dir, file), fill(readFileSync(join(here, "..", "templates", template, file), "utf8")));
-  writeFileSync(join(dir, "README.md"), fill(readFileSync(join(here, "..", "templates", "README.md"), "utf8")));
+  writeFileSync(join(dir, "README.md"), fill(readFileSync(join(here, "..", "templates", "README.md"), "utf8"), (v) => v));
   return { dir, id, name, template };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+/** Started as a program, also through the link npm and npx put in node_modules/.bin. */
+function isMain() {
+  try {
+    return !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   const args = process.argv.slice(2);
   if (!args.length || args.includes("-h") || args.includes("--help")) usage(args.length ? 0 : 1);
   const opt = (k) => {
     const i = args.indexOf(k);
-    return i >= 0 ? args.splice(i, 2)[1] : undefined;
+    if (i < 0) return undefined;
+    const value = args.splice(i, 2)[1];
+    if (value !== undefined && !value.startsWith("--")) return value;
+    console.error(`${k} needs a value`);
+    return usage(1);
   };
   const template = opt("--template"), id = opt("--id"), name = opt("--name");
+  if (!args.length || args[0].startsWith("-")) usage(1);
   try {
     const r = scaffold(args[0], { template, id, name });
     console.log(`Created ${r.template} plugin "${r.name}" (${r.id}) in ${r.dir}

@@ -95,6 +95,16 @@ export function hostAllowed(allowed: readonly string[], host: string): boolean {
   });
 }
 
+/**
+ * The host a plugin's request goes to. Only web addresses: a file, data or blob address has no host to
+ * check against the approved ones (a `*` entry would let it through).
+ */
+export function requestHost(manifest: PluginManifest, url: string): string {
+  const u = new URL(url);
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new PermissionError(`Plugin ${manifest.id} may only contact http and https addresses, not ${u.protocol}`);
+  return u.hostname;
+}
+
 /** The request options a plugin may set: method, string headers and a string body. Anything else is dropped. */
 export function fetchInit(init: unknown): { method?: string; headers?: Record<string, string>; body?: string } {
   if (!init || typeof init !== "object") return {};
@@ -138,7 +148,7 @@ export function createContext(manifest: PluginManifest, registry: Registry, serv
     panels: reg("panel", registry.registerPanel),
     net: {
       async fetch(url, init) {
-        const host = new URL(url).hostname;
+        const host = requestHost(manifest, url);
         const allowed = manifest.permissions?.network ?? [];
         if (!hostAllowed(allowed, host)) throw new PermissionError(`Plugin ${manifest.id} is not allowed to contact ${host}`);
         if (!services.fetch) throw new Error("Network access is not available");

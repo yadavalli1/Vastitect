@@ -121,11 +121,28 @@ export function changesToPatch(ws: Workspace, reg: Registry, changes: Record<str
   const added = toPatch(ws, { elements: changes.elements ?? [], relationships: changes.relationships ?? [] }, vocab, { notation: vocab.notation, reg, onlyExisting: true });
   const report = [...(added.report ?? []).slice(1)];
   const byName = new Map(Object.values(ws.elements).map((e) => [e.name.toLowerCase(), e]));
+  const removeElements: Id[] = [];
+  for (const n of (Array.isArray(changes.remove) ? changes.remove : []) as unknown[]) {
+    const cur = typeof n === "string" ? byName.get(n.trim().toLowerCase()) : undefined;
+    if (!cur) report.push(`Skipped a removal: "${String(n)}" is not an element`);
+    else if (!removeElements.includes(cur.id)) removeElements.push(cur.id);
+  }
+  // Removals are applied first, so nothing else in the patch may mention a removed element: it would come
+  // back, or be pointed at by something that stays.
+  const gone = new Set(removeElements);
+  const elements = (added.elements ?? []).map((e) => (e.parent && gone.has(e.parent) ? { ...e, parent: undefined } : e));
+  const relationships = (added.relationships ?? []).filter((r) => !gone.has(r.source) && !gone.has(r.target));
+  const dropped = (added.relationships ?? []).length - relationships.length;
+  if (dropped) report.push(`Skipped ${dropped} relationship(s) with an element that is being removed`);
   const updated: Element[] = [];
   for (const u of (Array.isArray(changes.updates) ? changes.updates : []) as Record<string, unknown>[]) {
     const cur = typeof u.name === "string" ? byName.get(u.name.trim().toLowerCase()) : undefined;
     if (!cur) {
       report.push(`Skipped an update: "${String(u.name)}" is not an element`);
+      continue;
+    }
+    if (gone.has(cur.id)) {
+      report.push(`Skipped an update: "${cur.name}" is being removed`);
       continue;
     }
     const next: Element = structuredClone(cur);
@@ -137,21 +154,22 @@ export function changesToPatch(ws: Workspace, reg: Registry, changes: Record<str
     if (u.properties && typeof u.properties === "object") next.properties = { ...next.properties, ...(u.properties as Element["properties"]) };
     if (JSON.stringify(next) !== JSON.stringify(cur)) updated.push(next);
   }
-  const removeElements: Id[] = [];
-  for (const n of (Array.isArray(changes.remove) ? changes.remove : []) as unknown[]) {
-    const cur = typeof n === "string" ? byName.get(n.trim().toLowerCase()) : undefined;
-    if (cur) removeElements.push(cur.id);
-    else report.push(`Skipped a removal: "${String(n)}" is not an element`);
-  }
   const patch: ModelPatch = {
-    elements: [...(added.elements ?? []), ...updated],
-    relationships: added.relationships ?? [],
+    elements: [...elements, ...updated],
+    relationships,
     ...(removeElements.length ? { removeElements } : {}),
-    report: [`The assistant proposes ${added.elements?.length ?? 0} new element(s), ${added.relationships?.length ?? 0} relationship(s), ${updated.length} update(s) and ${removeElements.length} removal(s). Review before applying.`, ...report],
+    report: [`The assistant proposes ${elements.length} new element(s), ${relationships.length} relationship(s), ${updated.length} update(s) and ${removeElements.length} removal(s). Review before applying.`, ...report],
   };
   // New things appear in the view the user is looking at.
-  const view = ctx.viewId ? ws.views[ctx.viewId] : undefined;
-  const fresh = added.elements ?? [];
+  const shown = ctx.viewId ? ws.views[ctx.viewId] : undefined;
+  const lost = (id: Id) => gone.has(ws.relationships[id]?.source) || gone.has(ws.relationships[id]?.target);
+  const view = shown && {
+    ...shown,
+    subject: shown.subject && gone.has(shown.subject) ? undefined : shown.subject,
+    nodes: shown.nodes.filter((n) => !gone.has(n.element)).map((n) => (n.parent && gone.has(n.parent) ? { ...n, parent: undefined } : n)),
+    edges: shown.edges.filter((e) => !lost(e.relationship)),
+  };
+  const fresh = elements;
   if (view && (fresh.length || patch.relationships!.length)) {
     const placed = new Set(view.nodes.map((n) => n.element));
     const need = new Set<Id>(fresh.map((e) => e.id));

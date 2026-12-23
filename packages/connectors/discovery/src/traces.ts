@@ -107,7 +107,12 @@ export function observeTraces(files: ImportInput[], report: string[] = []): Obse
     obs.edges.set(key, e);
   };
   for (const f of files) {
-    for (const doc of docs(f, report)) {
+    const read = docs(f, report);
+    // Zipkin's file is one bare list of spans, which arrives here span by span: a call is only visible
+    // when its two spans are read together.
+    const isSpan = (d: J) => !!(d.traceId && d.id && !d.resourceSpans);
+    const spanList = read.filter(isSpan);
+    for (const doc of spanList.length ? [spanList as J, ...read.filter((d) => !isSpan(d))] : read) {
       // Pre-aggregated dependency graphs: Jaeger /api/dependencies and Datadog service dependencies.
       if (Array.isArray(doc.data) && doc.data.some((d: J) => d?.parent && d?.child)) {
         obs.format.add("Jaeger dependencies");

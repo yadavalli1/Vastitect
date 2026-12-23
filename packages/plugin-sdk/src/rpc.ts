@@ -5,7 +5,7 @@
  * declared capabilities and every network or secret request against its declared permissions.
  */
 import type { Registry } from "@vastitecture/core";
-import { PermissionError, checkApiVersion, fetchInit, hostAllowed, type Capability, type HostServices, type PluginManifest } from "./index";
+import { PermissionError, checkApiVersion, fetchInit, hostAllowed, requestHost, type Capability, type HostServices, type PluginManifest } from "./index";
 
 export interface Port {
   postMessage(message: unknown): void;
@@ -62,6 +62,20 @@ export function guestMain(port: Port, plugins: { manifest: { id: string }; plugi
         );
     }
   };
+  // What cannot be written as JSON (a loop, a BigInt) is logged as text: logging must never stop a plugin.
+  const text = (a: unknown): string => {
+    if (typeof a !== "object" || a === null) return String(a);
+    try {
+      if (a instanceof Error) return a.stack || String(a);
+      return JSON.stringify(a, (_k, v) => (typeof v === "bigint" ? String(v) : v)) ?? String(a);
+    } catch {
+      try {
+        return String(a);
+      } catch {
+        return "(could not be shown)";
+      }
+    }
+  };
   const run = async (entry: { manifest: { id: string }; plugin: { activate(ctx: unknown): unknown } }) => {
     const id = entry.manifest.id;
     const registrar = (kind: string) => ({
@@ -89,7 +103,7 @@ export function guestMain(port: Port, plugins: { manifest: { id: string }; plugi
       panels: registrar("panels"),
       net: { fetch: (url: string, init?: unknown) => hostCall(id, "net.fetch", [url, init]) },
       secrets: { get: (name: string) => hostCall(id, "secrets.get", [name]) },
-      log: (...args: unknown[]) => void hostCall(id, "log", args.map((a) => (typeof a === "string" ? a : JSON.stringify(a)))).catch(() => undefined),
+      log: (...args: unknown[]) => void hostCall(id, "log", args.map(text)).catch(() => undefined),
     };
     try {
       await entry.plugin.activate(ctx);
@@ -153,7 +167,8 @@ export class PluginHost {
   private disposers = new Map<string, (() => void)[]>();
   private pending = new Map<number, { plugin: string; resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> | undefined }>();
   private nextCall = 1;
-  private waiters = new Map<string, { resolve(): void; reject(e: Error): void }>();
+  /** Everyone waiting for a plugin to start (the plugins page and a developer reload can both wait for one). */
+  private waiters = new Map<string, Set<{ resolve(): void; reject(e: Error): void }>>();
   private readonly onMessage = (event: { data: unknown }) => this.receive(event.data);
   onChange?: () => void;
   private callTimeout: CallTimeout;
@@ -176,11 +191,14 @@ export class PluginHost {
     if (p.status === "active") return Promise.resolve();
     if (p.status === "failed") return Promise.reject(new Error(p.error));
     return new Promise((resolve, reject) => {
+      const waiting = this.waiters.get(id) ?? new Set();
+      this.waiters.set(id, waiting);
       const timer = setTimeout(() => {
-        this.waiters.delete(id);
+        waiting.delete(waiter);
         reject(new Error(`Plugin ${id} did not start within ${timeoutMs} ms`));
       }, timeoutMs);
-      this.waiters.set(id, { resolve: () => (clearTimeout(timer), resolve()), reject: (e) => (clearTimeout(timer), reject(e)) });
+      const waiter = { resolve: () => (clearTimeout(timer), resolve()), reject: (e: Error) => (clearTimeout(timer), reject(e)) };
+      waiting.add(waiter);
     });
   }
 
@@ -216,7 +234,7 @@ export class PluginHost {
     p.status = "failed";
     p.error = error;
     this.release(id, new Error(error));
-    this.waiters.get(p.manifest.id)?.reject(new Error(error));
+    for (const w of this.waiters.get(p.manifest.id) ?? []) w.reject(new Error(error));
     this.waiters.delete(p.manifest.id);
     this.onChange?.();
   }
@@ -255,7 +273,7 @@ export class PluginHost {
     }
     if (m.t === "ready") {
       plugin.status = "active";
-      this.waiters.get(m.plugin)?.resolve();
+      for (const w of this.waiters.get(m.plugin) ?? []) w.resolve();
       this.waiters.delete(m.plugin);
       this.onChange?.();
     } else if (m.t === "failed") this.fail(m.plugin, m.error);
@@ -285,7 +303,7 @@ export class PluginHost {
     if (method === "net.fetch") {
       const [url, rawInit] = args as [unknown, unknown];
       if (typeof url !== "string") throw new TypeError("net.fetch expects a URL string");
-      const host = new URL(url).hostname;
+      const host = requestHost(manifest, url);
       const allowed = manifest.permissions?.network ?? [];
       if (!hostAllowed(allowed, host)) throw new PermissionError(`Plugin ${manifest.id} is not allowed to contact ${host}`);
       if (!this.services.fetch) throw new Error("Network access is not available");
@@ -308,13 +326,16 @@ export class PluginHost {
     if (this.port.onmessage === this.onMessage) this.port.onmessage = null;
     const reason = new Error("Plugin was unloaded");
     for (const id of this.plugins.keys()) this.release(id, reason);
-    for (const w of this.waiters.values()) w.reject(reason);
+    for (const waiting of this.waiters.values()) for (const w of waiting) w.reject(reason);
     this.waiters.clear();
   }
 }
 
 /** Globals removed from a third-party plugin's worker before its code runs, so it can only reach the outside through ctx. */
-export const BLOCKED_GLOBALS = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "indexedDB", "caches", "BroadcastChannel", "Worker", "SharedWorker", "WebTransport", "RTCPeerConnection", "Notification"];
+export const BLOCKED_GLOBALS = ["fetch", "XMLHttpRequest", "WebSocket", "WebSocketStream", "EventSource", "importScripts", "indexedDB", "caches", "storageBuckets", "webkitRequestFileSystem", "webkitRequestFileSystemSync", "webkitResolveLocalFileSystemURL", "webkitResolveLocalFileSystemSyncURL", "BroadcastChannel", "Worker", "SharedWorker", "WebTransport", "RTCPeerConnection", "Notification"];
+
+/** The same for parts of `navigator`: files kept for the app's own origin, its locks and its service worker. */
+export const BLOCKED_NAVIGATOR = ["storage", "storageBuckets", "locks", "serviceWorker", "usb", "serial", "hid"];
 
 const MANIFEST_KEYS = ["id", "name", "version", "apiVersion", "capabilities"];
 const CAPABILITIES: Capability[] = ["notation", "importer", "exporter", "validator", "connector", "layout", "theme", "panel"];
@@ -364,9 +385,12 @@ export const makeView = (notation, name, extra = {}) => ({ id: newId(), notation
 export function workerBootstrapSource(manifest: PluginManifest, pluginUrl: string): string {
   return `const guestMain = ${guestMain.toString()};
 // Lock the sandbox down before any plugin code runs: the only way out is through ctx.
-for (const name of ${JSON.stringify(BLOCKED_GLOBALS)}) {
-  for (let o = self; o; o = Object.getPrototypeOf(o)) {
-    try { Object.defineProperty(o, name, { value: undefined, writable: false, configurable: false }); } catch {}
+for (const [from, names] of [[self.navigator, ${JSON.stringify(BLOCKED_NAVIGATOR)}], [self, ${JSON.stringify(BLOCKED_GLOBALS)}]]) {
+  for (const name of names) {
+    // Not on Object.prototype: a fixed "storage" there would break every plain object in the plugin.
+    for (let o = from; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+      try { Object.defineProperty(o, name, { value: undefined, writable: false, configurable: false }); } catch {}
+    }
   }
 }
 const manifest = ${JSON.stringify(manifest)};

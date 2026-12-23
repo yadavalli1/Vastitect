@@ -80,8 +80,9 @@ export function leanixToPatch(files: ImportInput[]): ModelPatch {
       for (const r of rows) add({ id: ci >= 0 ? r[ci] : r[cn], name: r[cn], type: r[ct]?.replace(/\s+/g, ""), description: cd >= 0 ? r[cd] : undefined, lifecycle: cl >= 0 ? r[cl] : undefined, parentId: cp >= 0 ? r[cp] || undefined : undefined });
       continue;
     }
+    // (a bare list arrives item by item)
     for (const doc of docs(f, d.report)) {
-      const edges = doc.data?.allFactSheets?.edges ?? doc.allFactSheets?.edges ?? (Array.isArray(doc) ? doc.map((n: J) => ({ node: n })) : []);
+      const edges = doc.data?.allFactSheets?.edges ?? doc.allFactSheets?.edges ?? (doc.node ? [doc] : doc.id ? [{ node: doc }] : []);
       for (const e of edges as J[]) if (e?.node) add(e.node);
     }
   }
@@ -134,7 +135,7 @@ export function ardoqToPatch(files: ImportInput[]): ModelPatch {
       continue;
     }
     for (const doc of docs(f, d.report)) {
-      const list = (Array.isArray(doc.values) ? doc.values : Array.isArray(doc) ? doc : []) as J[];
+      const list = (Array.isArray(doc.values) ? doc.values : doc._id || doc.id || (doc.source && doc.target) ? [doc] : []) as J[];
       for (const x of list) (x.source && x.target ? refs : comps).push(x);
     }
   }
