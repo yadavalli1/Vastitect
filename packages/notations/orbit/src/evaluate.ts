@@ -163,7 +163,9 @@ export function evaluate(ws: Workspace, now: Date = new Date(), settings: OrbitS
       const weight = num(k.properties.weight) ?? 1;
       // a value is compared with how far the period had gone when it was read, not with today
       const asOf = str(k.properties.asOf);
-      const due = round2(asOf && current !== undefined ? expectedProgress(start, end, new Date(/^\d{4}-\d{2}-\d{2}$/.test(asOf) ? `${asOf}T00:00:00Z` : asOf)) : expected);
+      const readOn = new Date(asOf && /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? `${asOf}T00:00:00Z` : (asOf ?? NaN));
+      // (a date that cannot be read counts as not given)
+      const due = current !== undefined && Number.isFinite(readOn.getTime()) ? round2(expectedProgress(start, end, readOn)) : expected;
       const p = measured ? keyResultPace(baseline, target, current, due) : { progress: 0, pace: 0 };
       ev.keyResults.set(k.id, { id: k.id, expected: due, ...p, weight, measured, read: current !== undefined });
       // key results with no value yet do not count; one with no baseline or target counts as zero

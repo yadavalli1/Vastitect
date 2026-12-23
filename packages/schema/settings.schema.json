@@ -79,6 +79,11 @@
         "additionalProperties": false
       },
       "default": []
+    },
+    "rules": {
+      "type": "array",
+      "items": {},
+      "default": []
     }
   },
   "required": [

@@ -110,10 +110,18 @@ export interface ViewpointDef {
   timeline?: boolean;
 }
 
+/** `except` takes types out of a pattern: any target ("*") except the pack's own elements, say. */
+export interface ValidityRule {
+  source: string;
+  target: string;
+  types: TypeId[];
+  except?: { source?: string[]; target?: string[] };
+}
+
 /** Relationship validity as data. Patterns are type ids, "*" or "category:<name>". */
 export type Validity =
   | { mode: "permissive"; note?: string }
-  | { mode: "rules"; rules: { source: string; target: string; types: TypeId[] }[]; note?: string }
+  | { mode: "rules"; rules: ValidityRule[]; note?: string }
   | { mode: "table"; table: Record<TypeId, Record<TypeId, TypeId[]>>; note?: string };
 
 export interface NotationPack {
@@ -372,7 +380,10 @@ export class Registry {
     if (v.mode === "table") return { types: first((v.table[sourceType]?.[targetType] ?? []).filter((t) => all.includes(t))), strict: true };
     const out: TypeId[] = [];
     for (const r of v.rules)
-      if (this.matches(r.source, sourceType) && this.matches(r.target, targetType))
+      if (
+        this.matches(r.source, sourceType) && !r.except?.source?.some((p) => this.matches(p, sourceType)) &&
+        this.matches(r.target, targetType) && !r.except?.target?.some((p) => this.matches(p, targetType))
+      )
         for (const t of r.types) if (all.includes(t) && !out.includes(t)) out.push(t);
     return { types: out, strict: true };
   }

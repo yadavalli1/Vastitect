@@ -168,7 +168,7 @@ export const elementDir = (type: string) => `model/elements/${folderName(packOf(
 
 /**
  * Serialise a workspace to its on-disk files. Deterministic: same workspace and index give identical bytes.
- * No element, view or decision is given a path in `reserved` (files that must be left as they are).
+ * No element, view, decision or comment is given a path in `reserved` (files that must be left as they are).
  */
 export function toFiles(ws: Workspace, index: PathIndex = {}, reserved: ReadonlySet<string> = new Set()): { files: FileMap; index: PathIndex } {
   const files: FileMap = {};
@@ -211,8 +211,9 @@ export function toFiles(ws: Workspace, index: PathIndex = {}, reserved: Readonly
 
   for (const v of known(Object.values(ws.views))) files[place(v.id, `views/${folderName(v.notation)}/`, v.name, ".yaml")] = toYaml(viewDoc(v));
   for (const a of known(Object.values(ws.adrs))) files[place("adr:" + a.id, "adrs/", `${a.id}-${a.title}`, ".md")] = adrToMarkdown(a);
-  for (const c of Object.values(ws.comments ?? {}))
-    files[`comments/${slugify(c.id)}.yaml`] = toYaml(ordered({ ...c }, ["id", "target", "replyTo", "author", "date", "resolved", "text"], REQUIRED_IN_COMMENT));
+  // Ids that slugify alike ("A.b" and "a-b") get a number each, in id order so the names stay the same.
+  for (const c of Object.values(ws.comments ?? {}).sort((a, b) => (a.id < b.id ? -1 : 1)))
+    files[unique(`comments/${slugify(c.id)}`, used, ".yaml")] = toYaml(ordered({ ...c }, ["id", "target", "replyTo", "author", "date", "resolved", "text"], REQUIRED_IN_COMMENT));
 
   return { files, index: next };
 }

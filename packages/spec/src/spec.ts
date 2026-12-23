@@ -153,7 +153,7 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
   for (const v of spec.remove?.views ?? []) {
     const view = Object.values(ws.views).find((x) => x.name === v);
     if (!view) errors.push(`remove.views: no view named "${v}"`);
-    else (delete ws.views[view.id], summary.views.removed.push(v));
+    else (delete ws.views[view.id], removeCommentsOn(ws, "view", view.id), summary.views.removed.push(v));
   }
   for (const r of spec.remove?.relationships ?? []) {
     if (!isMap(r)) {
@@ -346,6 +346,12 @@ export function applySpec(base: Workspace, spec: ModelSpec, reg: Registry): Appl
 function removeRelationship(ws: Workspace, id: Id) {
   delete ws.relationships[id];
   for (const v of Object.values(ws.views)) v.edges = v.edges.filter((e) => e.relationship !== id);
+  removeCommentsOn(ws, "relationship", id);
+}
+
+/** Comments go with what they are on, as in the app. */
+function removeCommentsOn(ws: Workspace, kind: "element" | "relationship" | "view", id: Id) {
+  for (const c of Object.values(ws.comments ?? {})) if (c.target.kind === kind && c.target.id === id) delete ws.comments![c.id];
 }
 
 function removeElement(ws: Workspace, id: Id) {
@@ -356,6 +362,7 @@ function removeElement(ws: Workspace, id: Id) {
     if (v.subject === id) delete v.subject;
   }
   for (const a of Object.values(ws.adrs)) a.elements = a.elements.filter((e) => e !== id);
+  removeCommentsOn(ws, "element", id);
   delete ws.elements[id];
 }
 

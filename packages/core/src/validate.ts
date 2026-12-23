@@ -61,8 +61,8 @@ export function validate(ws: Workspace, reg: Registry): Problem[] {
     }
     const notation = r.type.slice(0, r.type.indexOf(":"));
     const pack = reg.packs.get(notation);
-    if (!pack) continue;
-    if (!reg.relationshipType(r.type)) {
+    if (!pack && !reg.packs.size) continue;
+    if (!pack || !reg.relationshipType(r.type)) {
       problems.push({ code: "unknown-type", severity: "warning", message: `Unknown relationship type ${r.type}`, target: { kind: "relationship", id: r.id } });
       continue;
     }
@@ -70,7 +70,10 @@ export function validate(ws: Workspace, reg: Registry): Problem[] {
     const tt = presentationType(ws, t, notation, reg);
     if (!st || !tt) continue;
     const { types, strict } = reg.validRelationships(notation, st, tt);
-    if (strict && !types.includes(r.type)) {
+    // An element shown through a mapping is still what it is: a rule that takes a mapped type out must
+    // not refuse an element that only maps to it.
+    const allowed = types.includes(r.type) || reg.validRelationships(notation, s.type, t.type).types.includes(r.type);
+    if (strict && !allowed) {
       const name = reg.relationshipType(r.type)?.name ?? r.type;
       problems.push({
         code: "invalid-relationship",

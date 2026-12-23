@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { stringify } from "yaml";
-import { load } from "js-yaml";
+import { JSON_SCHEMA, load } from "js-yaml";
 import { LIFECYCLE_PHASES, type Element, type Id, type Workspace } from "./model";
 import type { Problem } from "./registry";
 
@@ -218,7 +218,7 @@ export function checkRules(ws: Workspace, raw: unknown = ws.rules, opts: { now?:
               : kind === "inView" ? placed.has(e.id)
               : kind === "connected" ? connected.has(e.id)
               : kind === "adr" ? withAdr.has(e.id)
-              : kind === "property" ? e.properties[arg] !== undefined && String(e.properties[arg]).trim() !== ""
+              : kind === "property" ? String(e.properties[arg] ?? "").trim() !== ""
               : kind === "tag" ? e.tags.includes(arg)
               : kind === "link" ? e.links.some((l) => l.kind === arg)
               : true;
@@ -253,7 +253,8 @@ export function ruleProblems(ws: Workspace): Problem[] {
 /** Rules as the YAML users edit in the app (the same text as under `rules:` in vastitecture.yaml). */
 export const rulesToYaml = (rules: unknown[]) => (rules.length ? stringify(rules, { lineWidth: 0, indent: 2 }) : "");
 export function rulesFromYaml(text: string): unknown[] {
-  const data = text.trim() ? load(text) : [];
+  // The schema the workspace files are read with: a date stays text, so it compares with a date property.
+  const data = text.trim() ? load(text, { schema: JSON_SCHEMA }) : [];
   if (!Array.isArray(data)) throw new Error("Rules must be a YAML list (each rule starts with \"- id: …\")");
   return data;
 }
