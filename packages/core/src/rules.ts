@@ -1,3 +1,4 @@
+import { RE2JS } from "re2js";
 import { z } from "zod";
 import { stringify } from "yaml";
 import { JSON_SCHEMA, load } from "js-yaml";
@@ -10,6 +11,38 @@ import type { Problem } from "./registry";
  * Rules are declarative on purpose: no code is loaded or evaluated.
  */
 const OneOrMany = z.union([z.string(), z.array(z.string())]);
+
+const MAX_PATTERN = 500;
+/** Compiled steps: `a{1000}` is about 1,000 of them. Matching costs at most this times the name's length. */
+const MAX_PATTERN_STEPS = 2000;
+/** Only this much of a name is compared. */
+const MAX_NAME = 1000;
+const patterns = new Map<string, RE2JS>();
+/**
+ * Compile a name pattern. A workspace can come from anyone, and JavaScript's own engine can take hours
+ * on a short pattern such as `^(a+)+$`. This one's time grows only with the length of the name; the
+ * price is that it has no lookahead, lookbehind or backreferences. Throws when it cannot be used.
+ */
+function namePattern(source: string): RE2JS {
+  let compiled = patterns.get(source);
+  if (!compiled) {
+    if (source.length > MAX_PATTERN) throw new Error(`is longer than ${MAX_PATTERN} characters`);
+    compiled = RE2JS.compile(RE2JS.translateRegExp(source), RE2JS.CASE_INSENSITIVE);
+    if (compiled.programSize() > MAX_PATTERN_STEPS) throw new Error("repeats too much");
+    if (patterns.size >= 200) patterns.clear();
+    patterns.set(source, compiled);
+  }
+  return compiled;
+}
+const NamePattern = z.string().superRefine((source, ctx) => {
+  try {
+    namePattern(source);
+  } catch (e) {
+    const why = e instanceof Error ? e.message.replace(/^error parsing regexp: /, "") : String(e);
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `is not a pattern that rules can use (${why}). Lookahead, lookbehind and backreferences are not supported` });
+  }
+});
+
 export const SelectorSchema = z
   .object({
     /** Element type id; `c4:*` matches every type of a pack. */
@@ -18,8 +51,8 @@ export const SelectorSchema = z
     lifecycle: z.union([z.enum(LIFECYCLE_PHASES), z.array(z.enum(LIFECYCLE_PHASES))]).optional(),
     /** Property values that must match exactly (compared as text). */
     property: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
-    /** Regular expression on the name (case-insensitive). */
-    name: z.string().optional(),
+    /** Regular expression on the name (case-insensitive; see `namePattern` for what it cannot hold). */
+    name: NamePattern.optional(),
     owner: z.string().optional(),
   })
   .strict();
@@ -96,7 +129,7 @@ export function matches(e: Element, s: Selector | undefined): boolean {
   for (const [k, v] of Object.entries(s.property ?? {})) if (String(e.properties[k] ?? "") !== String(v)) return false;
   if (s.name) {
     try {
-      if (!new RegExp(s.name, "i").test(e.name)) return false;
+      if (!namePattern(s.name).test(e.name.slice(0, MAX_NAME))) return false;
     } catch {
       return false;
     }

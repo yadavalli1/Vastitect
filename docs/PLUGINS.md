@@ -57,7 +57,9 @@ Approval covers that exact set; asking for more in a later version requires appr
 
 Each third-party plugin runs in its own Web Worker. Before its code loads, the app removes `fetch`,
 `XMLHttpRequest`, `WebSocket`, `importScripts`, `indexedDB` and similar globals, so the only way out
-is through `ctx`. Everything crosses the boundary by structured cloning:
+is through `ctx`. The worker also runs under a content policy that allows no network, so an `import`
+of a web address fails, including JSON and CSS imports: bundle what your
+plugin needs. Everything crosses the boundary by structured cloning:
 
 - Definitions you register are copied as plain data. Their functions stay in the worker and are
   called by the app across the boundary, so they may be `async` and always look `async` from outside.

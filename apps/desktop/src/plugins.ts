@@ -1,5 +1,5 @@
 import { Registry } from "@vastitecture/core";
-import { PluginHost, parseManifest, rewriteSdkImport, workerBootstrapSource, SDK_SHIM_SOURCE, type HostedPlugin, type PluginManifest, type Port } from "@vastitecture/plugin-sdk";
+import { PluginHost, parseManifest, rewriteSdkImport, workerBootstrapSource, SANDBOX_CSP, SDK_SHIM_SOURCE, type HostedPlugin, type PluginManifest, type Port } from "@vastitecture/plugin-sdk";
 import BuiltinWorker from "./builtin.worker?worker";
 import { httpFetch, isTauri, secrets } from "./platform";
 import { recordDiagnostic } from "./diagnostics";
@@ -13,6 +13,8 @@ export interface LoadedPlugin {
   origin: "builtin" | "user" | "workspace" | "browser";
   host: PluginHost;
   worker: Worker;
+  /** The app's end of the channel to a third-party plugin. */
+  port?: MessagePort;
   code?: string;
   dir?: string;
   blobUrls?: string[];
@@ -138,9 +140,28 @@ export function unloadPlugin(id: string) {
   if (!p || p.origin === "builtin") return;
   p.host.dispose();
   p.worker.terminate();
+  p.port?.close();
   for (const url of p.blobUrls ?? []) URL.revokeObjectURL(url);
   loaded.delete(id);
   changed();
+}
+
+let sandboxFrame: Promise<HTMLIFrameElement> | undefined;
+/** An empty, hidden page whose policy allows no network at all. Workers started from it inherit that policy. */
+async function sandboxWindow(): Promise<Window & { Worker: typeof Worker }> {
+  sandboxFrame ??= new Promise((resolve, reject) => {
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.title = "Plugin sandbox";
+    frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`;
+    frame.onload = () => resolve(frame);
+    frame.onerror = () => reject(new Error("The plugin sandbox could not be started"));
+    document.body.append(frame);
+  });
+  const win = (await sandboxFrame).contentWindow;
+  // Never fall back to the app's own page: its policy is meant for the app, not for plugins.
+  if (!win) throw new Error("The plugin sandbox is not available");
+  return win as Window & { Worker: typeof Worker };
 }
 
 /** Load one third-party plugin into its own locked-down worker, after the user has approved its permissions. */
@@ -155,6 +176,7 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
     }
     remember(key);
   }
+  const sandbox = await sandboxWindow();
   // Reading the folder and the approval take time, and the workspace may have been closed meanwhile.
   if (src.origin === "workspace" && src.workspace !== openRoot) throw new Error(`The workspace that ${manifest.id} belongs to was closed`);
   unloadPlugin(manifest.id);
@@ -165,19 +187,23 @@ export async function loadPlugin(src: PluginSource): Promise<HostedPlugin> {
   const blobUrls = [shimUrl, pluginUrl, bootUrl];
   let worker: Worker;
   try {
-    worker = new Worker(bootUrl, { type: "module", name: `plugin:${manifest.id}` });
+    worker = new sandbox.Worker(bootUrl, { type: "module", name: `plugin:${manifest.id}` });
   } catch (e) {
     for (const url of blobUrls) URL.revokeObjectURL(url);
     throw e;
   }
-  const host = new PluginHost(worker as unknown as Port, registry, [manifest], hostServices, { callTimeoutMs });
+  // A channel made here, not the worker's own: what arrives on that would be made of the sandbox page's
+  // kinds of object, and an exporter's Uint8Array would not be one to the app.
+  const { port1, port2 } = new MessageChannel();
+  const host = new PluginHost(port1 as unknown as Port, registry, [manifest], hostServices, { callTimeoutMs });
   host.onChange = changed;
   worker.onerror = (e) => {
     const error = e.message || "The plugin's code could not be loaded";
     recordDiagnostic("error", `Plugin ${manifest.id}: ${error}`);
     host.fail(manifest.id, error);
   };
-  loaded.set(manifest.id, { manifest, origin: src.origin, host, worker, code: src.code, dir: src.dir, blobUrls });
+  worker.postMessage(null, [port2]);
+  loaded.set(manifest.id, { manifest, origin: src.origin, host, worker, port: port1, code: src.code, dir: src.dir, blobUrls });
   changed();
   try {
     await host.ready(manifest.id);

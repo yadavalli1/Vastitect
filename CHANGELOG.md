@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Web version: a plugin approved without network access can no longer reach a server by importing data from it.
+- A name pattern in a workspace's rules can no longer freeze the app, the command line or the MCP server. Patterns with
+  lookahead, lookbehind or backreferences are no longer supported, and a pattern that cannot be used is now reported as
+  a problem instead of being skipped.
+- A plugin whose `plugin.json` holds something other than text for its name, version, description or entry is refused
+  with a message instead of breaking the app.
+
 ## 0.9.0
 
 ### Features
