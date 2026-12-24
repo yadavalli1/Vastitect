@@ -1,7 +1,7 @@
 /** Regression tests for the plugin SDK findings of the December 2026 repository review. */
 import { describe, expect, it } from "vitest";
 import { Registry } from "@vastitecture/core";
-import { BLOCKED_GLOBALS, PluginHost, activate, definePlugin, guestMain, type PluginManifest, type Port } from "./index";
+import { BLOCKED_GLOBALS, PluginHost, activate, definePlugin, guestMain, parseManifest, type PluginManifest, type Port } from "./index";
 
 const manifest = (over: Partial<PluginManifest> = {}): PluginManifest => ({ id: "t", name: "T", version: "1.0.0", apiVersion: "1.0.0", capabilities: ["connector"], permissions: { network: ["*"] }, ...over });
 /** A port whose posted messages are collected. */
@@ -73,5 +73,22 @@ describe("ctx.log in the sandbox", () => {
     expect(args[2]).toBe("10");
     expect(args[5]).toContain("bad");
     expect(args[6]).toBe('{"ok":true}');
+  });
+});
+
+describe("plugin.json", () => {
+  const good = { id: "a.b", name: "A", version: "1.0.0", apiVersion: "1.0.0", capabilities: ["validator"], description: "Text", entry: "index.js" };
+
+  it("must hold text where the app shows or uses text", () => {
+    expect(parseManifest(JSON.stringify(good))).toEqual(good);
+    // An object here used to reach the approval dialog, which cannot show it, and took the whole app down.
+    for (const key of ["name", "version", "apiVersion", "description", "entry"])
+      for (const bad of [{ a: 1 }, ["x"], 1, null]) expect(() => parseManifest(JSON.stringify({ ...good, [key]: bad })), `${key}: ${JSON.stringify(bad)}`).toThrow(`plugin.json "${key}" must be text`);
+    for (const key of ["name", "version"]) expect(() => parseManifest(JSON.stringify({ ...good, [key]: " " }))).toThrow(`plugin.json "${key}" must not be empty`);
+  });
+
+  it("must be an object, and so must its permissions", () => {
+    for (const bad of ["null", "[]", "3", '"x"']) expect(() => parseManifest(bad), bad).toThrow("plugin.json must be a JSON object");
+    for (const permissions of ["x", ["a"], 3]) expect(() => parseManifest(JSON.stringify({ ...good, permissions }))).toThrow('"permissions" must be an object');
   });
 });

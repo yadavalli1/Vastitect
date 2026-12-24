@@ -61,8 +61,9 @@ rules:
 ```
 
 A selector (`match`, `from`, `to`) can use `type` (one or a list; `c4:*` for a whole notation), `tag`,
-`lifecycle`, `property`, `owner` and `name` (a case-insensitive regular expression). `enabled: false`
-switches a rule off. `when` narrows `match` to elements whose numeric properties pass every
+`lifecycle`, `property`, `owner` and `name` (a case-insensitive regular expression of up to 500
+characters, without lookahead, lookbehind or backreferences; it sees the first 1,000
+characters of a name). `enabled: false` switches a rule off. `when` narrows `match` to elements whose numeric properties pass every
 comparison (missing or non-numeric values never match). A malformed rule is reported as a problem and the others still run.
 
 ## ORBIT strategy

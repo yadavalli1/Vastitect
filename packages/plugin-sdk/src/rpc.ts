@@ -342,16 +342,22 @@ const CAPABILITIES: Capability[] = ["notation", "importer", "exporter", "validat
 
 /** Validate a plugin.json. Throws with a message a plugin author can act on. */
 export function parseManifest(json: string): PluginManifest {
-  let m: Record<string, unknown>;
+  const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  let m: unknown;
   try {
     m = JSON.parse(json);
   } catch (e) {
     throw new Error(`plugin.json is not valid JSON: ${e instanceof Error ? e.message : e}`);
   }
+  if (!isObject(m)) throw new Error("plugin.json must be a JSON object");
   for (const k of MANIFEST_KEYS) if (m[k] === undefined) throw new Error(`plugin.json is missing "${k}"`);
+  // The app shows these before anyone has approved the plugin, and an object cannot be shown.
+  for (const k of ["id", "name", "version", "apiVersion", "description", "entry"]) if (m[k] !== undefined && typeof m[k] !== "string") throw new Error(`plugin.json "${k}" must be text`);
+  for (const k of ["name", "version"]) if (!(m[k] as string).trim()) throw new Error(`plugin.json "${k}" must not be empty`);
   if (typeof m.id !== "string" || !/^[a-z0-9][a-z0-9._-]*$/.test(m.id)) throw new Error(`plugin.json "id" must be lowercase letters, digits, dots, dashes or underscores`);
   if (!Array.isArray(m.capabilities) || m.capabilities.some((c) => !CAPABILITIES.includes(c as Capability))) throw new Error(`plugin.json "capabilities" must be a list of: ${CAPABILITIES.join(", ")}`);
-  const perms = (m.permissions ?? {}) as Record<string, unknown>;
+  const perms = m.permissions ?? {};
+  if (!isObject(perms)) throw new Error(`plugin.json "permissions" must be an object`);
   for (const k of ["fs", "network", "secrets"]) if (perms[k] !== undefined && (!Array.isArray(perms[k]) || (perms[k] as unknown[]).some((x) => typeof x !== "string"))) throw new Error(`plugin.json "permissions.${k}" must be a list of strings`);
   const manifest = m as unknown as PluginManifest;
   checkApiVersion(manifest);
@@ -381,7 +387,18 @@ export const makeRelationship = (type, source, target, extra = {}) => ({ id: new
 export const makeView = (notation, name, extra = {}) => ({ id: newId(), notation, name, properties: {}, nodes: [], edges: [], annotations: [], ...extra });
 `;
 
-/** Source of the worker bootstrap for one third-party plugin. `pluginUrl` is a blob URL of its entry module. */
+/**
+ * The policy a third-party plugin's worker must run under. Removing `fetch` and the rest is not enough:
+ * `import(url, { with: { type: "json" } })` is syntax, so it cannot be removed, and it sends a request.
+ * A worker started from a blob takes the policy of the page that starts it, so the app starts plugins
+ * from a page of their own that has this one.
+ */
+export const SANDBOX_CSP = "default-src 'none'; script-src blob:; worker-src blob:";
+
+/**
+ * Source of the worker bootstrap for one third-party plugin. `pluginUrl` is a blob URL of its entry
+ * module. The app's first message carries the port that everything else goes through.
+ */
 export function workerBootstrapSource(manifest: PluginManifest, pluginUrl: string): string {
   return `const guestMain = ${guestMain.toString()};
 // Lock the sandbox down before any plugin code runs: the only way out is through ctx.
@@ -394,12 +411,15 @@ for (const [from, names] of [[self.navigator, ${JSON.stringify(BLOCKED_NAVIGATOR
   }
 }
 const manifest = ${JSON.stringify(manifest)};
+self.onmessage = ({ ports: [port] }) => {
+self.onmessage = null;
 import(${JSON.stringify(pluginUrl)})
   .then((m) => {
     if (!m.default || typeof m.default.activate !== "function") throw new Error("The plugin's entry module must default-export an object with an activate(ctx) function");
-    return guestMain(self, [{ manifest, plugin: m.default }]);
+    return guestMain(port, [{ manifest, plugin: m.default }]);
   })
-  .catch((e) => self.postMessage({ t: "failed", plugin: manifest.id, error: String((e && e.message) || e) }));
+  .catch((e) => port.postMessage({ t: "failed", plugin: manifest.id, error: String((e && e.message) || e) }));
+};
 `;
 }
 

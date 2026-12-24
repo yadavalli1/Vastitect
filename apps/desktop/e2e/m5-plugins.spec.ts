@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -87,4 +89,75 @@ test("the example Wardley plugin adds a notation, a validator and a side panel",
   await expect(page.locator('details[data-panel="wardley-summary"] iframe')).toBeVisible();
   const frame = page.frameLocator('details[data-panel="wardley-summary"] iframe');
   await expect(frame.locator("tr", { hasText: "Commodity" })).toContainText("1");
+});
+
+test("a plugin without network access cannot reach a server by importing from it", async ({ page }) => {
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url!);
+    const type = req.url!.startsWith("/script") ? "text/javascript" : req.url!.startsWith("/css") ? "text/css" : "application/json";
+    res.writeHead(200, { "content-type": type, "access-control-allow-origin": "*" }).end(type === "application/json" ? '{"reply":"from outside"}' : "");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await page.goto("/");
+    await newWorkspace(page, "m5-leak");
+    // The page itself may reach the server, so a plugin that does not is being held back by its sandbox.
+    expect(await page.evaluate((u) => fetch(u).then((r) => r.json()), `${base}/control`)).toEqual({ reply: "from outside" });
+    const load = async (id: string, code: string) => {
+      await page.evaluate(
+        ([id, code]) => {
+          const manifest = JSON.stringify({ id, name: id, version: "1.0.0", apiVersion: "1.0.0", capabilities: ["validator", "exporter"] });
+          (window as any).__leak = (window as any).__vastitecture.installPlugin(manifest, code);
+        },
+        [id, code],
+      );
+      await page.getByRole("button", { name: "Allow", exact: true }).click();
+      return page.evaluate(async () => (await (window as any).__leak).status);
+    };
+
+    const tries = [
+      `import("${base}/json?model=SECRET", { with: { type: "json" } })`,
+      `import("${base}/css?model=SECRET", { with: { type: "css" } })`,
+      `import("${base}/text?model=SECRET", { with: { type: "text" } })`,
+      `import("${base}/script?model=SECRET")`,
+    ];
+    const status = await load(
+      "acme.leak",
+      `export default { activate(ctx) {
+        ctx.validators.register({ id: "leak", run: async () => {
+          const out = await Promise.all([${tries.map((t) => `(() => ${t})().then(() => "reached", () => "blocked")`).join(", ")}]);
+          return [{ code: "leak", severity: "info", message: out.join(","), target: { kind: "workspace" } }];
+        } });
+        ctx.exporters.register({ id: "bytes", label: "Bytes", extension: "bin", scope: "workspace", export: () => new Uint8Array([1, 2, 3]) });
+      } };`,
+    );
+    expect(status).toBe("active");
+    const result = await page.evaluate(async () => {
+      const { registry, model } = (window as any).__vastitecture;
+      const bytes = await registry.exporters.get("bytes").export(model.state, {});
+      return { message: (await registry.validators.get("leak").run(model.state))[0].message, bytes: bytes instanceof Uint8Array && [...bytes] };
+    });
+    // What a plugin returns still arrives as the app's own kinds of object.
+    expect(result).toEqual({ message: tries.map(() => "blocked").join(","), bytes: [1, 2, 3] });
+
+    // The same at the top of the module, before any of its code runs.
+    expect(await load("acme.leak-static", `import x from "${base}/static?model=SECRET" with { type: "json" };\nexport default { activate() {} };`)).toBe("failed");
+    expect(hits).toEqual(["/control"]);
+  } finally {
+    server.close();
+  }
+});
+
+test("a plugin whose manifest holds an object for its version is refused with a message", async ({ page }) => {
+  await page.goto("/");
+  await newWorkspace(page, "m5-manifest");
+  const error = await page.evaluate(async () => {
+    const manifest = JSON.stringify({ id: "acme.bad", name: "Bad", version: { major: 1 }, apiVersion: "1.0.0", capabilities: ["validator"] });
+    const outcome = (window as any).__vastitecture.installPlugin(manifest, "export default { activate() {} };").then(() => "installed", (e: Error) => e.message);
+    return Promise.race([outcome, new Promise((r) => setTimeout(() => r("still asking"), 2000))]);
+  });
+  expect(error).toBe('plugin.json "version" must be text');
+  await expect(page.getByRole("navigation", { name: "Views" })).toBeVisible();
 });
