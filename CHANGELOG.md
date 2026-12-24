@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+### Features
+
+- AI assistant settings: "Find models" asks your endpoint which models it offers and lets you pick one from a list. A
+  successful "Test connection" fills the same list. You can still type a name for an endpoint that does not list its models.
+
 ## 0.8.4
 
 ### Security
