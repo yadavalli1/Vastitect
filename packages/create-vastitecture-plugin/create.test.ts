@@ -102,7 +102,7 @@ describe("names, ids and paths", () => {
     scaffold(dir, { template, name });
     const s = await load(dir);
     expect(s.host.plugins.values().next().value!.manifest.name).toBe(name);
-    expect(readFileSync(join(dir, "README.md"), "utf8").split("\n")[0]).toBe(`# ${name}`);
+    expect(readFileSync(join(dir, "README.md"), "utf8").split(/\r?\n/)[0]).toBe(`# ${name}`);
     s.close();
   });
 

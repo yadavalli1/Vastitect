@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe as suite, expect, it } from "vitest";
 import { DEFAULT_MAPPINGS, emptyWorkspace, toFiles, validate, type Registry, type Workspace } from "@vastitecture/core";
 import { buildBanking } from "@vastitecture/samples";
@@ -217,7 +217,7 @@ suite("agent skill", () => {
       for (const n of readdirSync(d).sort()) {
         const p = join(d, n);
         if (statSync(p).isDirectory()) walk(p);
-        else files[relative(SKILL, p)] = readFileSync(p, "utf8");
+        else files[relative(SKILL, p).split(sep).join("/")] = readFileSync(p, "utf8");
       }
     };
     walk(SKILL);
@@ -241,10 +241,10 @@ suite("agent skill", () => {
   });
 
   it("installs for Claude Code, Codex or any folder, and does not overwrite edits without --force", async () => {
-    expect(skillTarget("claude", false, "/w", {}, "/h")).toBe("/h/.claude/skills/vastitecture-modeling");
-    expect(skillTarget("claude", true, "/w", {}, "/h")).toBe("/w/.claude/skills/vastitecture-modeling");
-    expect(skillTarget("codex", false, "/w", { CODEX_HOME: "/c" }, "/h")).toBe("/c/skills/vastitecture-modeling");
-    expect(skillTarget("codex", false, "/w", {}, "/h")).toBe("/h/.codex/skills/vastitecture-modeling");
+    expect(skillTarget("claude", false, "/w", {}, "/h")).toBe(join("/h/.claude/skills/vastitecture-modeling"));
+    expect(skillTarget("claude", true, "/w", {}, "/h")).toBe(join("/w/.claude/skills/vastitecture-modeling"));
+    expect(skillTarget("codex", false, "/w", { CODEX_HOME: "/c" }, "/h")).toBe(join("/c/skills/vastitecture-modeling"));
+    expect(skillTarget("codex", false, "/w", {}, "/h")).toBe(join("/h/.codex/skills/vastitecture-modeling"));
     const dir = mkdtempSync(join(tmpdir(), "vast-skill-"));
     const c = io();
     c.io.cwd = dir;
