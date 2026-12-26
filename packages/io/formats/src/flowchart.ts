@@ -1,4 +1,4 @@
-import { makeElement, makeRelationship, makeView, type Element, type Id, type ModelPatch, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
+import { makeElement, makeRelationship, makeView, type Element, type Id, type LayoutDirection, type ModelPatch, type Relationship, type Workspace } from "@vastitecture/plugin-sdk";
 import { nodesByParent } from "./nesting";
 
 /** Mermaid node brackets → generic shapes. Longest openers first. */
@@ -60,6 +60,9 @@ function nodeToken(s: string): NodeToken | undefined {
 /** Link syntax: a --> b, a -->|text| b, a -- text --> b, a -. text .-> b, a == text ==> b. */
 const ARROW = /\s*(<?(?:-->|---|-\.->|-\.-|==>|===|--[ox>]|<-->)(?:\|([^|]*)\|)?|--\s*([^-]+?)\s*-->|-\.\s*([^.]+?)\s*\.->|==\s*([^=]+?)\s*==>)\s*/;
 
+const directionOf = (code = ""): LayoutDirection => ({ LR: "RIGHT", RL: "LEFT", BT: "UP" } as Record<string, LayoutDirection>)[code.toUpperCase()] ?? "DOWN";
+const directionCode = (d: unknown) => ({ RIGHT: "LR", LEFT: "RL", UP: "BT" } as Record<string, string>)[String(d)] ?? "TD";
+
 /** Import a Mermaid flowchart (`graph` / `flowchart`) as generic whiteboard shapes; subgraphs become groups. */
 export function parseMermaidFlowchart(text: string): ModelPatch {
   const report: string[] = [];
@@ -68,7 +71,9 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   const relationships: Relationship[] = [];
   const nodes = new Map<string, Element>();
   const groups: Element[] = [];
-  let direction: "DOWN" | "RIGHT" | "LEFT" | "UP" = "DOWN";
+  let direction: LayoutDirection = "DOWN";
+  /** A subgraph's own direction, by element id. */
+  const directions = new Map<Id, LayoutDirection>();
   // Quoted text is set aside while a line is taken apart, so nothing in it is read as an arrow, "&" or a comment.
   const quoted: string[] = [];
   const mask = (s: string) => s.replace(/[\u0001\u0002]/g, "").replace(/"([^"]*)"/g, (_m, t: string) => `"\u0001${quoted.push(t) - 1}\u0002"`);
@@ -89,10 +94,15 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     // Text pasted through a text field (macOS smart dashes) or a word processor turns "--" into an
     // en or em dash, which would hide every link: read a dash that is part of an arrow as hyphens.
     const line = mask(raw).replace(/%%.*$/, "").replace(/[\u2013\u2014](?=[->])|(?<=-)[\u2013\u2014]/g, "--").trim().replace(/;$/, "");
-    if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line) || /^direction\s+(TD|TB|BT|LR|RL)$/i.test(line)) continue;
+    if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line)) continue;
+    const dir = /^direction\s+(TD|TB|BT|LR|RL)$/i.exec(line);
+    if (dir) {
+      if (groups.length) directions.set(groups[groups.length - 1].id, directionOf(dir[1]));
+      continue;
+    }
     const head = /^(graph|flowchart)\s*(TD|TB|BT|LR|RL)?/i.exec(line);
     if (head) {
-      direction = ({ LR: "RIGHT", RL: "LEFT", BT: "UP" } as const)[(head[2] ?? "").toUpperCase() as "LR"] ?? "DOWN";
+      direction = directionOf(head[2]);
       continue;
     }
     const sg = /^subgraph\s+([\w.-]+)?\s*(?:\[(.*)\])?\s*(.*)$/.exec(line);
@@ -137,9 +147,17 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   if (groups.length) warnings.push(`${groups.length} subgraph(s) have no "end", so everything after them was placed inside: ${groups.map((g) => g.name).join(", ").slice(0, 80)}`);
   const ids = new Set(elements.map((e) => e.id));
   const view = makeView("generic", "Mermaid flowchart", { viewpoint: "generic:flowchart" });
-  view.nodes = elements.map((e) => ({ element: e.id, x: 0, y: 0, w: (SIZE[e.type] ?? [140, 70])[0], h: (SIZE[e.type] ?? [140, 70])[1], ...(e.parent && ids.has(e.parent) ? { parent: e.parent } : {}) }));
+  view.nodes = elements.map((e) => ({ element: e.id, x: 0, y: 0, w: (SIZE[e.type] ?? [140, 70])[0], h: (SIZE[e.type] ?? [140, 70])[1], ...(e.parent && ids.has(e.parent) ? { parent: e.parent } : {}), ...(directions.has(e.id) ? { direction: directions.get(e.id) } : {}) }));
   view.edges = relationships.map((r) => ({ relationship: r.id }));
   if (direction !== "DOWN") view.properties.direction = direction;
+  // Mermaid's rule, which the layout follows too: say so, since the picture then differs from what the text asks for.
+  const within = (id: Id | undefined, box: Id) => {
+    for (let p = id; p; p = elements.find((e) => e.id === p)?.parent) if (p === box) return true;
+    return false;
+  };
+  for (const box of elements)
+    if (directions.has(box.id) && relationships.some((r) => r.source !== box.id && r.target !== box.id && within(r.source, box.id) !== within(r.target, box.id)))
+      report.push(`"${box.name}" follows the direction around it instead of its own, as in Mermaid, because something inside it links to something outside`);
   report.unshift(`Mermaid flowchart: ${elements.length} nodes, ${relationships.length} links`);
   return { elements, relationships, views: [view], layout: [view.id], report, ...(warnings.length ? { warnings } : {}) };
 }
@@ -158,12 +176,13 @@ export function writeMermaidFlowchart(ws: Workspace, viewId: Id): string {
   const id = new Map<Id, string>(view.nodes.map((n, i) => [n.element, `n${i + 1}`]));
   const kids = nodesByParent(ws, view);
   const q = (s: string) => `"${s.replace(/[\r\n\u000b\u000c\u0085\u2028\u2029]+/g, " ").replace(/#(?=\w+;)/g, "#35;").replace(/"/g, "#quot;")}"`;
-  const out = [`flowchart ${({ RIGHT: "LR", LEFT: "RL", UP: "BT" } as Record<string, string>)[String(view.properties.direction)] ?? "TD"}`];
+  const out = [`flowchart ${directionCode(view.properties.direction)}`];
   const write = (parent: Id | undefined, ind: string) => {
     for (const n of (kids.get(parent) ?? []).sort((a, b) => a.y - b.y || a.x - b.x)) {
       const e = ws.elements[n.element];
       if (kids.has(n.element)) {
         out.push(`${ind}subgraph ${id.get(n.element)} [${q(e.name)}]`);
+        if (n.direction) out.push(`${ind}  direction ${directionCode(n.direction)}`);
         write(n.element, ind + "  ");
         out.push(`${ind}end`);
       } else {

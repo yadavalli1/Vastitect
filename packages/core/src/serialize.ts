@@ -106,6 +106,7 @@ function viewDoc(v: View) {
             "h",
             "parent",
             "collapsed",
+            "direction",
             "style",
           ]),
         ),

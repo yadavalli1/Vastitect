@@ -212,14 +212,26 @@ function pointAlong(pts: Point[], dist: number): Point {
 export const midPoint = (pts: Point[]): Point => pointAlong(pts, pathLength(pts) / 2);
 
 /**
+ * What a label of an edge between `ends` should keep off, from the nodes in a diagram. A container around
+ * an end is not in the way, since the edge itself is drawn inside it, but its title (top left) and its
+ * collapse button (bottom left) are.
+ */
+function obstacles(ends: Rect[], nodes: Rect[] = []): Rect[] {
+  return nodes.flatMap((o) => {
+    if (!ends.some((r) => o.x <= r.x && o.y <= r.y && o.x + o.w >= r.x + r.w && o.y + o.h >= r.y + r.h)) return [o];
+    if (ends.some((r) => o.x === r.x && o.y === r.y && o.w === r.w && o.h === r.h)) return []; // the end itself
+    return [{ x: o.x, y: o.y, w: Math.min(o.w, 160), h: 32 }, { x: o.x, y: o.y + o.h - 28, w: 28, h: 28 }];
+  });
+}
+
+/**
  * Where to centre a w×h label on an edge: on its line, as near the middle as the nodes in `others`
  * allow. When it would cover so much of a short edge that its line and arrowhead could not be seen
  * (two stacked boxes a small gap apart), or would cover one of the nodes it joins (`ends`), the label
  * goes to the nearest spot beside the line that is clear of both ends (#85, #98) and, where there is
- * room, of the others. `lane` moves it that many labels further out, so the labels of parallel edges
- * do not land on each other.
+ * room, of the others. Edges that share both ends are placed together, by `parallelLabels`.
  */
-export function labelPoint(pts: Point[], w: number, h: number, opts: { ends?: Rect[]; others?: Rect[]; lane?: number } = {}): Point {
+export function labelPoint(pts: Point[], w: number, h: number, opts: { ends?: Rect[]; others?: Rect[] } = {}): Point {
   const total = pathLength(pts);
   const m = pointAlong(pts, total / 2);
   let seg = { dx: 0, dy: 0, len: 0 };
@@ -230,13 +242,7 @@ export function labelPoint(pts: Point[], w: number, h: number, opts: { ends?: Re
   if (!seg.len) return m;
   const [ux, uy] = [seg.dx / seg.len, seg.dy / seg.len];
   const ends = opts.ends ?? [];
-  // A container around an end is not in the way, since the edge itself is drawn inside it, but its title
-  // (top left) and its collapse button (bottom left) are.
-  const others = (opts.others ?? []).flatMap((o) => {
-    if (!ends.some((r) => o.x <= r.x && o.y <= r.y && o.x + o.w >= r.x + r.w && o.y + o.h >= r.y + r.h)) return [o];
-    if (ends.some((r) => o.x === r.x && o.y === r.y && o.w === r.w && o.h === r.h)) return []; // the end itself
-    return [{ x: o.x, y: o.y, w: Math.min(o.w, 160), h: 32 }, { x: o.x, y: o.y + o.h - 28, w: 28, h: 28 }];
-  });
+  const others = obstacles(ends, opts.others);
   const hits = (c: Point, rects: Rect[], gap: number) =>
     rects.some((r) => c.x + w / 2 + gap > r.x && c.x - w / 2 - gap < r.x + r.w && c.y + h / 2 + gap > r.y && c.y - h / 2 - gap < r.y + r.h);
 
@@ -262,18 +268,134 @@ export function labelPoint(pts: Point[], w: number, h: number, opts: { ends?: Re
   let clearOfEnds: Point | undefined;
   for (let off = nearest; off <= reach; off += 4)
     for (const d of directions) {
-      if (off < d.from || hits({ x: m.x + d.x * off, y: m.y + d.y * off }, ends, 4)) continue;
-      const out = off + (opts.lane ?? 0) * (Math.abs(d.x) * w + Math.abs(d.y) * h + 4);
-      const p = { x: m.x + d.x * out, y: m.y + d.y * out };
-      if (hits(p, ends, 4)) continue;
+      const p = { x: m.x + d.x * off, y: m.y + d.y * off };
+      if (off < d.from || hits(p, ends, 4)) continue;
       if (!hits(p, others, 4)) return p;
       clearOfEnds ??= p;
     }
   return onLine ? m : (clearOfEnds ?? { x: m.x - uy * nearest, y: m.y + ux * nearest });
 }
 
-/** How many labels out the label of one of several parallel edges goes when it cannot sit on its line (see `labelPoint`). */
-export const labelLane = (index: number, total: number) => Math.floor(Math.abs(index - (total - 1) / 2));
+type Segment = [Point, Point];
+
+/** Whether a segment touches a rectangle grown by `gap` on every side. */
+function segmentHits([a, b]: Segment, r: Rect, gap = 0): boolean {
+  let t0 = 0, t1 = 1;
+  for (const [p, d, lo, hi] of [[a.x, b.x - a.x, r.x - gap, r.x + r.w + gap], [a.y, b.y - a.y, r.y - gap, r.y + r.h + gap]]) {
+    if (Math.abs(d) < 1e-9) {
+      if (p <= lo || p >= hi) return false;
+      continue;
+    }
+    const u = (lo - p) / d, v = (hi - p) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+  }
+  return t0 < t1;
+}
+
+function segmentsCross([a, b]: Segment, [c, d]: Segment): boolean {
+  const side = (p: Point, q: Point, r: Point) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b);
+}
+
+const segmentsOf = (pts: Point[]): Segment[] => pts.slice(1).map((p, i) => [pts[i], p]);
+
+export interface PlacedLabel {
+  /** Centre of the label. */
+  at: Point;
+  /** From a point on the label's own edge to the label, when the label does not sit on its edge. */
+  leader?: Segment;
+}
+
+/**
+ * Where to put the labels of parallel edges: edges between the same two nodes, a small distance apart.
+ * A label goes on its own line where it fits there without covering the others. Otherwise it is moved
+ * clear of the nodes and joined to its line by a `leader`, because distance alone no longer tells which
+ * line it names. All labels are placed together, so that one does not block the way of the next.
+ */
+export function parallelLabels(edges: { pts: Point[]; w: number; h: number }[], opts: { ends: Rect[]; others?: Rect[] }): (PlacedLabel | undefined)[] {
+  const blocked = [...opts.ends, ...obstacles(opts.ends, opts.others)];
+  const lines = edges.map((e) => segmentsOf(e.pts));
+  const reach = opts.ends.reduce((sum, r) => sum + r.w + r.h, 0);
+  const boxAt = (c: Point, w: number, h: number): Rect => ({ x: c.x - w / 2, y: c.y - h / 2, w, h });
+  const overlap = (a: Rect, b: Rect, gap: number) => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+  const covered = (box: Rect, except = -1) => lines.filter((l, i) => i !== except && l.some((seg) => segmentHits(seg, box, 2))).length;
+
+  type Align = "middle" | "after" | "before";
+  const attempt = (order: number[], align: Align, offArrows: boolean) => {
+    const out: (PlacedLabel | undefined)[] = edges.map(() => undefined);
+    const boxes: Rect[] = [];
+    const leaders: Segment[] = [];
+    let total = 0;
+    for (const i of order) {
+      const { pts, w, h } = edges[i];
+      let best: { cost: number; label: PlacedLabel; box: Rect } | undefined;
+      const offer = (cost: number, at: Point, leader?: Segment) => {
+        if (best && cost >= best.cost) return;
+        const box = boxAt(at, w, h);
+        if (blocked.some((r) => overlap(box, r, leader ? 4 : 2)) || boxes.some((r) => overlap(box, r, 4)) || leaders.some((l) => segmentHits(l, box, 3))) return;
+        cost += 60 * covered(box, leader ? -1 : i);
+        if (!best || cost < best.cost) best = { cost, label: { at, leader }, box };
+      };
+      const len = pathLength(pts);
+      // On the line, with at least 14px of it visible on each side.
+      const long = lines[i].reduce((a, b) => (Math.hypot(b[1].x - b[0].x, b[1].y - b[0].y) > Math.hypot(a[1].x - a[0].x, a[1].y - a[0].y) ? b : a));
+      const longLen = Math.hypot(long[1].x - long[0].x, long[1].y - long[0].y) || 1;
+      const slack = (len - 28 - (Math.abs(long[1].x - long[0].x) * w + Math.abs(long[1].y - long[0].y) * h) / longLen) / 2;
+      for (let d = 0; d <= slack; d += 4) for (const side of [1, -1]) offer(d * 0.3, pointAlong(pts, len / 2 + d * side));
+      // Beside it, at the end of a leader that leaves the line sideways or straight up or down.
+      for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+        const from = pointAlong(pts, len * f);
+        // Not on an arrowhead.
+        const nearEnd = Math.min(f, 1 - f) * len < 15 && f !== 0.5 && offArrows ? 25 : 0;
+        const near = pointAlong(pts, Math.min(len, len * f + 1));
+        for (const dir of [{ x: 0, y: 1 }, { x: 0, y: -1 }, { x: 1, y: 0 }, { x: -1, y: 0 }]) {
+          if (Math.abs(dir.x * (near.y - from.y) - dir.y * (near.x - from.x)) < 0.3) continue; // along the line itself
+          // Across the leader, the label is centred on it or starts beside it, leaving room for the next leader.
+          const across = dir.x ? "y" : "x";
+          const shift = align === "middle" ? 0 : ((dir.x ? h : w) / 2 - 6) * (align === "after" ? 1 : -1);
+          const prefer = align === "middle" ? Math.abs(f - 0.5) * 4 : 6 - (from[across] - pts[0][across]) * (align === "after" ? 0.05 : -0.05);
+          for (let L = 8; L <= reach + w + h; L += 4) {
+            const tip = { x: from.x + dir.x * L, y: from.y + dir.y * L };
+            const leader: Segment = [from, tip];
+            if (blocked.some((r) => segmentHits(leader, r, 1)) || boxes.some((r) => segmentHits(leader, r, 3))) break;
+            const cost = 10 + L + prefer + nearEnd + 15 * lines.filter((l, k) => k !== i && l.some((seg) => segmentsCross(leader, seg))).length + 30 * leaders.filter((l) => segmentsCross(leader, l)).length;
+            if (best && cost >= best.cost) break;
+            const at = { x: tip.x + (dir.x * w) / 2, y: tip.y + (dir.y * h) / 2 };
+            at[across] += shift;
+            offer(cost, at, leader);
+          }
+        }
+      }
+      if (!best) {
+        total += 1000;
+        const at = labelPoint(pts, w, h, { ends: opts.ends, others: [...(opts.others ?? []), ...boxes] });
+        best = { cost: 0, label: { at, leader: [pointAlong(pts, len / 2), at] }, box: boxAt(at, w, h) };
+      }
+      total += best.cost;
+      out[i] = best.label;
+      boxes.push(best.box);
+      if (best.label.leader) leaders.push(best.label.leader);
+    }
+    return { total, out };
+  };
+
+  const labelled = edges.map((_, i) => i).filter((i) => edges[i].w > 0);
+  const middle = (edges.length - 1) / 2;
+  const outerFirst = [...labelled].sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
+  let best: ReturnType<typeof attempt> | undefined;
+  // In a very small gap there is only room for every connector when some start at an arrowhead.
+  for (const offArrows of [true, false]) {
+    for (const align of ["middle", "after", "before"] as const)
+      for (const order of [outerFirst, [...outerFirst].reverse()]) {
+        const next = attempt(order, align, offArrows);
+        if (!best || next.total < best.total) best = next;
+        if (best.total < 1) return best.out;
+      }
+    if (best!.total < 1000) break;
+  }
+  return best!.out;
+}
 
 /**
  * A spot for a new w×h box inside `visible` (the part of the diagram on screen) that overlaps none of

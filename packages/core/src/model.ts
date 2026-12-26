@@ -79,6 +79,8 @@ export const NodeSchema = z.object({
   /** Element id of the node this one is drawn inside. */
   parent: z.string().optional(),
   collapsed: z.boolean().optional(),
+  /** Which way a layered layout grows inside this container, when it differs from the view's own direction. */
+  direction: z.enum(["DOWN", "RIGHT", "LEFT", "UP"]).optional(),
   style: Style.optional(),
 });
 export type ViewNode = z.infer<typeof NodeSchema>;

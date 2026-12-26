@@ -78,6 +78,61 @@ function radialTree(owner: ElkNode) {
   owner.edges = tree;
 }
 
+/**
+ * Containers that set their own direction, outermost first. One with an edge from inside it to outside
+ * follows the direction around it, as in Mermaid: its contents have to line up with what they link to.
+ */
+function ownDirection(graph: LayoutGraph): string[] {
+  const parent = new Map(graph.nodes.map((n) => [n.id, n.parent]));
+  const inside = (id: string, box: string) => {
+    const seen = new Set<string>();
+    for (let p: string | undefined = id; p && !seen.has(p); p = parent.get(p)) {
+      if (p === box) return true;
+      seen.add(p);
+    }
+    return false;
+  };
+  const depth = (id: string) => graph.nodes.filter((n) => inside(id, n.id)).length;
+  return graph.nodes
+    .filter((b) => b.direction && graph.nodes.some((n) => n.parent === b.id))
+    .filter((b) => graph.edges.every((e) => e.source === b.id || e.target === b.id || inside(e.source, b.id) === inside(e.target, b.id)))
+    .map((b) => b.id)
+    .sort((a, b) => depth(a) - depth(b));
+}
+
+/** Layered layout where a container may grow its own way: it is laid out by itself, then placed as one box. */
+async function runLayered(elk: ElkLike, graph: LayoutGraph, within?: string): Promise<LayoutResult> {
+  const box = ownDirection(graph).find((id) => id !== within);
+  if (!box) return run(elk, graph, "layered");
+  const contents = new Set([box]);
+  for (let size = 0; size !== contents.size; ) {
+    size = contents.size;
+    for (const n of graph.nodes) if (n.parent && contents.has(n.parent)) contents.add(n.id);
+  }
+  // Containers that contain each other: leave them to `run`, which breaks the loop.
+  if (within && contents.has(within)) return run(elk, graph, "layered");
+  const own = graph.nodes.find((n) => n.id === box)!;
+  const inner = await runLayered(
+    elk,
+    {
+      direction: own.direction,
+      nodes: graph.nodes.filter((n) => contents.has(n.id)).map((n) => (n.id === box ? { ...n, parent: undefined } : n)),
+      edges: graph.edges.filter((e) => contents.has(e.source) && contents.has(e.target)),
+    },
+    box,
+  );
+  const outer = await runLayered(
+    elk,
+    {
+      ...graph,
+      nodes: graph.nodes.filter((n) => n.id === box || !contents.has(n.id)).map((n) => (n.id === box ? { ...n, w: inner[box].w!, h: inner[box].h!, direction: undefined } : n)),
+      edges: graph.edges.filter((e) => !(contents.has(e.source) && contents.has(e.target))),
+    },
+    within,
+  );
+  return { ...inner, ...outer };
+}
+
 async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise<LayoutResult> {
   const alg = ALGORITHMS[algorithm];
   const ids = new Set(graph.nodes.map((n) => n.id));
@@ -95,11 +150,13 @@ async function run(elk: ElkLike, graph: LayoutGraph, algorithm: string): Promise
     parentOf.set(n.id, p);
     kids.set(p, [...(kids.get(p) ?? []), nodes.get(n.id)!]);
   }
+  const { "elk.algorithm": _, "elk.hierarchyHandling": __, ...spacing } = alg.options;
+  const directed = new Set(graph.nodes.filter((n) => n.direction).map((n) => n.id));
   for (const [p, children] of kids) {
     const node = nodes.get(p);
     if (!node) continue;
     node.children = children;
-    node.layoutOptions = { "elk.padding": PADDING, ...(alg.hierarchical ? {} : alg.options) };
+    node.layoutOptions = { "elk.padding": PADDING, ...(alg.hierarchical ? (directed.has(p) ? spacing : {}) : alg.options) };
     delete node.width;
     delete node.height;
   }
@@ -148,10 +205,10 @@ export function createElkEngines(elk: ElkLike): LayoutEngine[] {
     async layout(graph) {
       if (!graph.nodes.length) return {};
       try {
-        return await run(elk, graph, id);
+        return id === "layered" ? await runLayered(elk, graph) : await run(elk, graph, id);
       } catch (err) {
         if (id === "layered") throw err;
-        return run(elk, graph, "layered");
+        return runLayered(elk, graph);
       }
     },
   }));

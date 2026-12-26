@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, makeElement, makeRelationship, makeView } from "@vastitecture/core";
 import { markdownToHtml } from "./markdown";
-import { clearOffset, contrastInk, edgePoints, endLabelPoint, findFreeSpot, labelLane, labelPoint, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
+import { clearOffset, contrastInk, edgePoints, endLabelPoint, findFreeSpot, labelPoint, parallelEdgeGroups, parallelLabels, parallelWaypoint, parseIconPath } from "./shapes";
 import { viewToSvg } from "./svg";
 
 describe("markdown", () => {
@@ -155,15 +155,56 @@ describe("svg export", () => {
       expect(p.y).toBeLessThan(0);
       expect(p.y).toBeGreaterThan(-30);
     });
+  });
 
-    it("keeps the labels of parallel edges apart", () => {
-      const b = { x: 180, y: 0, w: 140, h: 60 };
-      const ys = [0, 1, 2, 3, 4].map((i) => {
-        const wp = parallelWaypoint(a, b, i, 5);
-        return labelPoint(edgePoints(a, b, wp ? [wp] : []), box.w, box.h, { ends: [a, b], lane: labelLane(i, 5) }).y;
+  describe("labels of parallel edges", () => {
+    const names = ["first long label", "second long label", "third label", "4th"];
+    const a = { x: 0, y: 0, w: 140, h: 70 };
+    type P = { x: number; y: number };
+    const toSegment = (p: P, s: P, e: P) => {
+      const t = Math.max(0, Math.min(1, ((p.x - s.x) * (e.x - s.x) + (p.y - s.y) * (e.y - s.y)) / ((e.x - s.x) ** 2 + (e.y - s.y) ** 2 || 1)));
+      return Math.hypot(p.x - s.x - t * (e.x - s.x), p.y - s.y - t * (e.y - s.y));
+    };
+    const toLine = (p: P, pts: P[]) => Math.min(...pts.slice(1).map((e, i) => toSegment(p, pts[i], e)));
+    const place = (b: typeof a, n: number, flip = false) => {
+      const edges = names.slice(0, n).map((t, i) => {
+        const [from, to] = flip && i % 2 ? [b, a] : [a, b];
+        const wp = parallelWaypoint(from, to, i, n);
+        return { pts: edgePoints(from, to, wp ? [wp] : []), w: t.length * 6.5 + 12, h: 17 };
       });
-      ys.sort((x, y) => x - y);
-      for (let i = 1; i < ys.length; i++) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(box.h);
+      return { edges, labels: parallelLabels(edges, { ends: [a, b], others: [a, b] }) };
+    };
+    const gaps: [string, typeof a][] = [
+      ["side by side, 47 apart", { ...a, x: 187 }],
+      ["side by side, 20 apart", { ...a, x: 160 }],
+      ["far apart", { ...a, x: 540 }],
+      ["stacked, 30 apart", { ...a, y: 100 }],
+      ["stacked, 200 apart", { ...a, y: 270 }],
+      ["diagonal", { ...a, x: 170, y: 110 }],
+    ];
+    const cases = gaps.flatMap(([name, b]) => [2, 3, 4].flatMap((n) => [false, true].map((flip) => [name, n, flip ? "both ways" : "one way", b, flip] as const)));
+
+    it.each(cases)("belong to one line each and cover nothing: %s, %i %s", (_name, n, _way, b, flip) => {
+      const { edges, labels } = place(b, n, flip);
+      const box = (i: number) => ({ x: labels[i]!.at.x - edges[i].w / 2, y: labels[i]!.at.y - 8.5, w: edges[i].w, h: 17 });
+      const overlap = (p: typeof a, q: typeof a) => p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h;
+      labels.forEach((l, i) => {
+        for (const r of [a, b]) expect(overlap(box(i), r)).toBe(false);
+        for (let k = 0; k < i; k++) expect(overlap(box(i), box(k))).toBe(false);
+        // On its own line, or joined to it: the connector starts on the line and ends at the label, crossing no other label.
+        if (!l!.leader) return expect(toLine(l!.at, edges[i].pts)).toBeLessThan(0.01);
+        const [from, to] = l!.leader;
+        expect(toLine(from, edges[i].pts)).toBeLessThan(0.01);
+        expect(overlap({ x: to.x - 1, y: to.y - 1, w: 2, h: 2 }, box(i))).toBe(true);
+        for (let k = 0; k < n; k++) if (k !== i) for (let t = 0; t <= 1; t += 0.05) expect(overlap({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, w: 0, h: 0 }, box(k))).toBe(false);
+      });
+    });
+
+    it("stay on their lines when there is room, and skip edges without a label", () => {
+      expect(place({ ...a, x: 540 }, 3).labels.every((l) => !l!.leader)).toBe(true);
+      const { edges } = place({ ...a, x: 187 }, 3);
+      edges[1].w = 0;
+      expect(parallelLabels(edges, { ends: [a, { ...a, x: 187 }] })[1]).toBeUndefined();
     });
   });
 

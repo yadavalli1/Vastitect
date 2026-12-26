@@ -74,6 +74,15 @@
           "collapsed": {
             "type": "boolean"
           },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "DOWN",
+              "RIGHT",
+              "LEFT",
+              "UP"
+            ]
+          },
           "style": {
             "type": "object",
             "additionalProperties": {

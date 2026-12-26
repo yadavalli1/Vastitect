@@ -311,3 +311,23 @@ describe("Mermaid flowchart declarations that cannot be read (#100)", () => {
     expect(p.elements!.map((e) => e.name)).toEqual(["Operations", "Closed", "a [ b", "QC"]);
   });
 });
+
+describe("a Mermaid subgraph's own direction", () => {
+  const text = (extra = "") => `flowchart LR\nsubgraph Group\ndirection TB\nA[QA Start]:::marked --> B[QA End]\nend\n${extra}`;
+  const dirs = (p: ReturnType<typeof parseMermaidFlowchart>) => p.views![0].nodes.map((n) => [p.elements!.find((e) => e.id === n.element)!.name, n.direction]);
+
+  it("is kept on the group, and written back", () => {
+    const p = parseMermaidFlowchart(text());
+    expect(dirs(p)).toEqual([["Group", "DOWN"], ["QA Start", undefined], ["QA End", undefined]]);
+    expect(p.report).toHaveLength(1);
+    const ws = apply(p);
+    const out = writeMermaidFlowchart(ws, Object.keys(ws.views)[0]);
+    expect(out).toContain("direction TD");
+    expect(dirs(parseMermaidFlowchart(out))).toEqual(dirs(p));
+  });
+
+  it("is reported when a link out of the group makes Mermaid ignore it, but not for a link to the group itself", () => {
+    expect(parseMermaidFlowchart(text("B --> C")).report!.join()).toContain('"Group" follows the direction around it');
+    expect(parseMermaidFlowchart(text("Group --> C")).report).toHaveLength(1);
+  });
+});
