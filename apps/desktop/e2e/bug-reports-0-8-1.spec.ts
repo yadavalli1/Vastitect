@@ -1,9 +1,10 @@
+import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { appState, applyReview, downloadText, exportMenu, newView, newWorkspace, node, openView, pasteImport, state } from "./helpers";
 
 // Bug reports and retest comments filed against 0.8.1 that a browser can reproduce.
 
-const FIX = new URL("../../../fixtures/discovery/", import.meta.url).pathname;
+const FIX = fileURLToPath(new URL("../../../fixtures/discovery/", import.meta.url));
 
 async function discover(page: Page, connector: string, files: string[]) {
   await page.getByRole("button", { name: "Discover", exact: true }).first().click();

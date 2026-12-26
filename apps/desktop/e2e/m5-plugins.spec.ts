@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { newView, newWorkspace, node, state } from "./helpers";
 
-const CREATE = new URL("../../../packages/create-vastitecture-plugin/bin/create.js", import.meta.url).pathname;
+const CREATE = fileURLToPath(new URL("../../../packages/create-vastitecture-plugin/bin/create.js", import.meta.url));
 
 async function install(page: import("@playwright/test").Page, dir: string) {
   await page.getByRole("button", { name: "Plugins" }).click();
@@ -79,7 +80,7 @@ test("a plugin is refused when not approved, and sandboxed code cannot reach the
 test("the example Wardley plugin adds a notation, a validator and a side panel", async ({ page }) => {
   await page.goto("/");
   await newWorkspace(page, "m5-wardley");
-  await install(page, new URL("../../../examples/plugins/wardley", import.meta.url).pathname);
+  await install(page, fileURLToPath(new URL("../../../examples/plugins/wardley", import.meta.url)));
   await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect(page.locator('[data-plugin="example.wardley"]')).toContainText("Active");
   await page.getByRole("button", { name: "Diagrams" }).click();

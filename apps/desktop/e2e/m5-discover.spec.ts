@@ -1,7 +1,8 @@
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { newWorkspace, node, openView, state } from "./helpers";
 
-const FIX = new URL("../../../fixtures/discovery/", import.meta.url).pathname;
+const FIX = fileURLToPath(new URL("../../../fixtures/discovery/", import.meta.url));
 
 async function discover(page: import("@playwright/test").Page, connector: string, files: string[]) {
   await page.getByRole("button", { name: "Discover", exact: true }).first().click();

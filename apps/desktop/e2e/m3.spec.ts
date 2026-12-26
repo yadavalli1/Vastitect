@@ -1,7 +1,8 @@
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { applyReview, downloadText, newWorkspace, openView, state, exportMenu, importMenu } from "./helpers";
 
-const SAMPLE = new URL("../../../packages/io/archimate/node_modules/mcp-archimate/data/", import.meta.url).pathname;
+const SAMPLE = fileURLToPath(new URL("../../../packages/io/archimate/node_modules/mcp-archimate/data/", import.meta.url));
 
 test("an Archi sample model imports, migrates to ArchiMate 4, renders and round-trips through the exchange format", async ({ page }) => {
   await page.goto("/");
