@@ -68,6 +68,20 @@ const walk = (d, p = "") => readdirSync(d, { withFileTypes: true }).flatMap((e) 
 let a = await launch(dir);
 await a.js("window.__vastitecture.openFolder(arguments[0], true)", dir);
 await sleep(1500);
+/* Select a rendered diagram node through WebDriver. */
+const nodeSelector = '.react-flow__node:has([aria-label$=": Customer"])';
+let nodeReady = false;
+for (let i = 0; i < 80 && !nodeReady; i++) { nodeReady = await a.js("return !!document.querySelector(arguments[0])", nodeSelector); if (!nodeReady) await sleep(250); }
+if (!nodeReady) throw new Error("Customer node did not render");
+const node = await call("POST", `/session/${a.id}/element`, { using: "css selector", value: nodeSelector });
+const nodeId = node["element-6066-11e4-a52e-4f735466cecf"];
+if (!nodeId) throw new Error("Customer node was not found");
+await call("POST", `/session/${a.id}/element/${nodeId}/click`, {});
+let selected = 0;
+for (let i = 0; i < 20 && !selected; i++) { selected = await a.js("return window.__vastitecture.app.getState().selection.elements.length"); if (!selected) await sleep(250); }
+if (selected !== 1) fail("diagram node click did not select an element");
+else console.log("diagram node click selected an element");
+
 /* Exercise a real toolbar click and verify its panel is rendered. */
 const button = await call("POST", `/session/${a.id}/element`, { using: "css selector", value: 'button[aria-label^="Problems"]' });
 const buttonId = button["element-6066-11e4-a52e-4f735466cecf"];
