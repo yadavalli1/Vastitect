@@ -634,6 +634,7 @@
   "Skill": "Skill",
   "Skill installed in {path}": "Skill installed in {path}",
   "Some files changed on disk while you were editing them. Resolve the conflicts before switching workspace.": "Some files changed on disk while you were editing them. Resolve the conflicts before switching workspace.",
+  "Some of the source could not be read, so this is not a complete copy of it": "Some of the source could not be read, so this is not a complete copy of it",
   "Someone": "Someone",
   "Something went wrong in {scope}": "Something went wrong in {scope}",
   "Source multiplicity": "Source multiplicity",

@@ -25,15 +25,36 @@ const decode = (s: string) =>
     return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : (ENTITIES[code] ?? m);
   });
 
-/** Parse a node token like  id["Label"]  or  id((Label)). */
-function nodeToken(s: string): { id: string; label?: string; type?: string } | undefined {
+/** Whether every bracket in a label is closed in order. Quoted text is masked by then, so a quote left over is one that never closes. */
+function balanced(s: string): boolean {
+  const open: string[] = [];
+  for (const c of s) {
+    if (c === "[" || c === "{" || c === "(") open.push(c === "[" ? "]" : c === "{" ? "}" : ")");
+    else if ((c === "]" || c === "}" || c === ")") && open.pop() !== c) return false;
+  }
+  return !open.length && !s.replace(/"\u0001\d+\u0002"/g, "").includes('"');
+}
+
+interface NodeToken {
+  id: string;
+  label?: string;
+  type?: string;
+  /** What follows the id is not a node shape: a bracket or quote that never closes, or syntax that is not read. */
+  malformed?: boolean;
+}
+
+/** Parse a node token like  id["Label"],  id((Label))  or  id[Label]:::className. */
+function nodeToken(s: string): NodeToken | undefined {
   const m = /^([\w.-]+)(.*)$/.exec(s.trim());
   if (!m) return undefined;
-  const rest = m[2].trim();
+  const rest = m[2].replace(/:::[\w-]+\s*$/, "").trim();
   if (!rest) return { id: m[1] };
   for (const [open, close, type] of SHAPES)
-    if (rest.startsWith(open) && rest.endsWith(close)) return { id: m[1], label: rest.slice(open.length, rest.length - close.length).trim(), type };
-  return { id: m[1] };
+    if (rest.length >= open.length + close.length && rest.startsWith(open) && rest.endsWith(close)) {
+      const label = rest.slice(open.length, rest.length - close.length).trim();
+      return balanced(label) ? { id: m[1], label, type } : { id: m[1], malformed: true };
+    }
+  return { id: m[1], malformed: true };
 }
 
 /** Link syntax: a --> b, a -->|text| b, a -- text --> b, a -. text .-> b, a == text ==> b. */
@@ -42,6 +63,7 @@ const ARROW = /\s*(<?(?:-->|---|-\.->|-\.-|==>|===|--[ox>]|<-->)(?:\|([^|]*)\|)?
 /** Import a Mermaid flowchart (`graph` / `flowchart`) as generic whiteboard shapes; subgraphs become groups. */
 export function parseMermaidFlowchart(text: string): ModelPatch {
   const report: string[] = [];
+  const warnings: string[] = [];
   const elements: Element[] = [];
   const relationships: Relationship[] = [];
   const nodes = new Map<string, Element>();
@@ -51,7 +73,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
   const quoted: string[] = [];
   const mask = (s: string) => s.replace(/[\u0001\u0002]/g, "").replace(/"([^"]*)"/g, (_m, t: string) => `"\u0001${quoted.push(t) - 1}\u0002"`);
   const label = (s: string) => decode(s.replace(/^"|"$/g, "").replace(/\u0001(\d+)\u0002/g, (_m, i: string) => quoted[Number(i)]).trim());
-  const node = (tok: { id: string; label?: string; type?: string }) => {
+  const node = (tok: NodeToken) => {
     let e = nodes.get(tok.id);
     if (!e) {
       e = makeElement(tok.type ?? "generic:Box", tok.label !== undefined ? label(tok.label) : tok.id, groups.length ? { parent: groups[groups.length - 1].id } : {});
@@ -67,7 +89,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     // Text pasted through a text field (macOS smart dashes) or a word processor turns "--" into an
     // en or em dash, which would hide every link: read a dash that is part of an arrow as hyphens.
     const line = mask(raw).replace(/%%.*$/, "").replace(/[\u2013\u2014](?=[->])|(?<=-)[\u2013\u2014]/g, "--").trim().replace(/;$/, "");
-    if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line)) continue;
+    if (!line || line.startsWith("```") || /^(classDef|class|style|linkStyle|click)\b/.test(line) || /^direction\s+(TD|TB|BT|LR|RL)$/i.test(line)) continue;
     const head = /^(graph|flowchart)\s*(TD|TB|BT|LR|RL)?/i.exec(line);
     if (head) {
       direction = ({ LR: "RIGHT", RL: "LEFT", BT: "UP" } as const)[(head[2] ?? "").toUpperCase() as "LR"] ?? "DOWN";
@@ -75,6 +97,7 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
     }
     const sg = /^subgraph\s+([\w.-]+)?\s*(?:\[(.*)\])?\s*(.*)$/.exec(line);
     if (sg) {
+      if (sg[2] === undefined && !balanced(sg[3])) warnings.push(`Line ${n + 1}: the title of the subgraph in "${raw.trim().slice(0, 60)}" is never closed`);
       const g = makeElement("generic:Group", label((sg[2] ?? sg[3] ?? sg[1] ?? "Group").trim()) || sg[1] || "Group", groups.length ? { parent: groups[groups.length - 1].id } : {});
       elements.push(g);
       if (sg[1]) nodes.set(sg[1], g);
@@ -99,23 +122,26 @@ export function parseMermaidFlowchart(text: string): ModelPatch {
       rest = rest.slice(m.index + m[0].length);
     }
     parts.push(rest);
-    const groupsOf = parts.map((p) => p.split("&").map((x) => nodeToken(x)).filter(Boolean) as { id: string }[]);
+    const groupsOf = parts.map((p) => p.split("&").map((x) => nodeToken(x)).filter((x) => x !== undefined));
     if (groupsOf.some((g) => !g.length)) {
-      report.push(`Line ${n + 1}: "${raw.trim().slice(0, 60)}" was not understood`);
+      warnings.push(`Line ${n + 1}: "${raw.trim().slice(0, 60)}" was not understood and was skipped`);
       continue;
     }
+    for (const bad of groupsOf.flat().filter((x) => x.malformed))
+      warnings.push(`Line ${n + 1}: the declaration of "${bad.id}" in "${raw.trim().slice(0, 60)}" is incomplete or not supported, so its text and shape were skipped`);
     const els = groupsOf.map((g) => g.map((t) => node(t)));
     for (let i = 1; i < els.length; i++)
       for (const a of els[i - 1])
         for (const b of els[i]) relationships.push(makeRelationship(types[i - 1], a.id, b.id, labels[i - 1] ? { label: labels[i - 1] } : {}));
   }
+  if (groups.length) warnings.push(`${groups.length} subgraph(s) have no "end", so everything after them was placed inside: ${groups.map((g) => g.name).join(", ").slice(0, 80)}`);
   const ids = new Set(elements.map((e) => e.id));
   const view = makeView("generic", "Mermaid flowchart", { viewpoint: "generic:flowchart" });
   view.nodes = elements.map((e) => ({ element: e.id, x: 0, y: 0, w: (SIZE[e.type] ?? [140, 70])[0], h: (SIZE[e.type] ?? [140, 70])[1], ...(e.parent && ids.has(e.parent) ? { parent: e.parent } : {}) }));
   view.edges = relationships.map((r) => ({ relationship: r.id }));
   if (direction !== "DOWN") view.properties.direction = direction;
   report.unshift(`Mermaid flowchart: ${elements.length} nodes, ${relationships.length} links`);
-  return { elements, relationships, views: [view], layout: [view.id], report };
+  return { elements, relationships, views: [view], layout: [view.id], report, ...(warnings.length ? { warnings } : {}) };
 }
 
 const OUT: Record<string, [string, string]> = {

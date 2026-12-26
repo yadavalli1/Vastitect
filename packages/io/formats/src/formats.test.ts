@@ -290,3 +290,24 @@ describe("Mermaid flowchart direction (#86)", () => {
     }
   });
 });
+
+describe("Mermaid flowchart declarations that cannot be read (#100)", () => {
+  it.each([
+    ["an unclosed bracket", "QA[Unclosed\nQA --> QB", "Line 2", "QA[Unclosed"],
+    ["an unclosed bracket on a link line", "QA --> QB{Paid", "Line 2", "QB{Paid"],
+    ["an unclosed quote", 'QA["Unclosed]', "Line 2", "QA["],
+    ["two declarations run together", "QA[One] QB[Two]", "Line 2", "QA[One] QB[Two]"],
+    ["an unclosed subgraph title", "subgraph Ops [Operations\nQA\nend", "Line 2", "Ops [Operations"],
+    ["a subgraph without an end", "subgraph Ops\nQA --> QB", 'no "end"', "Ops"],
+  ])("warns about %s", (_what, body, ...says) => {
+    const p = parseMermaidFlowchart(`flowchart LR\n${body}`);
+    expect(p.warnings).toHaveLength(1);
+    for (const s of says) expect(p.warnings![0]).toContain(s);
+  });
+
+  it("says nothing about valid text, including classes, quoted brackets and a subgraph's direction", () => {
+    const p = parseMermaidFlowchart('flowchart LR\nsubgraph Ops [Operations]\ndirection TB\nQA[Closed]:::hot --> QB["a [ b"]:::cold\nend\nQB --> QC:::hot');
+    expect(p.warnings).toBeUndefined();
+    expect(p.elements!.map((e) => e.name)).toEqual(["Operations", "Closed", "a [ b", "QC"]);
+  });
+});

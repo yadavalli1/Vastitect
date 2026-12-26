@@ -1,5 +1,5 @@
 import { impliedRelationships, presentationType, resolveLook, type Registry, type View, type ViewNode, type Workspace } from "@vastitecture/core";
-import { contrastInk, dashArray, edgePoints, endLabelPoint, labelPoint, markerGeom, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
+import { contrastInk, dashArray, edgePoints, endLabelPoint, labelLane, labelPoint, markerGeom, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -117,7 +117,9 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
   }
 
   const visible = new Set(nodes.map((n) => n.element));
-  const drawEdge = (s: string, t: string, label: string | undefined, typeId: string | undefined, waypoints?: { x: number; y: number }[], implied = false, ends?: { source?: string; target?: string }) => {
+  // What a label moved off its line should not land on: the nodes, and the labels placed before it.
+  const taken = nodes.map((n) => rects.get(n.element)!);
+  const drawEdge = (s: string, t: string, label: string | undefined, typeId: string | undefined, waypoints?: { x: number; y: number }[], implied = false, ends?: { source?: string; target?: string }, lane = 0) => {
     const sr = rects.get(s);
     const tr = rects.get(t);
     if (!sr || !tr || !visible.has(s) || !visible.has(t)) return;
@@ -127,9 +129,11 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     const dash = implied ? "2 4" : dashArray(def?.line);
     body.push(`<path d="${pointsToPath(pts)}" fill="none" stroke="${theme.stroke}" stroke-width="1.3"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
     if (label) {
-      const p = labelPoint(pts, label.length * 6 + 8, 16);
       const w = label.length * 6 + 8;
-      grow({ x: p.x - w / 2, y: p.y - 9, w, h: 16 });
+      const p = labelPoint(pts, w, 16, { ends: [sr, tr], others: taken, lane });
+      const box = { x: p.x - w / 2, y: p.y - 9, w, h: 16 };
+      grow(box);
+      taken.push(box);
       body.push(`<rect x="${(p.x - w / 2).toFixed(1)}" y="${(p.y - 9).toFixed(1)}" width="${w}" height="16" fill="${theme.background}" fill-opacity="0.85"/>`);
       body.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 3).toFixed(1)}" text-anchor="middle" font-size="11" fill="${theme.text}">${esc(label)}</text>`);
     }
@@ -165,13 +169,14 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
   const groups = parallelEdgeGroups(drawnEdges);
   drawnEdges.forEach((ed, idx) => {
     let wps = ed.waypoints;
+    const lane = wps?.length ? 0 : labelLane(groups[idx].index, groups[idx].total);
     if (!wps?.length && groups[idx].total > 1) {
       const sr = rects.get(ed.source);
       const tr = rects.get(ed.target);
       const p = sr && tr ? parallelWaypoint(sr, tr, groups[idx].index, groups[idx].total) : undefined;
       if (p) wps = [p];
     }
-    drawEdge(ed.source, ed.target, ed.label, ed.typeId, wps, ed.implied, ed.ends);
+    drawEdge(ed.source, ed.target, ed.label, ed.typeId, wps, ed.implied, ed.ends, lane);
   });
 
   if (minX === Infinity) [minX, minY, maxX, maxY] = [0, 0, 200, 100];
