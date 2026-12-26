@@ -129,7 +129,7 @@ jobs:
           name: playwright-report-${{ matrix.os }}
           path: apps/desktop/test-results
 
-  # The real-app WebDriver smoke above remains Linux-only.
+  # macOS and Windows use a separate test-only embedded WebDriver binary below.
   platform-native:
     name: Desktop build and native tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -156,3 +156,21 @@ jobs:
         run: pnpm tauri build --no-bundle
       - name: Native command tests
         run: cargo test --locked --release -p vastitecture --lib
+      - name: Build GUI test binary (CI only)
+        working-directory: apps/desktop
+        run: pnpm tauri build --no-bundle --features gui-test --config src-tauri/tauri.gui-test.conf.json
+      - name: Real-app GUI smoke
+        shell: pwsh
+        env:
+          VASTITECT_EMBEDDED_WEBDRIVER: "1"
+        run: |
+          $app = Join-Path $env:GITHUB_WORKSPACE "target/release/vastitecture"
+          if ($IsWindows) { $app += ".exe" }
+          $dir = Join-Path $env:RUNNER_TEMP ("vastitect-gui-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          try {
+            node scripts/desktop-smoke.mjs $app $dir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          }

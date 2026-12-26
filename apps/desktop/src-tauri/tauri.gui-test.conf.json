@@ -1,0 +1,19 @@
+{
+    "identifier": "dev.vastitecture.gui-test",
+    "app": {
+        "security": {
+            "capabilities": [
+                "default",
+                {
+                    "identifier": "gui-test",
+                    "windows": [
+                        "main"
+                    ],
+                    "permissions": [
+                        "wdio-webdriver:default"
+                    ]
+                }
+            ]
+        }
+    }
+}
