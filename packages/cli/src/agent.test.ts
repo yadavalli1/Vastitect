@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -9,7 +10,7 @@ import { handle, inside } from "./mcp";
 import { skillTarget } from "./skill";
 import { SKILL_FILES, applySpec, describe, parseSpec, patchIsEmpty, specPatch, specToYaml, vocabularyMarkdown } from "@vastitecture/spec";
 
-const SKILL = new URL("../../../skills/vastitecture-modeling/", import.meta.url).pathname;
+const SKILL = fileURLToPath(new URL("../../../skills/vastitecture-modeling/", import.meta.url));
 const blank = (): Workspace => ({ ...emptyWorkspace("Test", ["archimate", "c4", "ddd", "togaf", "generic"]), mappings: DEFAULT_MAPPINGS });
 const io = () => {
   const out: string[] = [], err: string[] = [];

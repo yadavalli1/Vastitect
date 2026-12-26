@@ -1,0 +1,2 @@
+# Keep the executable shebang LF for Vitest and portable checkouts.
+packages/create-vastitecture-plugin/bin/create.js text eol=lf

@@ -1611,7 +1611,8 @@ mod shell_review_tests {
     #[test]
     fn a_damaged_search_index_is_built_again() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("i.sqlite");
+        // SQLite's NOFOLLOW needs a canonical temp parent on macOS.
+        let db = dir.path().canonicalize().unwrap().join("i.sqlite");
         let files: BTreeMap<String, String> = (0..400).map(|i| (format!("views/{i}.yaml"), format!("name: Order {i} {}", "word ".repeat(50)))).collect();
         // Not a database at all.
         fs::write(&db, "x".repeat(5000)).unwrap();

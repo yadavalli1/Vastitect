@@ -77,7 +77,7 @@ describe("create-vastitecture-plugin", () => {
   });
 
   it("the example Wardley plugin loads, validates and renders its panel", async () => {
-    const s = await load(new URL("../../examples/plugins/wardley", import.meta.url).pathname);
+    const s = await load(fileURLToPath(new URL("../../examples/plugins/wardley", import.meta.url)));
     expect(s.registry.packs.get("wardley")!.elementTypes).toHaveLength(3);
     const ws = emptyWorkspace();
     ws.elements.a = { id: "a", type: "wardley:Component", name: "Compute", tags: [], links: [], properties: { evolution: "Commodity" } };
