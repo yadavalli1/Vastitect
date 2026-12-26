@@ -1,32 +1,63 @@
 #!/usr/bin/env node
-// End-to-end smoke test of the packaged desktop app through tauri-driver (WebDriver).
-// Usage: node scripts/desktop-smoke.mjs <path to app binary> <empty folder>
-// Needs tauri-driver running on 127.0.0.1:4444 (and a display, e.g. Xvfb, on Linux).
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 
+/* Usage: node scripts/desktop-smoke.mjs <app binary> <empty folder>. Set VASTITECT_EMBEDDED_WEBDRIVER=1 for the test-only gui-test build; otherwise tauri-driver must be running on port 4444. */
+
 const [app, dir] = process.argv.slice(2);
-const base = "http://127.0.0.1:4444";
-const call = async (method, path, body) => (await (await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) })).json()).value;
+if (!app || !dir) throw new Error("Expected an app binary and empty folder");
+const embedded = process.env.VASTITECT_EMBEDDED_WEBDRIVER === "1";
+const port = embedded ? await new Promise((resolve, reject) => { const server = createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(() => resolve(port)); }); }) : 4444;
+const base = `http://127.0.0.1:${port}`;
+const call = async (method, path, body) => { const response = await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(method === "POST" && path === "/session" ? 120000 : 30000) }); const value = (await response.json()).value; if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(value)}`); return value; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const fail = (msg) => {
-  console.error("FAIL:", msg);
-  process.exitCode = 1;
-};
+const fail = (msg) => { console.error("FAIL:", msg); process.exitCode = 1; };
+let child;
+process.on("exit", () => child?.kill());
+
+async function closeChild() {
+  const p = child;
+  if (!p || p.exitCode !== null || p.signalCode !== null) return;
+  const exited = new Promise((resolve) => p.once("exit", resolve));
+  p.kill();
+  await Promise.race([exited, sleep(5000)]);
+  if (p.exitCode === null && p.signalCode === null) throw new Error("Test app did not exit");
+  child = undefined;
+}
 
 async function launch(...args) {
-  const s = await call("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app, args } } } });
+  if (embedded) {
+    child = spawn(app, args, { env: { ...process.env, TAURI_WEBDRIVER_PORT: String(port) }, stdio: "inherit" });
+    child.unref();
+    let spawnError;
+    child.once("error", (error) => { spawnError = error; });
+    let ready = false;
+    for (let i = 0; i < 120; i++) {
+      if (spawnError) throw spawnError;
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error("Test app exited before WebDriver was ready");
+      try { if ((await call("GET", "/status")).ready) { ready = true; break; } } catch {}
+      await sleep(500);
+    }
+    if (!ready) throw new Error("Embedded WebDriver did not become ready");
+  }
+  const capabilities = embedded ? {} : { "tauri:options": { application: app, args } };
+  const s = await call("POST", "/session", { capabilities: { alwaysMatch: capabilities } });
   if (!s?.sessionId) throw new Error("Could not start the app: " + JSON.stringify(s));
   const id = s.sessionId;
   const js = (script, ...args) => call("POST", `/session/${id}/execute/sync`, { script, args });
   const jsAsync = (script, ...args) => call("POST", `/session/${id}/execute/async`, { script, args });
+  let ready = false;
   for (let i = 0; i < 60; i++) {
     const phase = await js("return window.__vastitecture && window.__vastitecture.app.getState().phase");
-    if (phase === "ready") break;
+    if (phase === "ready") { ready = true; break; }
     if (phase === "error") throw new Error("App failed to start: " + (await js("return window.__vastitecture.app.getState().bootError")));
     await sleep(500);
   }
-  return { id, js, jsAsync, quit: () => call("DELETE", `/session/${id}`) };
+  if (!ready) throw new Error("App did not become ready");
+  const quit = async () => { try { await call("DELETE", `/session/${id}`); } finally { if (embedded) await closeChild(); } };
+  return { id, js, jsAsync, quit };
 }
 
 const walk = (d, p = "") => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name), p + e.name + "/") : [p + e.name]));
@@ -37,6 +68,34 @@ const walk = (d, p = "") => readdirSync(d, { withFileTypes: true }).flatMap((e) 
 let a = await launch(dir);
 await a.js("window.__vastitecture.openFolder(arguments[0], true)", dir);
 await sleep(1500);
+/* Select a rendered diagram node through WebDriver. */
+const nodeSelector = '.react-flow__node:has([aria-label$=": Customer"])';
+let nodeReady = false;
+for (let i = 0; i < 80 && !nodeReady; i++) { nodeReady = await a.js("return !!document.querySelector(arguments[0])", nodeSelector); if (!nodeReady) await sleep(250); }
+if (!nodeReady) throw new Error("Customer node did not render");
+const node = await call("POST", `/session/${a.id}/element`, { using: "css selector", value: nodeSelector });
+const nodeId = node["element-6066-11e4-a52e-4f735466cecf"];
+if (!nodeId) throw new Error("Customer node was not found");
+await call("POST", `/session/${a.id}/element/${nodeId}/click`, {});
+let selected = 0;
+for (let i = 0; i < 20 && !selected; i++) { selected = await a.js("return window.__vastitecture.app.getState().selection.elements.length"); if (!selected) await sleep(250); }
+if (selected !== 1) fail("diagram node click did not select an element");
+else console.log("diagram node click selected an element");
+
+/* Exercise a real toolbar click and verify its panel is rendered. */
+const button = await call("POST", `/session/${a.id}/element`, { using: "css selector", value: 'button[aria-label^="Problems"]' });
+const buttonId = button["element-6066-11e4-a52e-4f735466cecf"];
+if (!buttonId) throw new Error("Problems button was not found");
+await call("POST", `/session/${a.id}/element/${buttonId}/click`, {});
+let panelVisible = false;
+for (let i = 0; i < 20; i++) {
+  panelVisible = await a.js('const p = document.querySelector("[data-testid=problems]"); return !!p && p.getBoundingClientRect().height > 0;');
+  if (panelVisible) break;
+  await sleep(250);
+}
+if (!panelVisible) fail("Problems panel did not open from the toolbar");
+else console.log("toolbar click opened Problems panel");
+
 const files = walk(dir);
 console.log(`created ${files.length} files in ${dir}`);
 if (!files.includes("vastitecture.yaml")) fail("vastitecture.yaml was not written");

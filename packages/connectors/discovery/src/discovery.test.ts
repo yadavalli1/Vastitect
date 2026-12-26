@@ -1,14 +1,15 @@
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { pack as archimatePack } from "@vastitecture/notation-archimate";
 import { ModelStore, Registry, diffPatch, emptyWorkspace, makeRelationship, reconcilePatch, staleDiscovered, withStaleRemoved, validate, type ImportInput, type ModelPatch, type Workspace } from "@vastitecture/core";
 import { discoverApis, discoverBackstage, discoverCompose, discoverKubernetes, discoverTerraform } from "./index";
 
 const require = createRequire(import.meta.url);
-const file = (path: string, name = path.split("/").pop()!): ImportInput => ({ name, text: readFileSync(path, "utf8") });
-const fixture = (rel: string) => file(new URL(`../../../../fixtures/discovery/${rel}`, import.meta.url).pathname, rel);
+const file = (path: string, name = basename(path)): ImportInput => ({ name, text: readFileSync(path, "utf8") });
+const fixture = (rel: string) => file(fileURLToPath(new URL(`../../../../fixtures/discovery/${rel}`, import.meta.url)), rel);
 /** Published samples, read from their npm packages (not copied into this repository). */
 const oas = (rel: string) => file(join(dirname(require.resolve("@readme/oas-examples/package.json")), rel));
 const backstage = (rel: string) => file(join(dirname(require.resolve("@backstage/create-app/package.json")), "templates/default-app/examples", rel));
@@ -233,7 +234,7 @@ import { discoverAws, discoverGit } from "./index";
 
 describe("AWS", () => {
   it("turns read-only CLI output into account, network and service nodes", () => {
-    const dir = new URL("../../../../fixtures/discovery/aws/", import.meta.url).pathname;
+    const dir = fileURLToPath(new URL("../../../../fixtures/discovery/aws/", import.meta.url));
     const patch = discoverAws(readdirSync(dir).map((f) => file(dir + f, f)), { region: "eu-west-1" });
     const ws = apply(patch);
     valid(ws);
@@ -294,7 +295,7 @@ describe("Git repository", () => {
 
 import { discoverAzure, discoverGcp, fetchServiceNow, parseServiceNowFiles, serviceNowToPatch } from "./index";
 const dirFiles = (sub: string) => {
-  const dir = new URL(`../../../../fixtures/discovery/${sub}/`, import.meta.url).pathname;
+  const dir = fileURLToPath(new URL(`../../../../fixtures/discovery/${sub}/`, import.meta.url));
   return readdirSync(dir).map((f) => file(dir + f, f));
 };
 

@@ -742,7 +742,15 @@ pub fn run() {
     let config_slot = state.config_dir.clone();
     let win_slot = state.window_state.clone();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // v1 defaults to port 4445; only start the test driver with an explicit valid port.
+    #[cfg(feature = "gui-test")]
+    let builder = if std::env::var("TAURI_WEBDRIVER_PORT")
+        .ok()
+        .and_then(|port| port.parse::<u16>().ok())
+        .is_some_and(|port| port != 0)
+    { builder.plugin(tauri_plugin_wdio_webdriver::init()) } else { builder };
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(|app| {

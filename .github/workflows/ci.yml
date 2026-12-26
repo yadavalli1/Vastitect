@@ -86,8 +86,92 @@ jobs:
         run: cargo test --release -p vastitecture --lib
       - run: cargo install tauri-driver --locked
       - name: Create, edit and reopen a folder workspace in the real app
+        timeout-minutes: 5
         run: |
           mkdir -p "$RUNNER_TEMP/ws"
           export WEBKIT_DISABLE_DMABUF_RENDERER=1
-          xvfb-run -a bash -c 'tauri-driver & sleep 2; node scripts/desktop-smoke.mjs "$PWD/target/release/vastitecture" "$RUNNER_TEMP/ws"'
+          xvfb-run -a bash -c 'tauri-driver & driver=$!; trap "kill $driver 2>/dev/null || true" EXIT; sleep 2; node scripts/desktop-smoke.mjs "$PWD/target/release/vastitecture" "$RUNNER_TEMP/ws"'
 
+
+  platform-web:
+    name: Unit and web UI tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Unit tests
+        run: pnpm test
+      - name: Command-line build and smoke
+        run: |
+          pnpm --filter @vastitecture/cli build
+          node packages/cli/dist/vastitecture.mjs formats
+      - name: Install Playwright Chromium
+        working-directory: apps/desktop
+        run: pnpm exec playwright install chromium
+      - name: UI tests (web build)
+        working-directory: apps/desktop
+        env:
+          CI: "1"
+        run: pnpm exec playwright test --trace off
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-${{ matrix.os }}
+          path: apps/desktop/test-results
+
+  # macOS and Windows use a separate test-only embedded WebDriver binary below.
+  platform-native:
+    name: Desktop build and native tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - name: Native shell tests
+        run: cargo test --locked -p vastitecture-shell
+      - name: Build the desktop app
+        working-directory: apps/desktop
+        run: pnpm tauri build --no-bundle
+      - name: Native command tests
+        run: cargo test --locked --release -p vastitecture --lib
+      - name: Build GUI test binary (CI only)
+        working-directory: apps/desktop
+        run: pnpm tauri build --no-bundle --features gui-test --config src-tauri/tauri.gui-test.conf.json
+      - name: Real-app GUI smoke
+        shell: pwsh
+        env:
+          VASTITECT_EMBEDDED_WEBDRIVER: "1"
+        run: |
+          $app = Join-Path $env:GITHUB_WORKSPACE "target/release/vastitecture"
+          if ($IsWindows) { $app += ".exe" }
+          $dir = Join-Path $env:RUNNER_TEMP ("vastitect-gui-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          try {
+            node scripts/desktop-smoke.mjs $app $dir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          }

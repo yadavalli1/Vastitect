@@ -1,0 +1,4 @@
+# Keep the executable shebang LF for Vitest and portable checkouts.
+packages/create-vastitecture-plugin/bin/create.js text eol=lf
+# Keep the skill source bytes stable across platforms.
+skills/vastitecture-modeling/** text eol=lf
