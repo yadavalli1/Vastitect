@@ -86,10 +86,11 @@ jobs:
         run: cargo test --release -p vastitecture --lib
       - run: cargo install tauri-driver --locked
       - name: Create, edit and reopen a folder workspace in the real app
+        timeout-minutes: 5
         run: |
           mkdir -p "$RUNNER_TEMP/ws"
           export WEBKIT_DISABLE_DMABUF_RENDERER=1
-          xvfb-run -a bash -c 'tauri-driver & sleep 2; node scripts/desktop-smoke.mjs "$PWD/target/release/vastitecture" "$RUNNER_TEMP/ws"'
+          xvfb-run -a bash -c 'tauri-driver & driver=$!; trap "kill $driver 2>/dev/null || true" EXIT; sleep 2; node scripts/desktop-smoke.mjs "$PWD/target/release/vastitecture" "$RUNNER_TEMP/ws"'
 
 
   platform-web:

@@ -11,7 +11,7 @@ if (!app || !dir) throw new Error("Expected an app binary and empty folder");
 const embedded = process.env.VASTITECT_EMBEDDED_WEBDRIVER === "1";
 const port = embedded ? await new Promise((resolve, reject) => { const server = createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(() => resolve(port)); }); }) : 4444;
 const base = `http://127.0.0.1:${port}`;
-const call = async (method, path, body) => { const response = await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) }); const value = (await response.json()).value; if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(value)}`); return value; };
+const call = async (method, path, body) => { const response = await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(method === "POST" && path === "/session" ? 120000 : 30000) }); const value = (await response.json()).value; if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(value)}`); return value; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fail = (msg) => { console.error("FAIL:", msg); process.exitCode = 1; };
 let child;
