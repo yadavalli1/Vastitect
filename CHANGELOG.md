@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Canvas, SVG, PNG and PDF: labels of several relationships between the same two nodes are placed together. A label that
+  does not fit on its line is joined to it by a thin connector, so it cannot be read as another line's label.
+- Mermaid flowcharts: a subgraph's own `direction` is applied on import and layout, and written back on export. As in
+  Mermaid, a subgraph with a link from inside it to outside follows the direction around it; the import report says so.
+
 ## 0.10.0
 
 ### Features

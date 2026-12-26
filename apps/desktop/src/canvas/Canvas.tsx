@@ -39,7 +39,7 @@ import {
 } from "../ops";
 import { t } from "../i18n";
 import { AnnotationNode, ShapeNode } from "./nodes";
-import { ModelEdge } from "./edges";
+import { edgeText, ModelEdge, type ModelEdgeData } from "./edges";
 import { CanvasContext } from "./context";
 import { Chooser, type ChooserItem } from "./Chooser";
 import { ContextMenu } from "../panels/ContextMenu";
@@ -173,8 +173,15 @@ function buildEdges(view: View, selected: Set<Id>): Edge[] {
       });
   const groups = parallelEdgeGroups(out);
   return out.map((edge, idx) => {
-    const g = groups[idx];
-    return g ? { ...edge, data: { ...edge.data, parallelIndex: g.index, parallelTotal: g.total } } : edge;
+    const { index, total } = groups[idx];
+    if (total < 2) return edge;
+    const parallel = out
+      .filter((o) => (o.source === edge.source && o.target === edge.target) || (o.source === edge.target && o.target === edge.source))
+      .map((o) => {
+        const d = o.data as ModelEdgeData;
+        return { id: o.id, source: o.source, text: d.relationship ? edgeText(d.order, ws.relationships[d.relationship]) : "", waypoints: d.waypoints };
+      });
+    return { ...edge, data: { ...edge.data, parallelIndex: index, parallelTotal: total, parallel } };
   });
 }
 

@@ -250,7 +250,8 @@ export interface Connector {
 }
 
 export interface LayoutGraph {
-  nodes: { id: string; w: number; h: number; parent?: string }[];
+  /** `direction` is a container's own, where it differs from the graph's. */
+  nodes: { id: string; w: number; h: number; parent?: string; direction?: LayoutDirection }[];
   edges: { id: string; source: string; target: string }[];
   direction?: LayoutDirection;
 }

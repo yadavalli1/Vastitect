@@ -1,7 +1,7 @@
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { EdgeLabelRenderer, useInternalNode, useReactFlow, useStoreApi, type Edge, type EdgeProps } from "@xyflow/react";
-import type { Id } from "@vastitecture/core";
-import { dashArray, edgePoints, endLabelPoint, labelLane, labelPoint, markerGeom, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
+import type { Id, Relationship } from "@vastitecture/core";
+import { dashArray, edgePoints, endLabelPoint, labelPoint, markerGeom, parallelLabels, parallelWaypoint, pointsToPath, type PlacedLabel, type Point } from "@vastitecture/render";
 import { dispatch, model, registry, useApp, useModel } from "../state";
 import { followPointer } from "../ui";
 import { t } from "../i18n";
@@ -16,6 +16,8 @@ export type ModelEdgeData = {
   waypoints?: Point[];
   parallelIndex?: number;
   parallelTotal?: number;
+  /** Every edge between the same two nodes, this one included, in the order they are spread out. */
+  parallel?: { id: Id; source: Id; text: string; waypoints?: Point[] }[];
 };
 export type ModelEdgeType = Edge<ModelEdgeData, "model">;
 
@@ -41,8 +43,15 @@ function insertSegmentIndex(pts: Point[], p: Point): number {
   return bestIdx;
 }
 
+/** The text on a relationship's line. */
+export const edgeText = (order: number | undefined, rel: Relationship | undefined) =>
+  [order !== undefined ? `${order}.` : "", rel?.label ?? "", rel?.technology ? `[${rel.technology}]` : ""].filter(Boolean).join(" ");
+
+/** The label is 11px text with 5px side padding. */
+const labelSize = (text: string) => ({ w: text ? text.length * 6.5 + 12 : 0, h: 17 });
+
 /** Floating edge: clipped to the node borders, with parallel separation, interactive bend points, line style and markers. */
-export const ModelEdge = memo(function ModelEdge({ source, target, data, selected }: EdgeProps<ModelEdgeType>) {
+export const ModelEdge = memo(function ModelEdge({ id, source, target, data, selected }: EdgeProps<ModelEdgeType>) {
   const s = useInternalNode(source);
   const tg = useInternalNode(target);
   const rel = useModel((ws) => (data?.relationship ? ws.relationships[data.relationship] : undefined));
@@ -74,17 +83,24 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
     markerGeom(data?.implied ? "open" : def?.targetMarker ?? "arrow", pts[pts.length - 1], pts[pts.length - 2]),
     markerGeom(def?.sourceMarker, pts[0], pts[1]),
   ];
-  const text = data?.implied
-    ? ""
-    : [data?.order !== undefined ? `${data.order}.` : "", rel?.label ?? "", rel?.technology ? `[${rel.technology}]` : ""].filter(Boolean).join(" ");
-  // The canvas label is 11px text with 5px side padding.
-  const mid =
-    text &&
-    labelPoint(pts, text.length * 6.5 + 12, 17, {
-      ends: [sr, tr],
-      others: [...flow.getState().nodeLookup.values()].filter((n) => n.type === "shape").map(rect),
-      lane: explicitWps?.length ? 0 : labelLane(data?.parallelIndex ?? 0, data?.parallelTotal ?? 1),
-    });
+  const text = data?.implied ? "" : edgeText(data?.order, rel);
+  let label: PlacedLabel | undefined;
+  if (text) {
+    const others = [...flow.getState().nodeLookup.values()].filter((n) => n.type === "shape").map(rect);
+    const group = data?.parallel ?? [];
+    if (group.length > 1) {
+      // Every edge of the group works out the same placement, and draws its own part of it.
+      const edges = group.map((o, i) => {
+        const [from, to] = o.source === source ? [sr, tr] : [tr, sr];
+        const auto = o.waypoints?.length ? undefined : parallelWaypoint(from, to, i, group.length);
+        return { pts: o.id === id ? pts : edgePoints(from, to, o.waypoints?.length ? o.waypoints : auto ? [auto] : undefined), ...labelSize(o.text) };
+      });
+      label = parallelLabels(edges, { ends: [sr, tr], others })[group.findIndex((o) => o.id === id)];
+    } else {
+      const { w, h } = labelSize(text);
+      label = { at: labelPoint(pts, w, h, { ends: [sr, tr], others }) };
+    }
+  }
   const ends = def?.endLabels;
   const d = pointsToPath(pts);
   const canEditWaypoints = !presenting && !data?.implied && !!data?.relationship && !!data?.viewId;
@@ -112,9 +128,15 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
       <path d={d} fill="none" stroke="transparent" strokeWidth={14} className="react-flow__edge-interaction" onDoubleClick={onAddWaypoint} />
       <path d={d} fill="none" stroke={stroke} strokeWidth={selected ? 2.2 : 1.3} strokeDasharray={data?.implied ? "2 4" : dashArray(def?.line)} />
       {markers.map((m, i) => m && <path key={i} d={m.d} stroke={stroke} strokeWidth={1.3} fill={m.fill === "stroke" ? stroke : m.fill === "bg" ? "var(--bg)" : "none"} />)}
+      {label?.leader && (
+        <g className="vedge-leader">
+          <path d={pointsToPath(label.leader)} />
+          <circle cx={label.leader[0].x} cy={label.leader[0].y} r={2.5} />
+        </g>
+      )}
       <EdgeLabelRenderer>
-        {mid && (
-          <div className="vedge-label nodrag nopan" onDoubleClick={onAddWaypoint} style={{ transform: `translate(-50%,-50%) translate(${mid.x}px,${mid.y}px)`, opacity: dim ? 0.15 : 1 }}>
+        {label && (
+          <div className="vedge-label nodrag nopan" onDoubleClick={onAddWaypoint} style={{ transform: `translate(-50%,-50%) translate(${label.at.x}px,${label.at.y}px)`, opacity: dim ? 0.15 : 1 }}>
             {text}
           </div>
         )}

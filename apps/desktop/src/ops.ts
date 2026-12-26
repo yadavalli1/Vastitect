@@ -521,7 +521,7 @@ export async function runLayout(viewId: Id, algorithm?: string, opts: boolean | 
   try {
     const result = await engine.layout({
       direction: (["DOWN", "RIGHT", "LEFT", "UP"].includes(String(view.properties.direction)) ? (view.properties.direction as LayoutDirection) : undefined) ?? vp?.layout?.direction ?? "DOWN",
-      nodes: view.nodes.filter((n) => !hidden.has(n.element)).map((n) => ({ id: n.element, w: n.w, h: n.h, parent: n.parent })),
+      nodes: view.nodes.filter((n) => !hidden.has(n.element)).map((n) => ({ id: n.element, w: n.w, h: n.h, parent: n.parent, direction: n.direction })),
       edges: view.edges
         .map((e) => model.state.relationships[e.relationship])
         .filter(Boolean)

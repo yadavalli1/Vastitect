@@ -1,5 +1,5 @@
 import { impliedRelationships, presentationType, resolveLook, type Registry, type View, type ViewNode, type Workspace } from "@vastitecture/core";
-import { contrastInk, dashArray, edgePoints, endLabelPoint, labelLane, labelPoint, markerGeom, parallelEdgeGroups, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type Rect } from "./shapes";
+import { contrastInk, dashArray, edgePoints, endLabelPoint, labelPoint, markerGeom, parallelEdgeGroups, parallelLabels, parallelWaypoint, parseIconPath, pointsToPath, shapeGeom, wrapText, type PlacedLabel, type Rect } from "./shapes";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -119,7 +119,8 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
   const visible = new Set(nodes.map((n) => n.element));
   // What a label moved off its line should not land on: the nodes, and the labels placed before it.
   const taken = nodes.map((n) => rects.get(n.element)!);
-  const drawEdge = (s: string, t: string, label: string | undefined, typeId: string | undefined, waypoints?: { x: number; y: number }[], implied = false, ends?: { source?: string; target?: string }, lane = 0) => {
+  const labelWidth = (label: string) => label.length * 6 + 8;
+  const drawEdge = (s: string, t: string, label: string | undefined, typeId: string | undefined, waypoints?: { x: number; y: number }[], implied = false, ends?: { source?: string; target?: string }, placed?: PlacedLabel) => {
     const sr = rects.get(s);
     const tr = rects.get(t);
     if (!sr || !tr || !visible.has(s) || !visible.has(t)) return;
@@ -129,8 +130,12 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
     const dash = implied ? "2 4" : dashArray(def?.line);
     body.push(`<path d="${pointsToPath(pts)}" fill="none" stroke="${theme.stroke}" stroke-width="1.3"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
     if (label) {
-      const w = label.length * 6 + 8;
-      const p = labelPoint(pts, w, 16, { ends: [sr, tr], others: taken, lane });
+      const w = labelWidth(label);
+      const p = placed?.at ?? labelPoint(pts, w, 16, { ends: [sr, tr], others: taken });
+      if (placed?.leader) {
+        const [a, b] = placed.leader;
+        body.push(`<path d="${pointsToPath([a, b])}" fill="none" stroke="${theme.muted}" stroke-width="1"/><circle cx="${a.x.toFixed(1)}" cy="${a.y.toFixed(1)}" r="2.5" fill="${theme.muted}"/>`);
+      }
       const box = { x: p.x - w / 2, y: p.y - 9, w, h: 16 };
       grow(box);
       taken.push(box);
@@ -167,16 +172,25 @@ export function viewToSvg(ws: Workspace, view: View, reg: Registry, theme: SvgTh
   if (view.properties.showImplied !== false)
     for (const i of impliedRelationships(ws, view, reg, visible)) drawnEdges.push({ source: i.source, target: i.target, implied: true });
   const groups = parallelEdgeGroups(drawnEdges);
+  const waypointsOf = (idx: number) => {
+    const ed = drawnEdges[idx];
+    if (ed.waypoints?.length || groups[idx].total < 2) return ed.waypoints;
+    const p = parallelWaypoint(rects.get(ed.source)!, rects.get(ed.target)!, groups[idx].index, groups[idx].total);
+    return p && [p];
+  };
+  // The labels of edges between the same two nodes are placed together, when the first of them is drawn.
+  const placed = new Map<number, PlacedLabel>();
   drawnEdges.forEach((ed, idx) => {
-    let wps = ed.waypoints;
-    const lane = wps?.length ? 0 : labelLane(groups[idx].index, groups[idx].total);
-    if (!wps?.length && groups[idx].total > 1) {
-      const sr = rects.get(ed.source);
-      const tr = rects.get(ed.target);
-      const p = sr && tr ? parallelWaypoint(sr, tr, groups[idx].index, groups[idx].total) : undefined;
-      if (p) wps = [p];
+    if (groups[idx].total > 1 && groups[idx].index === 0) {
+      const ends = [rects.get(ed.source)!, rects.get(ed.target)!];
+      const members = drawnEdges.flatMap((o, i) => ((o.source === ed.source && o.target === ed.target) || (o.source === ed.target && o.target === ed.source) ? [i] : []));
+      const edges = members.map((i) => {
+        const o = drawnEdges[i];
+        return { pts: edgePoints(rects.get(o.source)!, rects.get(o.target)!, waypointsOf(i)), w: o.label ? labelWidth(o.label) : 0, h: 16 };
+      });
+      parallelLabels(edges, { ends, others: taken }).forEach((p, i) => p && placed.set(members[i], p));
     }
-    drawEdge(ed.source, ed.target, ed.label, ed.typeId, wps, ed.implied, ed.ends, lane);
+    drawEdge(ed.source, ed.target, ed.label, ed.typeId, waypointsOf(idx), ed.implied, ed.ends, placed.get(idx));
   });
 
   if (minX === Infinity) [minX, minY, maxX, maxY] = [0, 0, 200, 100];

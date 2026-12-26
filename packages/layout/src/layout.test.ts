@@ -85,6 +85,46 @@ describe("layout", () => {
     expect(r.a.y + 60).toBeLessThanOrEqual(r.sys.h!);
   });
 
+  describe("a container with its own direction", () => {
+    const box = (id: string, parent?: string, direction?: "DOWN" | "RIGHT" | "LEFT" | "UP") => ({ id, w: 140, h: 60, parent, direction });
+    const edge = (source: string, target: string) => ({ id: `${source}>${target}`, source, target });
+    type Placed = Record<string, { x: number; y: number }>;
+    const goes = (r: Placed, a: string, b: string) => {
+      const dx = r[b].x - r[a].x, dy = r[b].y - r[a].y;
+      return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "RIGHT" : "LEFT") : dy > 0 ? "DOWN" : "UP";
+    };
+    const layered = engines.find((e) => e.id === "layered")!;
+
+    it.each(["DOWN", "RIGHT", "LEFT", "UP"] as const)("grows %s inside while the graph grows its own way", async (dir) => {
+      const direction = dir === "RIGHT" ? "DOWN" : "RIGHT";
+      const nodes = [box("g", undefined, dir), box("a", "g"), box("b", "g"), box("x"), box("y")];
+      const r = await layered.layout({ direction, nodes, edges: [edge("a", "b"), edge("x", "y"), edge("y", "g")] });
+      expect(goes(r, "a", "b")).toBe(dir);
+      expect(goes(r, "x", "y")).toBe(direction);
+      for (const k of ["a", "b"]) expect(r[k].x >= 0 && r[k].y >= 0 && r[k].x + 140 <= r.g.w! && r[k].y + 60 <= r.g.h!, k).toBe(true);
+      for (const [a, b] of [["g", "x"], ["g", "y"], ["x", "y"]]) expect(overlap(r[a], r[b])).toBe(false);
+    });
+
+    it("works for containers inside each other", async () => {
+      const nodes = [box("o", undefined, "DOWN"), box("a", "o"), box("i", "o", "LEFT"), box("b", "i"), box("c", "i")];
+      const r = await layered.layout({ direction: "RIGHT", nodes, edges: [edge("a", "i"), edge("b", "c")] });
+      expect(r.i.y).toBeGreaterThanOrEqual(r.a.y + 60);
+      expect(goes(r, "b", "c")).toBe("LEFT");
+      expect(Object.keys(r).sort()).toEqual(["a", "b", "c", "i", "o"]);
+    });
+
+    it("follows the direction around it when something inside links outside, as in Mermaid", async () => {
+      const nodes = [box("g", undefined, "DOWN"), box("a", "g"), box("b", "g"), box("x")];
+      const r = await layered.layout({ direction: "RIGHT", nodes, edges: [edge("a", "b"), edge("b", "x")] });
+      expect(goes(r, "a", "b")).toBe("RIGHT");
+    });
+
+    it("survives containers that contain each other", async () => {
+      const nodes = [box("p", "q", "DOWN"), box("q", "p", "RIGHT"), box("a", "p")];
+      expect(Object.keys(await layered.layout({ nodes, edges: [] })).sort()).toEqual(["a", "p", "q"]);
+    });
+  });
+
   it("lays out 300 nodes in under a second", async () => {
     const nodes = Array.from({ length: 300 }, (_, i) => ({ id: `n${i}`, w: 140, h: 70 }));
     const edges = Array.from({ length: 400 }, (_, i) => ({ id: `e${i}`, source: `n${(i * 7) % 300}`, target: `n${(i * 13 + 5) % 300}` }));

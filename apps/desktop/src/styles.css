@@ -343,6 +343,7 @@ table.data-table td select:hover, table.data-table td select:focus { background-
 /* Relationship lines are drawn at z-index 1000 (Canvas.tsx). Their labels go above them, or the line strikes through the text (#99). */
 .react-flow__edgelabel-renderer { z-index: 1001; }
 .vedge-label { position: absolute; font-size: 11px; color: var(--text); padding: 1px 5px; background: var(--bg); border-radius: 4px; pointer-events: all; white-space: nowrap; }
+.vedge-leader { stroke: var(--muted); stroke-width: 1; fill: var(--muted); }
 .vedge.dim { opacity: 0.12; }
 .present .chrome { display: none !important; }
 .adr-body h1 { font-size: 19px; font-weight: 600; margin: 16px 0 6px; }
