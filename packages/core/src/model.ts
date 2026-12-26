@@ -209,6 +209,8 @@ export interface ModelPatch {
   layout?: Id[];
   /** Human-readable notes, e.g. migration report lines. */
   report?: string[];
+  /** Parts of the source that could not be read, so the change is not a faithful copy of it. Shown prominently before applying. */
+  warnings?: string[];
   /**
    * How the source text names each element (a declaration identifier such as a Structurizr DSL
    * variable), by element id. Lets a text editor tell a renamed display name from a new declaration.

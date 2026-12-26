@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry, emptyWorkspace, makeElement, makeRelationship, makeView } from "@vastitecture/core";
 import { markdownToHtml } from "./markdown";
-import { clearOffset, contrastInk, edgePoints, endLabelPoint, findFreeSpot, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
+import { clearOffset, contrastInk, edgePoints, endLabelPoint, findFreeSpot, labelLane, labelPoint, parallelEdgeGroups, parallelWaypoint, parseIconPath } from "./shapes";
 import { viewToSvg } from "./svg";
 
 describe("markdown", () => {
@@ -98,6 +98,73 @@ describe("svg export", () => {
     expect(at("1..*")).toBeLessThan(150);
     expect(at("0..1")).toBeLessThan(300);
     expect(at("0..1")).toBeGreaterThan(250);
+  });
+
+  describe("a label wider than the gap between its nodes (#98)", () => {
+    const box = { w: 116, h: 16 };
+    const covers = (p: { x: number; y: number }, r: { x: number; y: number; w: number; h: number }) =>
+      p.x + box.w / 2 > r.x && p.x - box.w / 2 < r.x + r.w && p.y + box.h / 2 > r.y && p.y - box.h / 2 < r.y + r.h;
+    const a = { x: 0, y: 0, w: 140, h: 60 };
+    it.each([
+      ["side by side", { x: 180, y: 0, w: 140, h: 60 }],
+      ["side by side, right to left", { x: -180, y: 0, w: 140, h: 60 }],
+      ["stacked closer than the label is high", { x: 0, y: 70, w: 140, h: 60 }],
+      ["diagonal", { x: 170, y: 75, w: 140, h: 60 }],
+      ["next to a much taller node", { x: 180, y: -200, w: 140, h: 460 }],
+    ])("covers neither node: %s", (_name, b) => {
+      const p = labelPoint(edgePoints(a, b), box.w, box.h, { ends: [a, b] });
+      expect(covers(p, a)).toBe(false);
+      expect(covers(p, b)).toBe(false);
+    });
+
+    it("stays by its line on a diagonal edge into a wide container", () => {
+      const app = { x: 0, y: 0, w: 150, h: 86 };
+      const api = { x: 48, y: 124, w: 374, h: 172 };
+      const pts = edgePoints(app, api);
+      const p = labelPoint(pts, 150, 17, { ends: [app, api] });
+      const gap = Math.max(pts[0].x - (p.x + 75), p.x - 75 - pts[1].x, p.y - 8.5 - pts[1].y, pts[0].y - (p.y + 8.5));
+      expect(gap).toBeLessThan(25);
+    });
+
+    it("does not cover the title or the collapse button of a container around an end", () => {
+      const inner = { x: 20, y: 300, w: 140, h: 60 };
+      const container = { x: 0, y: 260, w: 180, h: 130 };
+      const title = { x: 0, y: 260, w: 160, h: 32 }, button = { x: 0, y: 362, w: 28, h: 28 };
+      for (const other of [{ x: 20, y: 160, w: 140, h: 60 }, { x: 20, y: 430, w: 140, h: 60 }]) {
+        const p = labelPoint(edgePoints(other, inner), box.w, box.h, { ends: [other, inner], others: [container] });
+        for (const r of [title, button, other, inner]) expect(covers(p, r)).toBe(false);
+      }
+    });
+
+    it("slides along a long edge that passes another node, rather than covering it", () => {
+      const b = { x: 700, y: 0, w: 140, h: 60 };
+      const between = { x: 350, y: 0, w: 140, h: 60 };
+      const p = labelPoint(edgePoints(a, b), box.w, box.h, { ends: [a, b], others: [between] });
+      expect(p.y).toBeCloseTo(30);
+      expect(covers(p, between)).toBe(false);
+      expect(p.x - box.w / 2).toBeGreaterThan(a.x + a.w);
+      expect(p.x + box.w / 2).toBeLessThan(b.x);
+    });
+
+    it("prefers the side with no other node, and is not stopped by a container around its ends", () => {
+      const b = { x: 180, y: 0, w: 140, h: 60 };
+      const below = { x: 0, y: 65, w: 320, h: 60 };
+      const container = { x: -400, y: -400, w: 1000, h: 1000 };
+      const p = labelPoint(edgePoints(a, b), box.w, box.h, { ends: [a, b], others: [a, b, below, container] });
+      expect(covers(p, below)).toBe(false);
+      expect(p.y).toBeLessThan(0);
+      expect(p.y).toBeGreaterThan(-30);
+    });
+
+    it("keeps the labels of parallel edges apart", () => {
+      const b = { x: 180, y: 0, w: 140, h: 60 };
+      const ys = [0, 1, 2, 3, 4].map((i) => {
+        const wp = parallelWaypoint(a, b, i, 5);
+        return labelPoint(edgePoints(a, b, wp ? [wp] : []), box.w, box.h, { ends: [a, b], lane: labelLane(i, 5) }).y;
+      });
+      ys.sort((x, y) => x - y);
+      for (let i = 1; i < ys.length; i++) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(box.h);
+    });
   });
 
   it("keeps end labels clear of the nodes and the line on a diagonal edge (#22)", () => {

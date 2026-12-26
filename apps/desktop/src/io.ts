@@ -17,7 +17,7 @@ export async function importerFor(input: ImportInput): Promise<Importer | undefi
 }
 
 function merge(patches: ModelPatch[]): ModelPatch {
-  const out: ModelPatch = { elements: [], relationships: [], views: [], adrs: [], layout: [], report: [] };
+  const out: ModelPatch = { elements: [], relationships: [], views: [], adrs: [], layout: [], report: [], warnings: [] };
   for (const p of patches) {
     out.elements!.push(...(p.elements ?? []));
     out.relationships!.push(...(p.relationships ?? []));
@@ -25,6 +25,7 @@ function merge(patches: ModelPatch[]): ModelPatch {
     out.adrs!.push(...(p.adrs ?? []));
     out.layout!.push(...(p.layout ?? []));
     out.report!.push(...(p.report ?? []));
+    out.warnings!.push(...(p.warnings ?? []));
   }
   return out;
 }

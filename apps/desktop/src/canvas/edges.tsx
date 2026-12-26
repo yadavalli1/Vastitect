@@ -1,7 +1,7 @@
 import { memo, useContext, useEffect, useRef, useState } from "react";
-import { EdgeLabelRenderer, useInternalNode, useReactFlow, type Edge, type EdgeProps } from "@xyflow/react";
+import { EdgeLabelRenderer, useInternalNode, useReactFlow, useStoreApi, type Edge, type EdgeProps } from "@xyflow/react";
 import type { Id } from "@vastitecture/core";
-import { dashArray, edgePoints, endLabelPoint, markerGeom, midPoint, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
+import { dashArray, edgePoints, endLabelPoint, labelLane, labelPoint, markerGeom, parallelWaypoint, pointsToPath, type Point } from "@vastitecture/render";
 import { dispatch, model, registry, useApp, useModel } from "../state";
 import { followPointer } from "../ui";
 import { t } from "../i18n";
@@ -48,6 +48,7 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
   const rel = useModel((ws) => (data?.relationship ? ws.relationships[data.relationship] : undefined));
   const { highlight, overlay } = useContext(CanvasContext);
   const rf = useReactFlow();
+  const flow = useStoreApi();
   const presenting = useApp((st) => st.presenting);
   const [dragWps, setDragWps] = useState<Point[] | null>(null);
   const stopDrag = useRef<() => void>();
@@ -73,10 +74,17 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
     markerGeom(data?.implied ? "open" : def?.targetMarker ?? "arrow", pts[pts.length - 1], pts[pts.length - 2]),
     markerGeom(def?.sourceMarker, pts[0], pts[1]),
   ];
-  const mid = midPoint(pts);
   const text = data?.implied
     ? ""
     : [data?.order !== undefined ? `${data.order}.` : "", rel?.label ?? "", rel?.technology ? `[${rel.technology}]` : ""].filter(Boolean).join(" ");
+  // The canvas label is 11px text with 5px side padding.
+  const mid =
+    text &&
+    labelPoint(pts, text.length * 6.5 + 12, 17, {
+      ends: [sr, tr],
+      others: [...flow.getState().nodeLookup.values()].filter((n) => n.type === "shape").map(rect),
+      lane: explicitWps?.length ? 0 : labelLane(data?.parallelIndex ?? 0, data?.parallelTotal ?? 1),
+    });
   const ends = def?.endLabels;
   const d = pointsToPath(pts);
   const canEditWaypoints = !presenting && !data?.implied && !!data?.relationship && !!data?.viewId;
@@ -105,8 +113,8 @@ export const ModelEdge = memo(function ModelEdge({ source, target, data, selecte
       <path d={d} fill="none" stroke={stroke} strokeWidth={selected ? 2.2 : 1.3} strokeDasharray={data?.implied ? "2 4" : dashArray(def?.line)} />
       {markers.map((m, i) => m && <path key={i} d={m.d} stroke={stroke} strokeWidth={1.3} fill={m.fill === "stroke" ? stroke : m.fill === "bg" ? "var(--bg)" : "none"} />)}
       <EdgeLabelRenderer>
-        {text && (
-          <div className="vedge-label nodrag nopan" style={{ transform: `translate(-50%,-50%) translate(${mid.x}px,${mid.y}px)`, opacity: dim ? 0.15 : 1 }}>
+        {mid && (
+          <div className="vedge-label nodrag nopan" onDoubleClick={onAddWaypoint} style={{ transform: `translate(-50%,-50%) translate(${mid.x}px,${mid.y}px)`, opacity: dim ? 0.15 : 1 }}>
             {text}
           </div>
         )}

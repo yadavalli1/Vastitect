@@ -194,44 +194,86 @@ export function parallelWaypoint(source: Rect, target: Rect, index: number, tota
 
 export const pointsToPath = (pts: Point[]) => "M" + pts.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join("L");
 
-export function midPoint(pts: Point[]): Point {
-  let total = 0;
-  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-  let half = total / 2;
+const pathLength = (pts: Point[]) => pts.reduce((sum, p, i) => (i ? sum + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) : 0), 0);
+
+/** The point `dist` along a path from its start. */
+function pointAlong(pts: Point[], dist: number): Point {
   for (let i = 1; i < pts.length; i++) {
     const seg = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    if (half <= seg && seg > 0) {
-      const t = half / seg;
+    if (dist <= seg && seg > 0) {
+      const t = dist / seg;
       return { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t };
     }
-    half -= seg;
+    dist -= seg;
   }
   return pts[0];
 }
 
+export const midPoint = (pts: Point[]): Point => pointAlong(pts, pathLength(pts) / 2);
+
 /**
- * Where to centre a w×h label on an edge: its middle, unless the label would cover so much of a short
- * edge that its line and arrowhead could not be seen (two stacked boxes a small gap apart). Then the
- * label sits beside the line, clear of it (#85).
+ * Where to centre a w×h label on an edge: on its line, as near the middle as the nodes in `others`
+ * allow. When it would cover so much of a short edge that its line and arrowhead could not be seen
+ * (two stacked boxes a small gap apart), or would cover one of the nodes it joins (`ends`), the label
+ * goes to the nearest spot beside the line that is clear of both ends (#85, #98) and, where there is
+ * room, of the others. `lane` moves it that many labels further out, so the labels of parallel edges
+ * do not land on each other.
  */
-export function labelPoint(pts: Point[], w: number, h: number): Point {
-  const m = midPoint(pts);
-  let total = 0;
+export function labelPoint(pts: Point[], w: number, h: number, opts: { ends?: Rect[]; others?: Rect[]; lane?: number } = {}): Point {
+  const total = pathLength(pts);
+  const m = pointAlong(pts, total / 2);
   let seg = { dx: 0, dy: 0, len: 0 };
   for (let i = 1; i < pts.length; i++) {
     const dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y, len = Math.hypot(dx, dy);
-    total += len;
     if (len > seg.len) seg = { dx, dy, len };
   }
   if (!seg.len) return m;
   const [ux, uy] = [seg.dx / seg.len, seg.dy / seg.len];
-  const along = Math.abs(ux) * w + Math.abs(uy) * h;
-  // Leave at least 14px of visible line on each side of the label for the line and its arrowhead.
-  if (along <= total - 28) return m;
+  const ends = opts.ends ?? [];
+  // A container around an end is not in the way, since the edge itself is drawn inside it, but its title
+  // (top left) and its collapse button (bottom left) are.
+  const others = (opts.others ?? []).flatMap((o) => {
+    if (!ends.some((r) => o.x <= r.x && o.y <= r.y && o.x + o.w >= r.x + r.w && o.y + o.h >= r.y + r.h)) return [o];
+    if (ends.some((r) => o.x === r.x && o.y === r.y && o.w === r.w && o.h === r.h)) return []; // the end itself
+    return [{ x: o.x, y: o.y, w: Math.min(o.w, 160), h: 32 }, { x: o.x, y: o.y + o.h - 28, w: 28, h: 28 }];
+  });
+  const hits = (c: Point, rects: Rect[], gap: number) =>
+    rects.some((r) => c.x + w / 2 + gap > r.x && c.x - w / 2 - gap < r.x + r.w && c.y + h / 2 + gap > r.y && c.y - h / 2 - gap < r.y + r.h);
+
+  // On the line, leaving at least 14px of it visible on each side for the line and its arrowhead.
+  const slack = (total - 28 - (Math.abs(ux) * w + Math.abs(uy) * h)) / 2;
+  const onLine = slack >= 0 && !hits(m, ends, 2);
+  if (onLine)
+    for (let d = 0; d <= slack; d += 4)
+      for (const side of [1, -1]) {
+        const p = pointAlong(pts, total / 2 + d * side);
+        if (!hits(p, ends, 2) && !hits(p, others, 2)) return p;
+      }
+
+  // Beside the line: straight away from it, or level with or above/below its middle, whichever is nearest.
   const across = Math.abs(uy) * w + Math.abs(ux) * h;
-  const off = across / 2 + 6;
-  return { x: m.x - uy * off, y: m.y + ux * off };
+  const directions = [{ x: -uy, y: ux }, { x: 1, y: 0 }, { x: 0, y: 1 }].flatMap((d) => {
+    const away = Math.abs(d.y * ux - d.x * uy);
+    return away < 0.2 ? [] : [1, -1].map((side) => ({ x: d.x * side, y: d.y * side, from: (across / 2 + 6) / away }));
+  });
+  const nearest = Math.min(...directions.map((d) => d.from));
+  // Far enough to pass either end, whatever the angle.
+  const reach = nearest + w + h + ends.reduce((sum, r) => sum + r.w + r.h, 0);
+  let clearOfEnds: Point | undefined;
+  for (let off = nearest; off <= reach; off += 4)
+    for (const d of directions) {
+      if (off < d.from || hits({ x: m.x + d.x * off, y: m.y + d.y * off }, ends, 4)) continue;
+      const out = off + (opts.lane ?? 0) * (Math.abs(d.x) * w + Math.abs(d.y) * h + 4);
+      const p = { x: m.x + d.x * out, y: m.y + d.y * out };
+      if (hits(p, ends, 4)) continue;
+      if (!hits(p, others, 4)) return p;
+      clearOfEnds ??= p;
+    }
+  return onLine ? m : (clearOfEnds ?? { x: m.x - uy * nearest, y: m.y + ux * nearest });
 }
+
+/** How many labels out the label of one of several parallel edges goes when it cannot sit on its line (see `labelPoint`). */
+export const labelLane = (index: number, total: number) => Math.floor(Math.abs(index - (total - 1) / 2));
 
 /**
  * A spot for a new w×h box inside `visible` (the part of the diagram on screen) that overlaps none of

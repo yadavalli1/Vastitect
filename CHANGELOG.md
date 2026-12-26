@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0
+
+### Features
+
+- Import preview: anything in the source that could not be read is now listed in a warning at the top, before you apply,
+  so a partial import is not mistaken for a complete one. Mermaid flowcharts use it first (#100).
+
+### Fixes
+
+- Canvas: a relationship's line no longer runs through its label, in either theme, and labels are easier to read (#99).
+- Canvas, SVG, PNG and PDF: a label wider than the gap between two nodes is placed beside them instead of over them, and
+  the labels of parallel relationships stay apart (#98).
+- Mermaid flowcharts: an unclosed bracket, quote or subgraph is reported instead of being skipped silently (#100). Class
+  suffixes (`A[Text]:::name`) no longer lose the node's text, and `direction` inside a subgraph no longer adds a node
+  called "direction".
+
 ## 0.9.1
 
 ### Security

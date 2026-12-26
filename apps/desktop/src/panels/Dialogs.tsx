@@ -234,6 +234,12 @@ export function ReviewDialog() {
           <span className="badge warn">~{diff.changed.length} {t("changed")}</span>
           <span className="badge danger">−{diff.removed.length} {t("removed")}</span>
         </div>
+        {!!review.patch.warnings?.length && (
+          <div role="alert" className="callout warn" data-testid="review-warnings" style={{ display: "block", marginBottom: 12 }}>
+            <strong>{t("Some of the source could not be read, so this is not a complete copy of it")}</strong>
+            <ul className="prose-list" style={{ maxHeight: 180, overflow: "auto" }}>{review.patch.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          </div>
+        )}
         {!!review.patch.report?.length && (
           <details open className="callout" style={{ display: "block", marginBottom: 12 }}>
             <summary style={{ cursor: "pointer", fontWeight: 500 }}>{t("Report ({count})", { count: review.patch.report.length })}</summary>
