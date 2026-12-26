@@ -1,0 +1,41 @@
+---
+title: Introduction
+description: What Vastitecture is, who it is for, and where to start.
+---
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Vastitecture is an open-source, local-first desktop app for modelling architecture in **ArchiMate**,
+**C4**, **Domain-Driven Design** and **TOGAF** in one workspace, built so that **AI agents** can read and
+change the model as easily as people can.
+
+**Model once, view many.** Every box on every diagram is a view of one element in a single shared model.
+Rename a system on a C4 container diagram and it is renamed on its ArchiMate application view, its DDD
+context map and its fact-sheet row.
+
+<CardGrid>
+  <Card title="Interactive" icon="pencil">
+    Smart connectors that offer only valid relationships, live validation with quick fixes, drill-down,
+    impact highlighting, and diagrams as code (YAML, Structurizr DSL, Context Mapper CML) synced both ways.
+  </Card>
+  <Card title="Agent-first" icon="rocket">
+    A skill, a CLI and an MCP server let Claude Code, Codex, Cursor and Claude Desktop create and change
+    models from a short spec, validated before anything is written.
+  </Card>
+  <Card title="Git-friendly" icon="seti:git">
+    A workspace is a folder of small, sorted YAML files that diff and merge cleanly, so architecture is
+    reviewed in pull requests like code.
+  </Card>
+  <Card title="Private by default" icon="padlock">
+    No account, no server, no telemetry. Nothing leaves your machine unless you run a connector or switch
+    on the optional AI assistant.
+  </Card>
+</CardGrid>
+
+## Where to go next
+
+<CardGrid>
+  <LinkCard title="Install" href="/docs/install/" description="Desktop app for macOS, Windows and Linux, plus the single-file CLI." />
+  <LinkCard title="Quick start" href="/docs/quick-start/" description="Open a sample, model a system and export a view in ten minutes." />
+  <LinkCard title="AI agents" href="/docs/reference/agents/" description="Let your coding agent build the model for you." />
+  <LinkCard title="ORBIT strategy" href="/docs/reference/orbit/" description="Objectives, SWOT, risks and OKRs in the same model as the architecture." />
+</CardGrid>

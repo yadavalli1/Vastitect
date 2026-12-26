@@ -1,0 +1,73 @@
+---
+title: Install
+description: Download the desktop app or the single-file command-line tool.
+---
+import { Tabs, TabItem, Aside } from "@astrojs/starlight/components";
+
+Every release on GitHub carries the desktop app for each platform, the command-line tool and the agent
+skill. Get them from the [releases page](https://github.com/yadavalli1/Vastitect/releases).
+
+## Desktop app
+
+<Tabs>
+  <TabItem label="macOS">
+    Download `Vastitecture_<version>_universal.dmg` (Apple silicon and Intel), open it and drag
+    Vastitecture to Applications.
+  </TabItem>
+  <TabItem label="Windows">
+    Download `Vastitecture_<version>_x64_en-US.msi` and run it.
+  </TabItem>
+  <TabItem label="Linux">
+    Download `Vastitecture_<version>_amd64.AppImage` (any distribution) or
+    `Vastitecture_<version>_amd64.deb` (Debian and Ubuntu).
+
+    ```bash
+    chmod +x Vastitecture_*_amd64.AppImage && ./Vastitecture_*_amd64.AppImage
+    ```
+  </TabItem>
+</Tabs>
+
+The app opens on a sample workspace, so there is nothing to configure before you start.
+
+<Aside>
+  Releases are currently marked as pre-releases while the file format settles. Workspaces are plain YAML
+  in a folder, so you can always read them without the app.
+</Aside>
+
+## Command-line tool
+
+`vastitecture.mjs` is a single file that runs on Node 20 or later. It checks, diffs and exports
+workspaces, applies model specs, and serves the same commands over MCP.
+
+```bash
+node vastitecture.mjs help
+```
+
+To have it on your `PATH` on macOS or Linux:
+
+```bash
+sudo cp vastitecture.mjs /usr/local/bin/vastitecture && sudo chmod +x /usr/local/bin/vastitecture
+```
+
+## Agent skill
+
+`vastitecture-modeling-skill.zip` holds the skill that teaches agents to write model specs. The easiest
+way to install it is through the CLI:
+
+```bash
+vastitecture skill install                 # Claude Code, for you
+vastitecture skill install --target codex  # Codex
+```
+
+See [AI agents](/docs/reference/agents/) for MCP setup in Claude Desktop, Cursor and Codex.
+
+## From source
+
+You need Node 22, pnpm 10, stable Rust and, on Linux, the WebKitGTK 4.1 development packages.
+
+```bash
+git clone https://github.com/yadavalli1/Vastitect.git && cd Vastitect
+pnpm install
+pnpm dev          # the app in a browser
+pnpm tauri dev    # the desktop app
+```

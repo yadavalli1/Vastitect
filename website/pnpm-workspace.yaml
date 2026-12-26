@@ -1,0 +1,11 @@
+# The website is its own pnpm project, kept out of the app's workspace and lockfile.
+packages: []
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - workerd
+# Astro's Markdown engine loads a native binding from the prerendered bundle in dist/, which only
+# resolves when the binding is hoisted to this folder's node_modules.
+publicHoistPattern:
+  - "@bruits/*"
+  - satteri
